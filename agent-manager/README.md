@@ -1,5 +1,7 @@
 # Pachyderm Agent Manager · integration build
 
+**[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Run Python in an offline sandbox and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). By default, the harness shares chats with `pam-chat` project readers and runs a native pipeline for each conversation.
+
 **[Create and run agents in Console](http://localhost:4000/project/pam-agents/agents)** in the local `pam-agents` project. The [quick start](ops/console-agents.md) walks through live output, draft approval and a versioned report. The original six-agent review stays read-only.
 
 **[Open the local Console](http://localhost:4000)** or go directly to [Agent Review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). The [deployment notes](ops/embedded-review.md) cover the six-agent case, sign-in and access limits. The two new [Astra reviews](evidence/astra-reviews.json) used separate projects. The following HTML examples are earlier exports.
