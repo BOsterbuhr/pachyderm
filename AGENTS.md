@@ -11,6 +11,11 @@ and [team handoff](agent-manager/planning/team.md). Run the offline suite from
 `agent-manager/harness` with `python3 -B -S -W error -m unittest discover -s tests`.
 Keep the private runtime outside version control.
 
+For implementation tickets, follow the [commit workflow](agent-manager/AGENTS.md).
+Each contributing agent commits their own scoped changes with the ticket ID
+and an Agent trailer. Use separate worktrees for concurrent writers. The lead
+integrates and publishes to the authorized branches.
+
 ## Architecture knowledge
 
 For Pachyderm architecture, debugging, or impact analysis, use
