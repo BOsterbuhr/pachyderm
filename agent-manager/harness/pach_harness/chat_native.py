@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .chat_pps import ChatPPS
 from .chat_store import ChatError
+from .models import parse_json
 
 
 def _private(path):
@@ -33,11 +34,21 @@ class Sender:
     def post(self, data=None):
         self._send("/check" if data is None else "/snapshot", data or b"")
 
+    def poll(self, request):
+        return self._send("/poll", json.dumps(request).encode())
+
     def _send(self, route, data):
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)) as conn:
             conn.request("POST", route, data,
                          {"X-Pam-Ingress": self.key, "Content-Type": "application/json"})
             with conn.getresponse() as response:
+                if route == "/poll":
+                    if response.status != 200:
+                        raise ChatError("Console command channel unavailable.")
+                    raw = response.read(65537)
+                    if len(raw) > 65536 or response.getheader("Content-Length") != str(len(raw)):
+                        raise ChatError("Invalid Console response.")
+                    return parse_json(raw.decode())
                 if response.status != 204:
                     raise ChatError("Console did not accept the chat connection.")
 

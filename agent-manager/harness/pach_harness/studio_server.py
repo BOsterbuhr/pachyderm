@@ -229,35 +229,48 @@ class Handler(BaseHTTPRequestHandler):
             ready = all(w.is_alive() for w in self.server.workers)
             return self._reply(200 if ready else 503, {"healthy": ready})
         route = self.path.removeprefix(PREFIX)
-        conversation = (self.command == "GET" and self.server.mirror is not None
-                        and re.fullmatch("/conversations(?:/([a-f0-9]{32}))?", route))
+        pattern = ("/conversations(?:/([a-f0-9]{32}))?" if self.command == "GET"
+                   else "/conversations/(turns|stop)")
+        conversation = self.server.mirror is not None and re.fullmatch(pattern, route)
         if self.path == route or not (conversation or _ALLOWED.fullmatch(route)):
             return self._reply(404, {"error": "Unknown endpoint."})
         try:
             if (len(self.headers.get_all("authn-token", [])) != 1
                     or not re.fullmatch("[a-f0-9]{32}", self.headers.get("authn-token", ""))
+                    or len(self.headers.get_all("Origin", [])) > 1
+                    or len(self.headers.get_all("Sec-Fetch-Site", [])) > 1
                     or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
                     or self.headers.get("Origin", ORIGIN) != ORIGIN):
                 raise PermissionError
-            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
+            if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
+                    or len(self.headers.get_all("Content-Length", [])) > 1
+                    or not re.fullmatch(r"0|[1-9][0-9]{0,4}", self.headers.get("Content-Length", "0"))):
                 raise ValueError
             size = int(self.headers.get("Content-Length", "0"))
             if self.command == "POST":
                 if self.headers.get("Origin") != ORIGIN:
                     raise PermissionError
-                if self.headers.get_content_type() != "application/json" or not 0 < size <= 65536:
+                if (len(self.headers.get_all("Content-Type", [])) != 1
+                        or self.headers.get_content_type() != "application/json" or not 0 < size <= 65536):
                     raise ValueError
             elif size:
                 raise ValueError
-            body = _json(self.rfile.read(size)) if size else None
+            raw = self.rfile.read(size) if size else b""
+            if len(raw) != size:
+                raise ValueError
+            body = _json(raw) if size else None
             if size and type(body) is not dict:
                 raise ValueError
             owner = (authorize(self.headers["authn-token"], conversations=True) if conversation
                      else authorize(self.headers["authn-token"]))
             if owner != OWNER:
                 raise PermissionError
-            result = (self.server.mirror.read(conversation[1]) if conversation
-                      else self.server.studio.request(owner, route, body))
+            if conversation and body is not None:
+                result = self.server.mirror.commands.request(conversation[1], body)
+            elif conversation:
+                result = self.server.mirror.read(conversation[1])
+            else:
+                result = self.server.studio.request(owner, route, body)
         except PermissionError:
             return self._reply(403, {"error": "Sign in with an authorized project account."})
         except StudioError as error:

@@ -1,4 +1,4 @@
-"""Read-only Console mirror. Only the local harness can deliver snapshots over a private tunnel."""
+"""Console mirror and private ingress for snapshots and local harness polling."""
 from contextlib import contextmanager
 from hashlib import sha256
 import hmac
@@ -11,6 +11,7 @@ import threading
 import time
 
 from .models import parse_json
+from .chat_commands import Commands
 from .chat_graph import attach_links, validate_links
 from .studio_store import StudioError, _open_private
 
@@ -59,6 +60,7 @@ def _validate(data):
 class Mirror:
     def __init__(self, path):
         os.close(_open_private(path))
+        self.commands = Commands()
         self.lock = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -127,7 +129,7 @@ class Mirror:
                     SELECT cid,title,model,status,received,
                     row_number() OVER(PARTITION BY cid ORDER BY created DESC) AS n FROM events)
                     WHERE n=1 ORDER BY received DESC""")
-                return {"conversations": [self._summary(r) for r in rows]}
+                return {"conversations": [self._summary(r) for r in rows], "harness": self.commands.status()}
             rows = self.db.execute("""SELECT events.*,agent_links.links FROM events
                                       LEFT JOIN agent_links USING(tid) WHERE cid=? ORDER BY created""",
                                    (cid,)).fetchall()
@@ -153,16 +155,23 @@ class _Receive(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _status(self, code):
+    def _status(self, code, data=None):
+        raw = json.dumps(data).encode() if data is not None else b""
         self.send_response(code)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Length", str(len(raw)))
+        if raw:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "private, no-store")
         self.end_headers()
+        if raw:
+            self.wfile.write(raw)
 
     def do_POST(self):
         h = self.headers
         keys = h.get_all("X-Pam-Ingress", [])
         if (len(keys) != 1 or not keys[0].isascii() or not hmac.compare_digest(keys[0], self.server.key)
-                or "Origin" in h or "Transfer-Encoding" in h or self.path not in ("/snapshot", "/check", "/backfill")):
+                or "Origin" in h or "Transfer-Encoding" in h or "Content-Encoding" in h
+                or self.path not in ("/snapshot", "/check", "/backfill", "/poll")):
             return self._status(403)
         try:
             sizes = h.get_all("Content-Length", [])
@@ -173,6 +182,8 @@ class _Receive(BaseHTTPRequestHandler):
                 if len(raw) != int(sizes[0]):
                     raise ValueError
                 data = parse_json(raw.decode())
+                if self.path == "/poll":
+                    return self._status(200, self.server.mirror.commands.poll(data))
                 if self.path == "/backfill":
                     self.server.mirror.backfill(data)
                 else:
