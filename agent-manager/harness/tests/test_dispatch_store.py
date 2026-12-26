@@ -135,7 +135,7 @@ class DispatchTests(unittest.TestCase):
             with self.subTest(receipt=invalid), self.assertRaises(ValueError):
                 self.store.release(BINDING, invalid)
         with self.assertRaises(ValueError):
-            self.store.claim(BINDING)
+            self.store.claim(BINDING, receipt["reservation_id"], "0" * 32)
         self.assertEqual(self.audit(), ["bound", "reserved"])
         self.assertEqual(self.store.inspect(BINDING)["deliveries"], 0)
 
@@ -150,7 +150,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.store.inspect(BINDING), {
             "state": "released", "reservations": 1, "deliveries": 1, "claims": 0,
             "receipt": receipt})
-        claims = self.race(lambda store: store.claim(BINDING))
+        claims = self.race(lambda store: store.claim(BINDING, receipt["reservation_id"], delivery))
         self.assertEqual(claims.count({"delivery_id": delivery, "claimed": True}), 1)
         self.assertEqual(claims.count({"delivery_id": delivery, "claimed": False}), 3)
         self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
@@ -162,12 +162,12 @@ class DispatchTests(unittest.TestCase):
         self.store.close()
         with closing(DispatchStore(self.path)) as broker:
             self.assertEqual(broker.release(BINDING, receipt), delivery)
-            broker.claim(BINDING)  # No acknowledgment of any external work.
+            broker.claim(BINDING, receipt["reservation_id"], delivery["delivery_id"])
         with closing(DispatchStore(self.path)) as restarted:
             restarted.bind(BINDING)
             self.assertEqual(restarted.register(BINDING), receipt)
             self.assertEqual(restarted.release(BINDING, receipt), delivery)
-            self.assertEqual(restarted.claim(BINDING),
+            self.assertEqual(restarted.claim(BINDING, receipt["reservation_id"], delivery["delivery_id"]),
                              {"delivery_id": delivery["delivery_id"], "claimed": False})
             self.assertEqual(restarted.inspect(BINDING), {
                 "state": "claimed", "reservations": 1, "deliveries": 1, "claims": 1,
@@ -180,19 +180,19 @@ class DispatchTests(unittest.TestCase):
         self.store.bind(other)
         receipt = self.store.register(BINDING)
         self.store.register(other)
-        self.store.release(BINDING, receipt)
+        delivery = self.store.release(BINDING, receipt)["delivery_id"]
         with self.assertRaises(ValueError):
             self.store.release(other, dict(receipt, tenant="other", project="other"))
         with self.assertRaises(ValueError):
-            self.store.claim(other)
+            self.store.claim(other, receipt["reservation_id"], delivery)
         self.assertEqual(self.store.inspect(other)["state"], "reserved")
-        self.assertTrue(self.store.claim(BINDING)["claimed"])
+        self.assertTrue(self.store.claim(BINDING, receipt["reservation_id"], delivery)["claimed"])
 
     def test_delivery_and_claim_each_roll_back_with_their_event(self):
         self.store.bind(BINDING)
         receipt = self.store.register(BINDING)
-        for operation, state in ((lambda: self.store.release(BINDING, receipt), "reserved"),
-                                 (lambda: self.store.claim(BINDING), "released")):
+
+        def check_rollback(operation, state):
             with closing(sqlite3.connect(self.path)) as db:
                 db.execute("""CREATE TRIGGER refuse_event BEFORE INSERT ON dispatch_events
                               BEGIN SELECT RAISE(ABORT, 'event failed'); END""")
@@ -201,7 +201,11 @@ class DispatchTests(unittest.TestCase):
                 db.execute("DROP TRIGGER refuse_event")
             self.assertEqual(self.store.inspect(BINDING)["state"], state)
             self.assertEqual(self.audit()[-1], state)
-            operation()
+            return operation()
+
+        delivery = check_rollback(lambda: self.store.release(BINDING, receipt), "reserved")
+        check_rollback(lambda: self.store.claim(BINDING, receipt["reservation_id"],
+                                                delivery["delivery_id"]), "released")
         self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
 
     def test_upgrade_preserves_version_one_receipts(self):
@@ -220,13 +224,51 @@ class DispatchTests(unittest.TestCase):
 
     def test_missing_or_skipped_claim_cannot_authorize_work(self):
         self.store.bind(BINDING)
-        self.store.release(BINDING, self.store.register(BINDING))
+        receipt = self.store.register(BINDING)
+        delivery = self.store.release(BINDING, receipt)["delivery_id"]
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("""CREATE TRIGGER skip_claim BEFORE INSERT ON dispatch_claims
                           BEGIN SELECT RAISE(IGNORE); END""")
             with self.assertRaises(ValueError):
-                self.store.claim(BINDING)
+                self.store.claim(BINDING, receipt["reservation_id"], delivery)
             self.assertEqual(self.store.inspect(BINDING)["claims"], 0)
             db.execute("DROP TRIGGER dispatch_claims_audit")
         with self.assertRaises(ValueError):
             DispatchStore(self.path)
+
+    def test_claim_requires_both_typed_ids(self):
+        self.store.bind(BINDING)
+        receipt = self.store.register(BINDING)
+        reservation = receipt["reservation_id"]
+        delivery = self.store.release(BINDING, receipt)["delivery_id"]
+        with self.assertRaises(TypeError):
+            self.store.claim(BINDING)
+        with self.assertRaises(TypeError):
+            self.store.claim(BINDING, reservation)
+        for invalid in (None, True, 1, "", "a" * 31, "A" * 32, "g" * 32, "0" * 32 + "\n"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    self.store.claim(BINDING, invalid, delivery)
+                with self.assertRaises(ValueError):
+                    self.store.claim(BINDING, reservation, invalid)
+        self.assertEqual(self.store.inspect(BINDING)["claims"], 0)
+        self.assertTrue(self.store.claim(BINDING, reservation, delivery)["claimed"])
+
+    def test_substituted_ids_neither_consume_nor_replay_claim(self):
+        def release(binding):
+            self.store.bind(binding)
+            receipt = self.store.register(binding)
+            return receipt["reservation_id"], self.store.release(binding, receipt)["delivery_id"]
+
+        reservation, delivery = release(BINDING)
+        other = dict(BINDING, tenant="other", project="other")
+        foreign_reservation, foreign_delivery = release(other)
+        for expected in (True, False):
+            for pair in ((foreign_reservation, delivery), (reservation, foreign_delivery),
+                         (foreign_reservation, foreign_delivery), (delivery, reservation)):
+                with self.subTest(pair=pair, first=expected), self.assertRaises(ValueError):
+                    self.store.claim(BINDING, *pair)
+            self.assertEqual(self.store.claim(BINDING, reservation, delivery),
+                             {"delivery_id": delivery, "claimed": expected})
+        self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
+        self.assertEqual(self.store.inspect(other)["claims"], 0)

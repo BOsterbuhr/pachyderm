@@ -189,13 +189,17 @@ class DispatchStore:
                     raise ValueError("Dispatch was not released")
         return {"state": "released", "delivery_id": delivery}
 
-    def claim(self, binding: dict) -> dict:
+    def claim(self, binding: dict, reservation_id: str, delivery_id: str, /) -> dict:
         """Grant a delivery once. A lost reply requires reconciliation, never a new grant."""
         b = _binding(binding)
         with self._write():
             row = self._lookup(b)
             if row["delivery_id"] is None:
                 raise ValueError("Dispatch has not been released")
+            for field, value in (("reservation_id", reservation_id), ("delivery_id", delivery_id)):
+                if (type(value) is not str or not re.fullmatch("[a-f0-9]{32}", value)
+                        or value != row[field]):
+                    raise ValueError("Claim does not match released dispatch")
             granted = not row["claimed"]
             if granted:
                 result = self._db.execute("INSERT INTO dispatch_claims VALUES (?, ?)",
