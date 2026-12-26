@@ -59,6 +59,9 @@ type ErrCommitNotFound struct {
 	Commit *pfs.Commit
 }
 
+// ErrCommitSetMetadataDenied is the public denial for a restricted commit set.
+var ErrCommitSetMetadataDenied = status.Error(codes.PermissionDenied, "commit set metadata access denied")
+
 // ErrCommitSetNotFound represents a commitset-not-found error.
 type ErrCommitSetNotFound struct {
 	CommitSet *pfs.CommitSet

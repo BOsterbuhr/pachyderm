@@ -558,6 +558,61 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	access(output, auth.RepoFileReaderRole)
 	grant(output, auth.RepoReaderRole)
 	access(output, auth.RepoReaderRole)
+	// ListJobSet scans across projects before applying the project filter.
+	// A newer hidden set must neither abort the stream nor consume its limit.
+	const hidden = "hidden-jobs"
+	check("create hidden project", root.CreateProject(hidden))
+	check("create hidden input", root.CreateRepo(hidden, input))
+	check("create hidden pipeline", root.CreatePipeline(hidden, output, image,
+		[]string{"cp", "/pfs/reports/report.md", "/pfs/out/report.md"}, nil,
+		&pps.ParallelismSpec{Constant: 1}, client.NewPFSInput(hidden, input, "/*"), "master", false))
+	other, err := root.StartCommit(hidden, input, "master")
+	check("start hidden input", err)
+	check("write hidden input", root.PutFile(other, "/report.md", strings.NewReader("Synthetic report.\n")))
+	check("finish hidden input", root.FinishCommit(hidden, input, "master", other.Id))
+	jobs, err := root.InspectJobSet(other.Id, false)
+	check("inspect hidden control job set", err)
+	if !slices.ContainsFunc(jobs, func(ji *pps.JobInfo) bool {
+		return ji.GetJob().GetId() == other.Id && ji.GetJob().GetPipeline().GetProject().GetName() == hidden
+	}) {
+		t.Fatal("missing hidden control job")
+	}
+	grant(input, auth.RepoReaderRole)
+	inventoryCtx, cancelInventory := context.WithTimeout(observer.Ctx(), 15*time.Second)
+	defer cancelInventory()
+	denied, err := observer.PpsAPIClient.InspectJobSet(inventoryCtx, &pps.InspectJobSetRequest{JobSet: client.NewJobSet(other.Id)})
+	check("start hidden job set inspection", err)
+	if row, err := denied.Recv(); row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+		t.Fatal("expected explicit hidden job set denial")
+	}
+	for _, req := range []*pps.ListJobSetRequest{{}, {Projects: []*pfs.Project{client.NewProject(project)}, Number: 1}} {
+		list, err := observer.PpsAPIClient.ListJobSet(inventoryCtx, req)
+		check("start restricted job set inventory", err)
+		found := false
+		for {
+			set, err := list.Recv()
+			if err == io.EOF {
+				break
+			}
+			check("read restricted job set inventory", err)
+			if len(set.GetJobs()) == 0 || set.GetJobSet().GetId() == other.Id {
+				t.Fatal("unexpected empty or hidden job set")
+			}
+			for _, ji := range set.Jobs {
+				if ji.GetJob().GetPipeline().GetProject().GetName() != project || ji.GetJob().GetId() != set.GetJobSet().GetId() {
+					t.Fatal("unexpected job set member")
+				}
+				if ji.GetJob().GetId() == commit.Id {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing visible job set")
+		}
+	}
+	grant(input)
+
 	// Keep the same authenticated subscription open across withdrawal. A
 	// successful update supplies a second spec commit and forces a new send.
 	ctx, cancel := context.WithTimeout(observer.Ctx(), 20*time.Second)
