@@ -1,11 +1,16 @@
 """Host broker for a single message in a persistent conversation DAG."""
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 
 from . import chat_bridge
 from .chat_adapter import encode
 from .chat_graph import live_name, validate_links
 from .chat_persistent import Persistent
-from .chat_pps import _check
+from .chat_pps import _check, _json
+
+
+class _Verified(Exception):
+    """Stop waiting for a replacement when the original PPS job finishes."""
 
 
 class LiveTurn:
@@ -44,8 +49,43 @@ class LiveTurn:
             yield packet
             record = {k: v for k, v in self.nodes[key].items() if k != "native"}
             respond(record)
-        self.pps.verify(role, record)
+        self._verify(role, record, packet)
         self.emit("verified", key, {})
+
+    def _verify(self, role, record, packet):
+        # Acknowledgement means the original transform wrote /pfs/out. PPS may
+        # lose that datum before the output commit finishes, e.g. on lease loss.
+        # Only a *new* transform can accept another connection. Never repeat an
+        # invocation, retry an uncertain send or treat an ack as a verified job.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(self.pps.verify, role, record)
+            if not wait([job], timeout=20).done:
+                def pending():
+                    if job.done():
+                        raise _Verified
+                    self.check()
+                try:
+                    self._restore(role, record, packet, pending)
+                except _Verified:
+                    pass
+            job.result()
+
+    def _restore(self, role, record, packet, pending):
+        pps = self.pps
+        spec = pps.specs[role]
+        ref = spec["pipeline"]["name"] + "@" + pps.commit
+        with chat_bridge.exchange(self.cid, role, pps.commit, pending, _rebind=False) as (fresh, deliver):
+            pending()
+            _check(encode(fresh) == encode(packet), "The replacement datum has different inputs.")
+            info = _json(pps.p._call("inspect", "job", ref, "--raw"))
+            pending()
+            _check(info.get("job") == dict(id=pps.commit, pipeline=spec["pipeline"])
+                   and info.get("state") == "JOB_RUNNING" and not info.get("finished")
+                   and info.get("pipeline_version") == pps.pins[role][0]
+                   and pps._pin(spec) == pps.pins[role],
+                   "The replacement datum no longer belongs to this job.")
+            pending()
+            deliver(record)
 
     def finish(self):
         self.pps.finish()

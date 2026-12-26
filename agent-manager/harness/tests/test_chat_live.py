@@ -1,16 +1,51 @@
 """Exercise real routing, turn persistence and Console snapshots across simulated native jobs."""
 from contextlib import closing, contextmanager
 from copy import deepcopy
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from pach_harness import chat_console, chat_live, chat_model
 from pach_harness.chat_persistent import _layout
+from pach_harness.chat_pps import PipelineError
 from pach_harness.chat_store import Chat
+
+
+class ReplacementDatum(unittest.TestCase):
+    def test_acknowledged_record_needs_identical_new_request_and_running_pinned_job(self):
+        cid, commit = uuid4().hex, uuid4().hex
+        live = chat_live.LiveTurn(Mock(), {"conversation_id": cid}, {}, lambda: None, Mock())
+        pps = live.pps
+        pps.commit = commit
+        pps.specs, _ = _layout(cid, {"assistant"})
+        pps.pins = {"assistant": ("2", uuid4().hex)}
+        spec = pps.specs["assistant"]
+        info = dict(job=dict(id=commit, pipeline=spec["pipeline"]), state="JOB_RUNNING", pipeline_version="2")
+        packet, record = {"commit": commit, "prompt": "test"}, {"text": "answer"}
+        sent = []
+
+        @contextmanager
+        def replacement(c, role, key, check, *, _rebind):
+            self.assertEqual((c, role, key, _rebind), (cid, "assistant", commit, False))
+            yield incoming, sent.append
+
+        with patch.object(chat_live.chat_bridge, "exchange", replacement):
+            for incoming, current, pin in (
+                    (dict(packet, prompt="other"), info, pps.pins["assistant"]),
+                    (packet, dict(info, state="JOB_SUCCESS"), pps.pins["assistant"]),
+                    (packet, dict(info, pipeline_version="1"), pps.pins["assistant"]),
+                    (packet, info, ("2", uuid4().hex))):
+                pps.p._call.return_value = json.dumps(current)
+                with patch.object(pps, "_pin", return_value=pin), self.assertRaises(PipelineError):
+                    live._restore("assistant", record, packet, lambda: None)
+            self.assertEqual(sent, [])
+            with patch.object(pps, "_pin", return_value=pps.pins["assistant"]):
+                live._restore("assistant", record, packet, lambda: None)
+            self.assertEqual(sent, [record])
 
 
 class Live(unittest.TestCase):
