@@ -11,6 +11,7 @@ import unittest
 
 from pach_harness.child_handles import ChildHandles
 from pach_harness.native_identity import Principal
+from pach_harness.report_policy import prepare_report
 
 
 TENANT = "synthetic"
@@ -152,6 +153,81 @@ class ChildHandleTests(unittest.TestCase):
                 db.reserve(caller("a4"), "a4", bad)
         self.assertEqual(db.usage(), 0)
 
+    def test_projected_reports_charge_only_exact_public_bytes(self):
+        note = "Synthetic annotation 469031"
+        public = prepare_report(dict(free_m=400, private_note=note))
+        self.options["budget"] = len(public)
+        owner = caller("a6")
+        first = self.open(True).reserve(owner, "a6", public)
+        self.assertEqual(first["sha256"], sha256(public).hexdigest())
+        self.assertEqual(first["size"], len(public))
+        retry = prepare_report(dict(private_note="different", free_m=400))
+        self.assertEqual(self.open().reserve(owner, "a6", retry), dict(first, new=False))
+        with self.assertRaisesRegex(ValueError, "report_conflict"):
+            self.open().reserve(owner, "a6", prepare_report(dict(free_m=600)))
+        handle = first["handle_id"]
+        with self.assertRaisesRegex(ValueError, "invalid_report"):
+            self.open().confirm(owner, "a6", handle, COMMIT, public + note.encode())
+        with self.assertRaisesRegex(ValueError, "upload_unverified"):
+            self.open().resolve(caller("a1"), "a1", handle)
+        receipt = self.open().confirm(owner, "a6", handle, COMMIT, retry)
+        self.assertEqual(self.open().resolve(caller("a1"), "a1", handle), receipt)
+        self.assertEqual(self.open().usage(), len(public))
+        for data in (public, note.encode(), sha256(note.encode()).hexdigest().encode()):
+            self.assertNotIn(data, self.path.read_bytes())
+
+    def test_raw_report_cannot_bypass_projection(self):
+        db = self.open(True)
+        for body in (b"a1"*16, b"Cookie: session=fake", b"Authorization: Basic fake",
+                     b"-----BEGIN PRIVATE KEY-----", b"synthetic://user:pass@host",
+                     b"# Plain looking draft", b"<script>ignored</script>",
+                     b"![x](https://example.invalid)", b"../../status", BODY + b"!",
+                     BODY.replace(b"400", b"0400"), BODY.replace(b"\n", b"\r\n"),
+                     BODY.replace(b"400", "4\u200b00".encode()), bytearray(BODY)):
+            with self.assertRaisesRegex(ValueError, "^invalid_report$"):
+                db.reserve(caller("a4"), "a4", body)
+        self.assertEqual(self.open().usage(), 0)
+
+    def test_reopen_upgrades_only_reviewed_v1_handles_in_place(self):
+        db = self.open(True)
+        receipt = self.publish(db)
+        pending = db.reserve(caller("a6"), "a6", BODY)
+        with closing(sqlite3.connect(self.path)) as sql:
+            self.assertEqual(sql.execute("PRAGMA user_version").fetchone(), (2,))
+            sql.execute("PRAGMA user_version=1")
+            with self.assertRaisesRegex(ValueError, "invalid_handle_ledger"):
+                db.usage()
+            with self.assertRaises(ValueError):
+                self.open(run_id="a"*32)
+            self.assertEqual(sql.execute("PRAGMA user_version").fetchone(), (1,))
+            upgraded = self.open()
+            self.assertEqual(sql.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertEqual(upgraded.resolve(caller("a1"), "a1", receipt["handle_id"]), receipt)
+        self.assertEqual(upgraded.reserve(caller("a6"), "a6", BODY), dict(pending, new=False))
+        self.assertEqual(upgraded.usage(), 2 * len(BODY))
+
+    def test_old_unreviewed_reservations_block_even_already_open_readers(self):
+        db = self.open(True)
+        handle = "9" * 32
+        unsafe = b"unreviewed old report"
+        with closing(sqlite3.connect(self.path)) as sql:
+            with sql:
+                sql.execute("INSERT INTO reservations VALUES (?,?,?,?,?,?)",
+                            ("a4", handle, "evidence-a4", "/report.md", len(unsafe),
+                             sha256(unsafe).hexdigest()))
+            with self.assertRaisesRegex(ValueError, "invalid_handle_ledger"):
+                db.usage()
+            sql.execute("PRAGMA user_version=1")
+            with self.assertRaisesRegex(ValueError, "invalid_handle_ledger"):
+                self.open()
+            self.assertEqual(sql.execute("PRAGMA user_version").fetchone(), (1,))
+            with sql:
+                sql.execute("INSERT INTO receipts VALUES (?,?)", (handle, COMMIT))
+        with self.assertRaisesRegex(ValueError, "invalid_handle_ledger"):
+            db.resolve(caller("a1"), "a1", handle)
+        with self.assertRaisesRegex(ValueError, "invalid_handle_ledger"):
+            self.open()
+
     def race(self, actors):
         self.options["budget"] = len(BODY)
         writers = [self.open(True), self.open()]
@@ -205,7 +281,7 @@ class ChildHandleTests(unittest.TestCase):
             db.usage()
         self.path.chmod(0o600)
         with closing(sqlite3.connect(self.path)) as sql:
-            sql.execute("PRAGMA user_version=2")
+            sql.execute("PRAGMA user_version=3")
         with self.assertRaises(ValueError):
             self.open()
         self.path.rename(self.root / "lost.db")

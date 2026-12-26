@@ -7,9 +7,10 @@ import sqlite3
 import stat
 from uuid import uuid4
 
-from .live_pach import _CREDENTIAL, _MAX_EVIDENCE, _MAX_REPORT, _REPORT, _evidence_repo, _sha
+from .live_pach import _MAX_EVIDENCE, _MAX_REPORT, _REPORT, _evidence_repo
 from .manager import canonical
 from .native_identity import Principal, _LABEL, _SUBJECT, _valid_principal
+from .report_policy import approved_pin, validate_report
 from .tree import MAX_AGENTS, MAX_DEPTH
 
 
@@ -49,17 +50,6 @@ def _deny_unless(ok):
 
 def _id(value):
     return type(value) is str and _ID.fullmatch(value)
-
-
-def _content(raw):
-    _require(type(raw) is bytes and 0 < len(raw) <= _MAX_REPORT, "invalid_report")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("invalid_report") from None
-    _require(text.strip() and not _CREDENTIAL.search(text)
-             and all(c.isprintable() or c in "\n\r\t" for c in text), "invalid_report")
-    return len(raw), _sha(raw)
 
 
 def _bindings(tenant, project, actors):
@@ -108,7 +98,7 @@ class ChildHandles:
             self._identity = os.fstat(fd)
         finally:
             os.close(fd)
-        with self._transaction(initialize=initialize):
+        with self._transaction(initialize=initialize, reopen=not initialize):
             pass
 
     @property
@@ -128,7 +118,7 @@ class ChildHandles:
         _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077)
 
     @contextmanager
-    def _transaction(self, *, initialize=False):
+    def _transaction(self, *, initialize=False, reopen=False):
         self._private_directory()
         info = self._path.lstat()
         _require(os.path.samestat(info, self._identity) and stat.S_ISREG(info.st_mode)
@@ -142,10 +132,11 @@ class ChildHandles:
                 for sql in _SCHEMA:
                     db.execute(sql)
                 db.execute(f"PRAGMA application_id={_APP}")
-                db.execute("PRAGMA user_version=1")
+                db.execute("PRAGMA user_version=2")
                 db.execute("INSERT INTO manifest VALUES (1,?)", (self._binding,))
+            version, = db.execute("PRAGMA user_version").fetchone()
             _require(db.execute("PRAGMA application_id").fetchone() == (_APP,)
-                     and db.execute("PRAGMA user_version").fetchone() == (1,))
+                     and (version == 2 or (reopen and version == 1)))
             definitions = {row[0] for row in db.execute(
                 "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'")}
             _require(definitions == set(_SCHEMA) and db.execute("PRAGMA foreign_key_check").fetchone() is None
@@ -156,12 +147,16 @@ class ChildHandles:
             for owner, handle, repo, path, size, digest, commit in rows:
                 _require(owner in self._owners and _id(handle) and repo == _evidence_repo(owner)
                          and path == _REPORT and type(size) is int and 1 <= size <= _MAX_REPORT
-                         and type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest)
+                         and type(digest) is str and approved_pin(size, digest)
                          and (commit is None or _id(commit)))
                 records[owner] = dict(owner=owner, handle_id=handle, repo=repo, path=path, size=size,
                                       sha256=digest, commit=commit, state="verified" if commit else "pending")
                 used += size
             _require(used <= self._budget)
+            # Fence v1 writers under the same lock as validation. Never upgrade
+            # unsupported evidence or silently adopt a downgrade mid-session.
+            if version == 1:
+                db.execute("PRAGMA user_version=2")
             yield db, records, used
 
     def _authorize(self, caller, actor):
@@ -173,13 +168,14 @@ class ChildHandles:
     def reserve(self, caller, actor, content: bytes):
         """Only new=True permits one publication. Uncertain uploads stay charged."""
         self._authorize(caller, actor)
-        size, digest = _content(content)
         with self._transaction() as (db, records, used):
+            # A retry consumes no additional bytes, even when the run is full.
+            remaining = _MAX_REPORT if actor in records else self._budget - used
+            size, digest = validate_report(content, remaining=remaining)
             if actor in records:
                 prior = records[actor]
                 _require((prior["size"], prior["sha256"]) == (size, digest), "report_conflict")
                 return dict(prior, new=False)
-            _require(used + size <= self._budget, "budget_exhausted")
             handle, repo = uuid4().hex, _evidence_repo(actor)
             db.execute("INSERT INTO reservations VALUES (?,?,?,?,?,?)",
                        (actor, handle, repo, _REPORT, size, digest))
@@ -192,7 +188,7 @@ class ChildHandles:
         with self._transaction() as (db, records, _):
             row = records.get(actor)
             _deny_unless(_id(handle_id) and row and handle_id == row["handle_id"])
-            _require(_id(commit) and _content(verified) == (row["size"], row["sha256"])
+            _require(_id(commit) and validate_report(verified) == (row["size"], row["sha256"])
                      and row["commit"] in (None, commit), "receipt_conflict")
             if row["commit"] is None:
                 db.execute("INSERT INTO receipts VALUES (?,?)", (handle_id, commit))
