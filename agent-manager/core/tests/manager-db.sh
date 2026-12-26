@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Run only with disposable local PostgreSQL binaries. No DSN or host is accepted.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+[[ $# == 0 && $EUID != 0 ]] || { echo "run as non-root, without arguments" >&2; exit 2; }
+scratch=$(mktemp -d /tmp/pam-b06-XXXXXXXX)
+pgtool() { env -i PATH="$PATH" LC_ALL=C HOME="$scratch" "$@"; }
+cleanup() {
+    if [[ -f "$scratch/db/postmaster.pid" ]]; then
+        pgtool pg_ctl -D "$scratch/db" -m fast -w stop >/dev/null || exit 1
+    fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+pgtool initdb --no-sync -U bootstrap --auth-local=trust --auth-host=reject \
+    --locale=C -E UTF8 -D "$scratch/db" >/dev/null
+pgtool pg_ctl -D "$scratch/db" -o "-k $scratch -c listen_addresses= -c shared_buffers=16MB" \
+    -l "$scratch/server.log" -w start >/dev/null
+db() {
+    pgtool psql -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+        -h "$scratch" -U "$1" -d "$2" "${@:3}"
+}
+admin() { db bootstrap pam_manager "$@"; }
+alpha() { db tenant_a pam_manager -c "$1"; }
+beta() { db tenant_b pam_manager -c "$1"; }
+expect() {
+    if [[ "$1" != "$2" ]]; then
+        echo "expected [$1], got [$2]" >&2
+        exit 1
+    fi
+}
+refuse() {
+    local code=$1 output
+    shift
+    if output=$("$@" 2>&1) || [[ "$output" != *" $code: "* ]]; then
+        echo "expected SQLSTATE $code from $*, got [$output]" >&2
+        exit 1
+    fi
+}
+
+db bootstrap postgres -f core/migrations/000_database.sql
+refuse P0001 db bootstrap postgres -f core/migrations/000_database.sql
+admin -f core/migrations/001_manager.sql
+refuse 42883 admin -f core/migrations/startup.sql
+admin -f core/migrations/002_delivery.sql
+refuse P0001 admin -f core/migrations/002_delivery.sql
+admin <<'SQL'
+CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
+CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
+CREATE ROLE unmapped LOGIN IN ROLE pam_runtime;
+INSERT INTO pam.tenants VALUES ('alpha','tenant_a'::regrole), ('beta','tenant_b'::regrole);
+SQL
+expect alpha "$(db tenant_a pam_manager -f core/migrations/startup.sql)"
+expect beta "$(beta 'SELECT pam.startup(2)')"
+refuse 42501 db unmapped pam_manager -f core/migrations/startup.sql
+refuse 55000 alpha 'SELECT pam.startup(1)'
+refuse 42501 alpha 'SELECT * FROM pam.tenants'
+refuse 42501 alpha 'UPDATE pam.migrations SET version=3'
+refuse 42501 alpha 'INSERT INTO pam.events DEFAULT VALUES'
+refuse 42501 alpha 'DELETE FROM pam.outbox'
+
+request=00000000-0000-4000-8000-000000000001
+call=00000000-0000-4000-8000-000000000002
+one=00000000-0000-4000-8000-000000000003
+two=00000000-0000-4000-8000-000000000004
+open="SELECT pam.open_run('$request','pam-test',repeat('a',64))"
+run=$(alpha "$open")
+expect "$run" "$(alpha "$open")"
+refuse P0002 alpha "SELECT pam.open_run('$request','other',repeat('a',64))"
+refuse 23514 alpha "SELECT pam.open_run('$request','pam-test','bad')"
+beta "$open" >/dev/null
+enqueue="SELECT pam.enqueue('$run','$call',repeat('b',64))"
+refuse 23503 beta "$enqueue"
+alpha "BEGIN; $enqueue; ROLLBACK" >/dev/null
+expect 0 "$(alpha 'SELECT count(*) FROM pam.events')"
+expect 0 "$(alpha 'SELECT count(*) FROM pam.outbox')"
+
+# Two independent clients submit the same intent.
+alpha "$enqueue" >"$scratch/a" & first=$!
+alpha "$enqueue" >"$scratch/b" & second=$!
+wait "$first"
+wait "$second"
+delivery=$(cat "$scratch/a")
+expect "$delivery" "$(cat "$scratch/b")"
+refuse P0002 alpha "SELECT pam.enqueue('$run','$call',repeat('c',64))"
+expect 1 "$(alpha 'SELECT count(*) FROM pam.events')"
+expect 1 "$(alpha 'SELECT count(*) FROM pam.outbox')"
+expect 0 "$(beta 'SELECT count(*) FROM pam.events')"
+expect 0 "$(beta 'SELECT count(*) FROM pam.outbox')"
+expect 0 "$(beta "SELECT count(*) FROM pam.runs WHERE run_id='$run'")"
+refuse 55000 admin -c 'DELETE FROM pam.events'
+refuse 55000 admin -c "UPDATE pam.events SET state='lost'"
+refuse 55000 admin -c 'TRUNCATE pam.events'
+refuse P0002 beta "SELECT pam.lease('$delivery','$one',30)"
+refuse 22023 alpha "SELECT pam.lease('$delivery','$one',301)"
+
+# Race two workers and require exactly one valid fence and one rejected claim.
+claim() {
+    local output
+    if output=$(alpha "SELECT pam.lease('$delivery','$1',1)" 2>&1); then
+        expect 1 "$output"
+        echo won
+    elif [[ "$output" == *" P0002: "* ]]; then
+        echo lost
+    else
+        echo "$output" >&2
+        exit 1
+    fi
+}
+claim "$one" >"$scratch/a" & first=$!
+claim "$two" >"$scratch/b" & second=$!
+wait "$first"
+wait "$second"
+expect "lost won " "$(sort "$scratch/a" "$scratch/b" | tr '\n' ' ')"
+owner=$(alpha 'SELECT holder FROM pam.outbox')
+alpha 'SELECT pg_sleep(1.1)' >/dev/null
+refuse 55000 alpha "SELECT pam.begin_attempt('$delivery','$owner',1)"
+expect 2 "$(alpha "SELECT pam.lease('$delivery','$owner',30)")"
+refuse 55000 alpha "SELECT pam.begin_attempt('$delivery','$owner',1)"
+begin="SELECT pam.begin_attempt('$delivery','$owner',2)"
+alpha "$begin"
+refuse 55000 alpha "$begin"
+finish="SELECT pam.finish_attempt('$delivery','$owner',2,repeat('d',64))"
+alpha "$finish"
+refuse 55000 alpha "$finish"
+refuse P0002 alpha "SELECT pam.lease('$delivery','$owner',30)"
+expect queued,leased,leased,in_flight,confirmed \
+    "$(alpha "SELECT string_agg(state,',' ORDER BY seq) FROM pam.events")"
+
+# Losing a response or a worker after begin must never re-enable dispatch.
+new_delivery="SELECT pam.enqueue('$run',gen_random_uuid(),repeat('b',64))"
+lost=$(alpha "$new_delivery")
+alpha "SELECT pam.lease('$lost','$one',1); SELECT pam.begin_attempt('$lost','$one',1)" >/dev/null
+alpha 'SELECT pg_sleep(1.1)' >/dev/null
+refuse 55000 alpha "SELECT pam.finish_attempt('$lost','$one',1,NULL)"
+refuse P0002 alpha "SELECT pam.lease('$lost','$two',30)"
+uncertain=$(alpha "$new_delivery")
+alpha "SELECT pam.lease('$uncertain','$one',30); SELECT pam.begin_attempt('$uncertain','$one',1)" >/dev/null
+alpha "SELECT pam.finish_attempt('$uncertain','$one',1,NULL)"
+expect unknown "$(alpha "SELECT state FROM pam.outbox WHERE delivery_id='$uncertain'")"
+refuse P0002 alpha "SELECT pam.lease('$uncertain','$two',30)"
+
+admin -c "INSERT INTO pam.migrations VALUES (3,'future')"
+refuse 55000 db tenant_a pam_manager -f core/migrations/startup.sql
+refuse 55000 alpha "$open"
+echo 'manager database verified'
