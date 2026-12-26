@@ -39,10 +39,9 @@ def _export(directory, version, html):
     return dest.name
 
 
-def _reader(root, project, name, *, host_step):
-    """Open a fresh private observer session for a single trusted host read."""
-    _require(type(host_step) is bool and native_dispatch._TREE.fullmatch(project)
-             and name in ("reviewer", "peer"), "invalid_profile")
+def _open_feed(root, project, *, host_step):
+    """Open a read-only case without consulting any saved operator session."""
+    _require(type(host_step) is bool and native_dispatch._TREE.fullmatch(project), "invalid_profile")
     native, case = root / "native", root / project
     for directory in (root, native, case):
         _owned(directory, stat.S_ISDIR, 0o700)
@@ -55,11 +54,19 @@ def _reader(root, project, name, *, host_step):
     pin = native_pilot._private(native / "cluster.json")
     local_login._cluster(cli, pin)
     pach_auth._read(cli, "auth", "whoami")  # Anonymous calls must fail on this server.
-    token = local_login._session(cli, pin["deployment_id"], native / f"{name}-session.json", name + "@pam.local")
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         (run,), = conn.execute("SELECT run_id FROM runs LIMIT 2").fetchall()
     reviewer = NativeReviewer(cli, pin, policy, host_step=host_step)
     feed = ReviewFeed(db, policy, reviewer, pilot_project=project, host_step=host_step)
+    return feed, run, pin["deployment_id"]
+
+
+def _reader(root, project, name, *, host_step):
+    """Open a fresh private observer session for a single trusted host read."""
+    _require(name in ("reviewer", "peer"), "invalid_profile")
+    feed, run, deployment = _open_feed(root, project, host_step=host_step)
+    token = local_login._session(root / "bin/pachctl", deployment,
+                                 root / "native" / f"{name}-session.json", name + "@pam.local")
     return feed, run, token
 
 

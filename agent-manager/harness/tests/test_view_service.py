@@ -114,6 +114,30 @@ class ViewTests(unittest.TestCase):
             self.assertNotIn(private.encode(), body)
         return body
 
+    def test_console_proxy_needs_both_identities_and_never_uses_named_sessions(self):
+        self.private(self.policy, dict(schema=1, principals=self.principals[:1]))
+        self.options.update(console_proxy=True, peer_cert=None)
+        self.start()
+        headers = {"authn-token": TOKENS["reviewer"]}
+        with patch.object(local_login, "_session", side_effect=AssertionError) as profile:
+            self.request("/", headers=headers, status=403)
+            self.request("/events", status=403)
+            self.request("/snapshot", status=403)
+            self.request("/snapshot", headers={"authn-token": TOKENS["peer"]}, status=403)
+            self.request("/snapshot", name="peer", headers=headers, status=403)
+            self.request("/snapshot", headers=dict(headers, Cookie="forbidden"), status=403)
+            data = json.loads(self.request("/snapshot", headers=headers))
+            self.assertEqual(set(data), {"project", "run_id", "version", "target_effect",
+                                        "agents", "events", "jobs", "artifacts"})
+            self.assertEqual(data["project"], PROJECT)
+            self.assertEqual(data["version"], len(TREE["events"]))
+            self.assertEqual(data["target_effect"], "unknown")
+            for key, field in (("jobs", "image"), ("artifacts", "content"), ("agents", "sandbox_id")):
+                self.assertTrue(data[key] and all(field not in row for row in data[key]))
+            self.grants.side_effect = PermissionError
+            self.request("/snapshot", headers=headers, status=403)
+            profile.assert_not_called()
+
     def test_html_feed_resume_and_native_revocation(self):
         self.start()
         page = self.request().decode()

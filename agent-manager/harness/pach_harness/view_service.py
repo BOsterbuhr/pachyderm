@@ -192,7 +192,7 @@ class ViewServer(dispatch_server.DispatchServer):
     """Use the existing mutual TLS listener and identity policy, with GET-only handlers."""
 
     def __init__(self, port, runtime, *, tls_dir, identity_policy, reviewer_cert,
-                 peer_cert=None, host_step=False):
+                 peer_cert=None, host_step=False, console_proxy=False):
         if (type(port) is not int or not 0 <= port <= 65535 or type(host_step) is not bool
                 or not all(p.is_absolute() for p in (runtime, tls_dir, identity_policy, reviewer_cert))):
             raise ValueError("invalid_view_config")
@@ -212,6 +212,9 @@ class ViewServer(dispatch_server.DispatchServer):
             self._profiles[pin] = (project, name)
         if self._profiles.keys() != approved.keys():
             raise ValueError("unassigned_certificate")
+        if type(console_proxy) is not bool or (console_proxy and peer_cert is not None):
+            raise ValueError("expected_one_console_proxy")
+        self.console_proxy = console_proxy
         self._runtime, self._host_step = runtime, host_step
         super().__init__(("127.0.0.1", port), None, identity_policy=identity_policy, tls_dir=tls_dir)
         self.RequestHandlerClass = _Handler
@@ -230,7 +233,35 @@ class ViewServer(dispatch_server.DispatchServer):
             raise PermissionError
         return project, name
 
+    def snapshot(self, connection, token):
+        """Bind the pinned Console backend and actual native user independently."""
+        if not self.console_proxy or not re.fullmatch("[a-f0-9]{32}", token):
+            raise PermissionError
+        scope = self._observer(connection)
+        project = scope[0]
+        feed, run, _ = native_console._open_feed(self._runtime, project, host_step=self._host_step)
+        view = feed.read(run, token)
+        if (view["project"], view["tenant"], view["run_id"]) != (project, "synthetic", run):
+            raise PermissionError
+        keys = {
+            "agents": ("id", "parent_id", "depth", "name", "status", "task", "result", "sandbox_deleted"),
+            "events": _FIELDS,
+            "jobs": ("agent_id", "id", "project", "pipeline", "pipeline_version", "status",
+                     "source_commit", "spec_commit", "input_commit", "output_commit",
+                     "sha256", "data_processed", "data_total"),
+            "artifacts": ("agent_id", "id", "project", "repo", "commit", "path", "digest"),
+        }
+        result = dict(project=project, run_id=run, version=view["version"], target_effect="unknown")
+        for name, fields in keys.items():
+            result[name] = [{k: row[k] for k in fields if k in row} for row in view[name]]
+        body = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()
+        if len(body) > 1 << 20 or token.encode() in body or self._observer(connection) != scope:
+            raise PermissionError
+        return "application/json", body
+
     def read(self, connection, path):
+        if self.console_proxy:
+            raise PermissionError
         project, name = self._observer(connection)
         after, term = _route(path)
         feed, run, token = native_console._reader(self._runtime, project, name, host_step=self._host_step)
@@ -279,7 +310,15 @@ class _Handler(BaseHTTPRequestHandler):
                                                    "Content-Encoding", "Expect", "Authorization", "Upgrade"))):
             return self.send_error()
         try:
-            kind, body = self.server.read(self.connection, self.path)
+            tokens = self.headers.get_all("authn-token", [])
+            if getattr(self.server, "console_proxy", False):
+                if self.path != "/snapshot" or len(tokens) != 1 or "Cookie" in self.headers:
+                    return self.send_error()
+                kind, body = self.server.snapshot(self.connection, tokens[0])
+            elif tokens:
+                return self.send_error()
+            else:
+                kind, body = self.server.read(self.connection, self.path)
         except Exception:
             return self.send_error()
         self._reply(200, kind, body)
@@ -291,6 +330,8 @@ def main(argv=None):
     for flag in ("runtime", "tls-dir", "identity-policy", "reviewer-cert", "peer-cert"):
         parser.add_argument("--" + flag, type=Path, required=flag != "peer-cert")
     parser.add_argument("--host-step", action="store_true")
+    parser.add_argument("--console-proxy", action="store_true",
+                        help="Only serve /snapshot to one pinned Console with a live native session")
     parser.add_argument("--port", type=int, default=18448)
     args = parser.parse_args(argv)
     try:
