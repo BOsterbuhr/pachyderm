@@ -1,6 +1,6 @@
 # Verify the restricted reader in isolation
 
-The [recorded run](../evidence/isolated-auth.json) exercised two synthetic Go integration tests from [the pinned fork](https://github.com/BOsterbuhr/pachyderm/commit/491918b86f05f4b1411e762b038ddafaf36e5d91). Both passed and their disposable containers were removed. These are tests of the fork's handlers. The installed 2.12.2 server still discloses project metadata and does not advertise `repoFileReader`. The [live observer check](observer-access.md) remains necessary.
+The [recorded run](../evidence/isolated-auth.json) exercised two synthetic Go integration tests from [the pinned fork](https://github.com/BOsterbuhr/pachyderm/commit/4b76b0cb2e7344785c9073c96708b2c49933904e). Both passed and their disposable containers were removed. These are tests of the fork's handlers. The installed 2.12.2 server still discloses project metadata and does not advertise `repoFileReader`. The [live observer check](observer-access.md) remains necessary.
 
 ## What ran
 
@@ -21,7 +21,9 @@ The test also checks direct spec inspection by branch and by pinned ID, a bounde
 
 The object handler returns a generic HTTP 403 `AccessDenied` for native GET, PUT and DELETE permission failures. A denied PUT and DELETE on the mutable branch each leave the PFS head and bytes unchanged. A separate writer updates and deletes the same object. The test verifies new commit IDs and replacement content, an empty deletion commit, an authorized 404 for the missing key and successful historical reads. An invalidated session still receives `InvalidAccessKeyId`.
 
-The [signed read probe](observer-access.md#qualify-generic-s3-object-denials) has a separate mode for this response format. The legacy mutation probe cannot qualify the new generic response. The test above uses disposable robots and a loopback router.
+The [signed read probe](observer-access.md#qualify-generic-s3-object-denials) has a separate mode for this response format. The [restricted write probe](observer-mutation.md#restricted-fork-mode) requires the pinned fork and an exact PFS write denial alongside the signed response.
+
+In the isolated test, a synthetic project viewer and an unassigned peer each used a distinct private receipt in a second project. The same session proved its identity and read that receipt before and after the denied native and S3 writes. Anonymous receipt reads were rejected. Both identities received exact native denials for creating a repository and writing a file. The signed object PUT returned a redacted 403. The repository list, target commit and contents stayed unchanged. A separate authorized writer received an empty success response with the new commit ID as its version. These tests used disposable robot identities, a loopback router and fresh databases.
 
 ## Repeat locally
 
@@ -32,7 +34,7 @@ set -eu
 umask 077
 fork=$(cd ../pachyderm && pwd)
 scratch=$(mktemp -d)
-git -C "$fork" worktree add --detach "$scratch/source" 491918b86f05f4b1411e762b038ddafaf36e5d91
+git -C "$fork" worktree add --detach "$scratch/source" 4b76b0cb2e7344785c9073c96708b2c49933904e
 python3 -I -B -S ops/isolated-auth.py --checkout "$scratch/source"
 git -C "$fork" worktree remove "$scratch/source"
 ```

@@ -12,6 +12,7 @@ revocation, direct PFS or S3 denials, or authenticate this plaintext port forwar
 """
 
 import argparse
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
@@ -38,6 +39,25 @@ class Blocked(RuntimeError):
 
 class MetadataDenied(Blocked):
     """Exact public inspection denial emitted by the metadata-restricted fork."""
+
+
+@dataclass(frozen=True)
+class _ObserverCLI:
+    """An executable and the observer's own receipt project, without credentials."""
+
+    path: Path
+    project: str
+
+
+def _configure_cli(cli, context):
+    # InspectCluster checks the current project before the requested command.
+    # Leave anonymous calls and ordinary CLI paths on their original defaults.
+    if isinstance(cli, _ObserverCLI):
+        if context.get("session_token"):
+            _require(_PROJECT.fullmatch(cli.project), "invalid_receipt_project")
+            context["project"] = cli.project
+        return cli.path
+    return cli
 
 
 def _require(condition, reason):
@@ -86,6 +106,7 @@ def _read(cli, *args, token=None):
     context = {"pachd_address": "grpc://127.0.0.1:30650"}
     if token is not None:
         context["session_token"] = token
+    cli = _configure_cli(cli, context)
     config = {"v2": {"active_context": "pam", "active_enterprise_context": "pam",
                      "metrics": False, "contexts": {"pam": context}}}
     with tempfile.TemporaryDirectory(prefix="pam-auth-") as home:
@@ -108,8 +129,11 @@ def _read(cli, *args, token=None):
     if (token and result.returncode == 1 and not result.stdout and len(args) >= 4
             and args[0] == "inspect" and args[1] in ("project", "repo") and args[-1] == "--raw"):
         detail = args[1].encode() + b" metadata access denied\n"
-        if result.stderr in (b"error: " + detail,
-                             b"error: rpc error: code = PermissionDenied desc = " + detail):
+        rpc = b"rpc error: code = PermissionDenied desc = " + detail
+        # The fork's inspect project scrubs the gRPC status. Inspect repo
+        # preserves it. RunFixedArgs prints either message without a prefix.
+        bare = detail if args[1] == "project" else rpc
+        if result.stderr in (bare, b"error: " + detail, b"error: " + rpc):
             raise MetadataDenied("metadata_denied")
     _require(result.returncode == 0, "pachctl_failed")
     return result.stdout.decode()

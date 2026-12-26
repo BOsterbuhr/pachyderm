@@ -13,6 +13,57 @@ from pach_harness import observer_access as audit
 
 
 class PublicDenialTests(unittest.TestCase):
+    def test_current_project_is_independent_of_inspect_and_download_targets(self):
+        calls = []
+
+        def run(cmd, *, cwd, env, **kwargs):
+            config = json.loads(Path(env["PACH_CONFIG"]).read_text())
+            self.assertEqual(env, {"HOME": cwd, "PACH_CONFIG": str(Path(cwd) / "config")})
+            ctx = config["v2"]["contexts"]["pam"]
+            calls.append((ctx.get("project"), ctx.get("session_token"), cmd))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(audit.auth.subprocess, "run", side_effect=run):
+            for name, token in TOKENS.items():
+                cli = audit._user_cli(Path("/bin/pachctl"), name, True)
+                own = audit.native_review.SCOPES[name][1]
+                audit.auth._read(cli, "inspect", "project", audit._PROJECT, "--raw", token=token)
+                audit.native_access._download(cli, token, "data@master:/report.md", audit._PROJECT)
+                self.assertEqual(calls[-2:], [
+                    (own, token, ["/bin/pachctl", "--no-color", "inspect", "project", audit._PROJECT, "--raw"]),
+                    (own, token, ["/bin/pachctl", "--no-color", "get", "file", "data@master:/report.md",
+                                  "--project", audit._PROJECT]),
+                ])
+                audit.auth._read(cli, "inspect", "cluster", "--raw")
+                self.assertEqual(calls[-1][:2], (None, None))
+                audit.auth._read(Path("/bin/pachctl"), "auth", "whoami", token=token)
+                self.assertEqual(calls[-1][:2], (None, token))
+
+    def test_fork_inspect_wrappers_are_command_specific(self):
+        project = ("inspect", "project", "sample", "--raw")
+        repo = ("inspect", "repo", "data", "--project", "sample", "--raw")
+        detail = b"project metadata access denied\n"
+        rpc = b"rpc error: code = PermissionDenied desc = repo metadata access denied\n"
+        with patch.object(audit.auth.subprocess, "run") as run:
+            for args, denial in ((project, detail), (repo, rpc)):
+                run.return_value = subprocess.CompletedProcess([], 1, b"", denial)
+                with self.assertRaises(audit.auth.MetadataDenied):
+                    audit.auth._read("pachctl", *args, token="session")
+                for command, code, stdout, stderr, token in (
+                        (args, 1, b"", denial, None),
+                        (args, 2, b"", denial, "session"),
+                        (args, 1, b"data", denial, "session"),
+                        (args, 1, b"", b"WARNING\n" + denial, "session"),
+                        (args, 1, b"", denial + b"extra\n", "session"),
+                        (args[:-1], 1, b"", denial, "session"),
+                        (("list", *args[1:]), 1, b"", denial, "session"),
+                        (args, 1, b"", detail if args == repo else rpc, "session"),
+                        (args, 1, b"", rpc.replace(b"repo", b"project") if args == project
+                         else b"repo metadata access denied\n", "session")):
+                    run.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                    with self.assertRaisesRegex(audit.auth.Blocked, "^pachctl_failed$"):
+                        audit.auth._read("pachctl", *command, token=token)
+
     def test_only_exact_caller_resource_and_status_count(self):
         denied = b"error: project metadata access denied\n"
         with patch.object(audit.auth.subprocess, "run") as run:
@@ -35,6 +86,9 @@ TOKENS = {"reviewer": "a" * 32, "peer": "b" * 32}
 EMPTY = "Roles: []\nPermissions: []\n"
 VIEWER = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
 VERSION = json.dumps(dict(major=2, minor=12, micro=2))
+FORK = dict(major=2, minor=12, micro=2, additional="-pam.ac6ffec0f923",
+            git_commit="ac6ffec0f923fee34d77838e2ab15c5914d6c078", git_tree_modified="false")
+FORK_PAIR = json.dumps(FORK) * 2
 CONTENT = b"synthetic positive control"
 
 
@@ -69,6 +123,14 @@ class ObserverAccessTests(unittest.TestCase):
                     sha256=hashlib.sha256(CONTENT).hexdigest())
 
     def pachctl(self, cli, *args, token=None):
+        if isinstance(cli, audit.auth._ObserverCLI):
+            if token:
+                name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+                self.assertEqual(cli.project, audit.native_review.SCOPES[name][1])
+                if args == ("inspect", "project", cli.project, "--raw"):
+                    viewer = dict(roles=["projectViewer"], permissions=["PROJECT_LIST_REPO"])
+                    return json.dumps(dict(project=dict(name=cli.project), auth_info=viewer))
+            cli = cli.path
         self.assertEqual(cli, self.root / "bin/pachctl")
         if args == ("inspect", "cluster", "--raw"):
             return json.dumps(self.pin)
@@ -150,7 +212,7 @@ class ObserverAccessTests(unittest.TestCase):
 
     def hidden(self, cli, *args, token=None):
         if token == TOKENS["peer"]:
-            if args[:2] in (("inspect", "project"), ("inspect", "repo")):
+            if args[:2] in (("inspect", "project"), ("inspect", "repo")) and audit._PROJECT in args:
                 raise audit.auth.MetadataDenied("metadata_denied")
             project = dict(name=audit.native_review.SCOPES["peer"][1])
             if args == ("list", "project", "--raw"):
@@ -177,20 +239,42 @@ class ObserverAccessTests(unittest.TestCase):
                            f"<Resource>{uri}</Resource>"
                            "<RequestId>aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa</RequestId></Error>").encode()
 
+    def test_restricted_version_pin_before_session_reads(self):
+        for delta in (dict(git_commit="a" * 40), dict(git_tree_modified="true"), dict(git_tree_modified=False),
+                      dict(git_tree_modified=None), dict(additional=""), dict(micro=3), dict(micro=2.0)):
+            for side in ("client", "server"):
+                wrong = json.dumps(FORK | delta)
+                self.version = wrong + json.dumps(FORK) if side == "client" else json.dumps(FORK) + wrong
+                with self.subTest(side=side, delta=delta), self.assertRaisesRegex(audit.auth.Blocked,
+                                                                                  "version_mismatch"):
+                    audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        for self.version in (VERSION * 2, json.dumps(FORK) + VERSION, VERSION + json.dumps(FORK)):
+            with self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+                audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        self.version = FORK_PAIR
+        for hidden in (False, True):
+            with self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+                audit.check(self.root, require_hidden=hidden)
+        self.files.assert_not_called()
+        self.get.assert_not_called()
+
     def test_restricted_s3_requires_both_flags_and_preserves_legacy_modes(self):
         with self.assertRaisesRegex(audit.auth.Blocked, "invalid_check_mode"):
             audit.check(self.root, require_sanitized_s3=True)
         self.cluster.assert_not_called()
         self.read.assert_not_called()
         self.read.side_effect = self.hidden
+        self.version = FORK_PAIR
         with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
             audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        self.version = VERSION * 2
         self.get.side_effect = self.restricted_s3
         for hidden in (False, True):
             with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
                 audit.check(self.root, require_hidden=hidden)
 
     def test_restricted_s3_brackets_each_users_signed_requests(self):
+        self.version = FORK_PAIR
         self.read.side_effect = self.hidden
         self.get.side_effect = self.restricted_s3
         with patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -198,6 +282,17 @@ class ObserverAccessTests(unittest.TestCase):
                                          "--require-sanitized-s3"]), 0)
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["schema"], 3)
+        self.assertEqual(report["version"], "2.12.2-pam.ac6ffec0f923")
+        self.assertEqual(report["server_git_commit"], FORK["git_commit"])
+        # Include whoami, grant and catalog reads, plus every pinned file read.
+        for invocation in self.read.call_args_list:
+            if token := invocation.kwargs.get("token"):
+                name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+                self.assertEqual(invocation.args[0].project, audit.native_review.SCOPES[name][1])
+        for invocation in self.files.call_args_list:
+            cli, token = invocation.args[:2]
+            name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+            self.assertEqual(cli.project, audit.native_review.SCOPES[name][1])
         self.assertIs(report["sanitized_s3_required"], True)
         self.assertIs(report["foreign_metadata_visible"], False)
         self.assertEqual([row["profile"] for row in report["checks"]], list(TOKENS))
@@ -216,6 +311,7 @@ class ObserverAccessTests(unittest.TestCase):
         self.assertEqual([c.args for c in self.get.call_args_list], expected)
 
     def test_restricted_s3_requires_same_target_native_denial(self):
+        self.version = FORK_PAIR
         self.read.side_effect = self.hidden
         self.get.side_effect = self.restricted_s3
         first = audit._targets()[0]
@@ -231,6 +327,7 @@ class ObserverAccessTests(unittest.TestCase):
                     audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
 
     def test_restricted_s3_requires_anonymous_rejection_after_reads(self):
+        self.version = FORK_PAIR
         self.read.side_effect = self.hidden
 
         def response(uri, token):
@@ -243,6 +340,7 @@ class ObserverAccessTests(unittest.TestCase):
             audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
 
     def test_restricted_s3_rejects_failed_receipt_before_or_after_reads_for_either_user(self):
+        self.version = FORK_PAIR
         self.read.side_effect = self.hidden
         for name, subject in TOKENS.items():
             for attempt in (1, 2):

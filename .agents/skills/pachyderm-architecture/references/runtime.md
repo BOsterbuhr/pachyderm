@@ -1,6 +1,6 @@
 # Runtime, clients and state ownership
 
-Verified at `6e34b9a2320cd8e4d98d6bc55d6629bb6c9511f3`.
+Verified at `075de5b601c6799592e7ad359205adefdef1aced`.
 
 ## Find the code that actually runs
 
@@ -23,7 +23,7 @@ Start at [pachd main](../../../../src/server/cmd/pachd/main.go#L46). For ordinar
 - With the flag enabled, [project inspection](../../../../src/server/pfs/server/server_project.go#L114) and [listing](../../../../src/server/pfs/server/server_project.go#L176) require `PROJECT_LIST_REPO`. [Repository inspection](../../../../src/server/pfs/server/api_server.go#L156) and [listing](../../../../src/server/pfs/server/server_repo.go#L338) also allow `REPO_READ` on the individual repository. Direct repository access leaves project defaults and sibling repositories private. Hidden entries drop out of lists and unauthorized named inspections return `PermissionDenied`.
 - For spec repositories, [check the owning user repository](../../../../src/server/pfs/server/server_project.go#L39). Auth's implicit spec read grant alone cannot establish discovery rights. PFS checks [spec commit references and results](../../../../src/server/pfs/server/api_server.go#L349) for inspection, listing and subscription. PPS checks the project or output repository before [named inspection](../../../../src/server/pps/server/api_server.go#L2831) and [named listing](../../../../src/server/pps/server/api_server.go#L2970). The public list clears pipeline tokens even with the flag off. Internal callers and other RPCs have their own checks.
 - The [`repoFileReader` role](../../../../src/server/auth/server/roles.go#L39) is available independently of the flag. [Binding validation](../../../../src/server/auth/server/api_server.go#L869) restricts it to a repository. It grants file and history reads without pipeline-reader administration or job listing. On an output repository its read permission can still expose pipeline and spec metadata. Compare [input and output grants](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L395) before choosing a role.
-- Independently, S3 [object handlers](../../../../src/server/pfs/s3/object.go#L20) translate [recognized native authorization failures](../../../../src/server/pfs/s3/error.go#L39) to HTTP 403 `AccessDenied` on GET, PUT and DELETE. Anonymous requests can look identical. Check [signed reads and revocation](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L21) with a known readable object.
+- Independently, S3 [object handlers](../../../../src/server/pfs/s3/object.go#L20) translate [recognized native authorization failures](../../../../src/server/pfs/s3/error.go#L39) to HTTP 403 `AccessDenied` on GET, PUT and DELETE. Anonymous requests can look identical. Check [signed reads and revocation](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L23) with a known readable object. The [per-session controls](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L196) pair a signed receipt with exact native write denials in the target project.
 
 ## Trace an Agent Review poll
 
