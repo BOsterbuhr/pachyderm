@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import re
+import select
 import socket
 import subprocess
 import time
@@ -52,7 +53,7 @@ _INVALID = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
 
 
 @contextmanager
-def exchange(cid, role, commit, check):
+def exchange(cid, role, commit, check, *, _rebind=True):
     """Wait for the datum, then keep its connection open across host execution."""
     from .chat import ChatError, _forward
     from .chat_graph import live_name
@@ -87,6 +88,7 @@ def exchange(cid, role, commit, check):
                    and isinstance(packet.get("outputs"), dict) and role not in packet["outputs"],
                    "The agent worker returned an unexpected turn.")
             tid = packet["turn_id"]
+            pinned = wire.encode(packet)
             attempted = saved = False
 
             def respond(node):
@@ -96,6 +98,15 @@ def exchange(cid, role, commit, check):
                 attempted = True
                 try:
                     wire.valid_node(node, tid)
+                    # PPS may restart a datum while the Mac is generating a long reply.
+                    # Only rebind before sending even one byte of the response. Never
+                    # retry an uncertain send, rerun inference, or accept changed input.
+                    if _rebind and _closed(conn):
+                        with exchange(cid, role, commit, check, _rebind=False) as (fresh, deliver):
+                            _check(wire.encode(fresh) == pinned, "The restarted worker input changed.")
+                            deliver(node)
+                        saved = True
+                        return
                     conn.settimeout(15)
                     wire.send(conn, dict(identity=identity, node=node))
                     ack = wire.receive(conn, time.monotonic() + 15, check)
@@ -104,10 +115,21 @@ def exchange(cid, role, commit, check):
                 _check(ack == dict(saved=identity), "The agent response was not acknowledged.")
                 saved = True
 
-            # Never reconnect or replay after handing the packet to the host.
+            # Never replay a response after submission.
             # Leaving without a response closes the socket and fails this datum.
             check()
             yield packet, respond
             _check(saved, "The agent exited without a response.")
             return
     raise PipelineError("Timed out waiting for the Pachyderm agent worker.")
+
+
+def _closed(conn):
+    if not select.select([conn], [], [], 0)[0]:
+        return False
+    try:
+        data = conn.recv(1, socket.MSG_PEEK)
+    except ConnectionResetError:
+        return True
+    _check(not data, "Unexpected agent data before submission.")
+    return True

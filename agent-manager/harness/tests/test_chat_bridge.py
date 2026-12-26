@@ -176,6 +176,41 @@ class WorkerTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 future.result(timeout=5)
 
+    def test_disconnected_datum_only_rebinds_before_submission_to_identical_inputs(self):
+        self.input(_packet(), _packet())
+        for changed in (True, False):
+            with self.subTest(changed=changed), self.worker() as future:
+                offered = []
+
+                @contextmanager
+                def replacement(*args, **kwargs):
+                    self.assertFalse(kwargs["_rebind"])
+                    yield (dict(_packet(), prompt="changed") if changed else _packet()), offered.append
+
+                with patch.object(bridge, "_closed", return_value=True):
+                    original = bridge.exchange
+                    with patch.object(bridge, "exchange", replacement):
+                        if changed:
+                            with self.assertRaisesRegex(PipelineError, "input changed"):
+                                with original(CID, ROLE, COMMIT, lambda: None) as (_, send):
+                                    send(_node("answer", "first"))
+                            self.assertEqual(offered, [])
+                        else:
+                            with original(CID, ROLE, COMMIT, lambda: None) as (_, send):
+                                send(_node("answer", "first"))
+                                with self.assertRaises(PipelineError):
+                                    send(_node("answer", "second"))
+                            self.assertEqual(offered, [_node("answer", "first")])
+                with self.assertRaises(EOFError):
+                    future.result(timeout=5)
+
+    def test_detect_disconnected_socket_without_writing(self):
+        a, b = socket.socketpair()
+        with a, b:
+            self.assertFalse(bridge._closed(a))
+            b.close()
+            self.assertTrue(bridge._closed(a))
+
     def test_cancellation_precedes_poll(self):
         def stop():
             raise InterruptedError
