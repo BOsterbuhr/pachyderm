@@ -40,11 +40,16 @@ def _append_only(db, table, state=None):
                              VALUES (NEW.tenant, NEW.dispatch_id, '{state}'); END""")
 
 
-def _initialize(db):
+def _initialize(db, ledger_id, initialize):
     app = db.execute("PRAGMA application_id").fetchone()[0]
     version = db.execute("PRAGMA user_version").fetchone()[0]
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if app == version == 0 and not tables:
+    fresh = app == version == 0 and not tables
+    if initialize and not fresh:
+        raise ValueError("Dispatch ledger already exists")
+    if ledger_id is not None and not initialize and version < 3:
+        raise ValueError("Missing pinned dispatch ledger")
+    if fresh:
         db.execute("""CREATE TABLE dispatches (
             tenant TEXT NOT NULL, dispatch_id TEXT NOT NULL, schema INTEGER NOT NULL CHECK(schema=1),
             project TEXT NOT NULL, attempt_id TEXT NOT NULL, input_commit TEXT NOT NULL,
@@ -65,7 +70,7 @@ def _initialize(db):
         _append_only(db, "reservations", "reserved")
         db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
         version = 1
-    elif (app != _APPLICATION_ID or version not in (1, 2)
+    elif (app != _APPLICATION_ID or version not in (1, 2, 3)
           or not {"dispatches", "reservations", "dispatch_events"} <= tables):
         raise ValueError("Incompatible dispatch database")
 
@@ -81,9 +86,19 @@ def _initialize(db):
             FOREIGN KEY (tenant, dispatch_id) REFERENCES dispatch_outbox (tenant, dispatch_id))""")
         _append_only(db, "dispatch_outbox", "released")
         _append_only(db, "dispatch_claims", "claimed")
-        db.execute("PRAGMA user_version = 2")
+        version = 2
     elif not {"dispatch_outbox", "dispatch_claims"} <= tables:
         raise ValueError("Incomplete dispatch database")
+
+    if version == 2:
+        # Only a fresh, explicitly initialized file can acquire a pinned identity.
+        db.execute("""CREATE TABLE dispatch_ledger (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), ledger_id TEXT,
+            generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0))""")
+        db.execute("INSERT INTO dispatch_ledger VALUES (1, ?, 0)", (ledger_id,))
+        db.execute("PRAGMA user_version = 3")
+    elif "dispatch_ledger" not in tables:
+        raise ValueError("Missing dispatch ledger identity")
 
     # Reject a partial upgrade that would permit unrecorded or mutable grants.
     triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
@@ -95,23 +110,55 @@ def _initialize(db):
         if not required <= triggers:
             raise ValueError("Incomplete dispatch audit schema")
 
+    identity = db.execute(
+        "SELECT ledger_id, generation FROM dispatch_ledger WHERE singleton=1").fetchone()
+    if identity is None or identity["ledger_id"] != ledger_id:
+        raise ValueError("Dispatch ledger identity mismatch")
+    if ledger_id is None:
+        return None  # Unpinned offline stores support multiple concurrent writers.
+    if not initialize and identity["generation"] < 1:
+        raise ValueError("Missing dispatch writer generation")
+    updated = db.execute("UPDATE dispatch_ledger SET generation=generation+1 WHERE singleton=1")
+    if updated.rowcount != 1:
+        raise ValueError("Unable to acquire dispatch ledger")
+    return ledger_id, identity["generation"] + 1
 
-class DispatchStore:
-    """One dedicated database. All methods finish their transactions before returning."""
 
-    def __init__(self, path: str | Path):
+def _connect(path, ledger_id, initialize):
+    if type(initialize) is not bool or (initialize and ledger_id is None):
+        raise ValueError("Explicit initialization requires a ledger identity")
+    pinned = ledger_id is not None
+    if pinned and (type(ledger_id) is not str or not re.fullmatch("[a-f0-9]{32}", ledger_id)
+                   or str(path) == ":memory:"):
+        raise ValueError("Expected a persistent ledger and a 32-character lowercase hex ID")
+    try:
         if str(path) != ":memory:":
             path = Path(path)
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            if initialize or not pinned:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                flags = os.O_CREAT | os.O_RDWR | (os.O_EXCL if initialize else 0)
+                os.close(os.open(path, flags, 0o600))
+            if pinned:
+                # SQLite's default connection mode creates a new database if the volume is lost.
+                path = path.absolute().as_uri() + "?mode=rw"
+        return sqlite3.connect(path, uri=pinned, check_same_thread=False, timeout=10)
+    except (OSError, sqlite3.DatabaseError) as exc:
+        raise ValueError("Unable to open dispatch ledger") from exc
+
+
+class DispatchStore:
+    """A pinned startup replaces the previous writer on the same SQLite file."""
+
+    def __init__(self, path: str | Path, *, ledger_id: str | None = None, initialize=False):
         self._lock = Lock()
-        self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+        self._writer = None
+        self._db = _connect(path, ledger_id, initialize)
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
             self._db.execute("PRAGMA synchronous = FULL")
             with self._write():
-                _initialize(self._db)
+                self._writer = _initialize(self._db, ledger_id, initialize)
         except sqlite3.DatabaseError as exc:
             self.close()
             raise ValueError("Unable to open dispatch database") from exc
@@ -128,6 +175,14 @@ class DispatchStore:
         try:
             with self._lock, self._db:
                 self._db.execute("BEGIN IMMEDIATE")
+                if self._writer is not None:
+                    # Take the SQLite write lock before checking ownership. A replacement
+                    # cannot advance the generation between this check and commit.
+                    owner = self._db.execute("""
+                        SELECT 1 FROM dispatch_ledger
+                        WHERE singleton=1 AND ledger_id=? AND generation=?""", self._writer)
+                    if owner.fetchone() is None:
+                        raise ValueError("Stale dispatch ledger writer")
                 yield
         except sqlite3.IntegrityError as exc:
             raise ValueError("Dispatch constraint rejected the operation") from exc

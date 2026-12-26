@@ -214,6 +214,7 @@ class DispatchTests(unittest.TestCase):
         self.store.close()
         # Recreate the version-one schema in this private test database.
         with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE dispatch_ledger")
             db.execute("DROP TABLE dispatch_claims")
             db.execute("DROP TABLE dispatch_outbox")
             db.execute("PRAGMA user_version=1")
@@ -272,3 +273,106 @@ class DispatchTests(unittest.TestCase):
                              {"delivery_id": delivery, "claimed": expected})
         self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
         self.assertEqual(self.store.inspect(other)["claims"], 0)
+
+
+class LedgerTests(unittest.TestCase):
+    ledger_id = "0d" * 16
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "pinned ledger.sqlite"
+
+    def open_store(self, *, initialize=False):
+        store = DispatchStore(self.path, ledger_id=self.ledger_id, initialize=initialize)
+        self.addCleanup(store.close)
+        return store
+
+    def test_initialize_requires_explicit_id_and_fresh_path(self):
+        for invalid in (None, True, 1, "", "F" * 32, "1" * 31, "a" * 32 + "\n", "g" * 32):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                DispatchStore(self.path, ledger_id=invalid, initialize=True)
+        with self.assertRaises(ValueError):
+            DispatchStore(":memory:", ledger_id=self.ledger_id, initialize=True)
+        with self.assertRaises(ValueError):
+            DispatchStore(self.path, ledger_id=self.ledger_id, initialize=1)
+        self.assertFalse(self.path.exists())
+        first = self.open_store(initialize=True)
+        self.assertEqual(S_IMODE(self.path.stat().st_mode), 0o600)
+        with self.assertRaises(ValueError):
+            self.open_store(initialize=True)
+        first.bind(BINDING)  # Failed startups never replace the active writer.
+
+    def test_restart_refuses_missing_empty_unpinned_and_newer_files(self):
+        with self.assertRaises(ValueError):
+            self.open_store()
+        self.assertFalse(self.path.exists())
+        self.path.touch()
+        with self.assertRaises(ValueError):
+            self.open_store()
+        self.assertEqual(self.path.stat().st_size, 0)
+        with self.assertRaises(ValueError):
+            self.open_store(initialize=True)
+        with closing(DispatchStore(self.path)) as offline:
+            offline.bind(BINDING)
+            with self.assertRaises(ValueError):
+                self.open_store()
+        self.path = self.path.with_name("newer.sqlite")
+        self.open_store(initialize=True).close()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA user_version=999")
+        with self.assertRaises(ValueError):
+            self.open_store()
+
+    def test_wrong_or_missing_identity_never_takes_ownership(self):
+        first = self.open_store(initialize=True)
+        for ledger_id in (None, "f" * 32):
+            with self.subTest(ledger_id=ledger_id), self.assertRaises(ValueError):
+                DispatchStore(self.path, ledger_id=ledger_id)
+        first.bind(BINDING)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM dispatch_ledger")
+        with self.assertRaises(ValueError):
+            first.register(BINDING)
+        with self.assertRaises(ValueError):
+            self.open_store()
+        with self.assertRaises(ValueError):
+            DispatchStore(self.path)
+
+    def test_replacement_fences_every_write_and_restart_keeps_claim_consumed(self):
+        first = self.open_store(initialize=True)
+        first.bind(BINDING)
+        receipt = first.register(BINDING)
+        release = first.release(BINDING, receipt)
+        ids = receipt["reservation_id"], release["delivery_id"]
+        replacement = self.open_store()
+        for call, args in ((first.bind, ()), (first.register, ()),
+                           (first.release, (receipt,)), (first.claim, ids)):
+            with self.subTest(call=call.__name__), self.assertRaisesRegex(ValueError, "Stale"):
+                call(BINDING, *args)
+        self.assertEqual(replacement.inspect(BINDING)["claims"], 0)
+        self.assertTrue(replacement.claim(BINDING, *ids)["claimed"])
+        replacement.close()
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            first.claim(BINDING, *ids)
+        reopened = self.open_store()
+        self.assertFalse(reopened.claim(BINDING, *ids)["claimed"])
+        self.assertEqual(reopened.inspect(BINDING)["claims"], 1)
+
+    def test_racing_replacements_leave_only_latest_generation_writable(self):
+        self.open_store(initialize=True).close()
+        ready = Barrier(4, timeout=10)
+
+        def replace(_):
+            with closing(DispatchStore(self.path, ledger_id=self.ledger_id)) as store:
+                ready.wait()
+                try:
+                    store.bind(BINDING)
+                except ValueError as exc:
+                    self.assertIn("Stale", str(exc))
+                    return False
+                return True
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(replace, range(4))), 1)
+        self.assertEqual(self.open_store().inspect(BINDING)["state"], "bound")
