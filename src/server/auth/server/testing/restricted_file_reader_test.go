@@ -3,6 +3,7 @@ package testing_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -255,12 +256,12 @@ func TestRestrictedFileReader(t *testing.T) {
 	}
 	read(root, true)
 
-	checkRestrictedPPS(t, root, robot("pipeline-observer"), project)
+	checkRestrictedPPS(t, root, robot("pipeline-observer"), viewer, project)
 }
 
 // realenv links native PFS and PPS handlers but has no Kubernetes workers.
 // Verify propagation to a job record, without waiting for transform execution.
-func checkRestrictedPPS(t *testing.T, root, observer *client.APIClient, project string) {
+func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, project string) {
 	t.Helper()
 	const input, output = "reports", "review-notes"
 	const image = "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
@@ -293,22 +294,56 @@ func checkRestrictedPPS(t *testing.T, root, observer *client.APIClient, project 
 		t.Fatal("unexpected input state")
 	}
 
-	// Direct lookups by known name are separate from discovery. PPS currently
-	// resolves a spec internally and auth grants implicit spec reads. Record
-	// residual visibility without requiring it to persist under stricter policy.
-	inspect := func(c *client.APIClient, required bool) {
+	// Unknown and hidden names must have identical public failures, even
+	// when the caller asks for details, ancestry, or named history.
+	named := func(c *client.APIClient, scope, name string, allowed bool) {
 		t.Helper()
-		info, err := c.PpsAPIClient.InspectPipeline(c.Ctx(), &pps.InspectPipelineRequest{
-			Pipeline: client.NewPipeline(project, output), Details: true,
-		})
-		if err == nil {
+		result := func(info *pps.PipelineInfo, err error) {
+			t.Helper()
+			if !allowed {
+				if info != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "pipeline metadata access denied" {
+					t.Fatal("expected uniform named pipeline denial")
+				}
+				return
+			}
+			check("read named pipeline", err)
 			if info.GetPipeline().String() != pipeline.Pipeline.String() || info.GetAuthToken() != "" ||
 				info.GetSpecCommit().GetId() != spec.Id || info.GetVersion() != 1 {
-				t.Fatal("unexpected inspected pipeline")
+				t.Fatal("unexpected named pipeline")
 			}
-		} else if required || status.Code(err) != codes.PermissionDenied || info != nil {
-			t.Fatal("unexpected pipeline inspection failure")
 		}
+		for _, target := range []string{name, name + "^0"} {
+			for _, details := range []bool{false, true} {
+				info, err := c.PpsAPIClient.InspectPipeline(c.Ctx(), &pps.InspectPipelineRequest{
+					Pipeline: client.NewPipeline(scope, target), Details: details,
+				})
+				result(info, err)
+				if allowed && (info.Details != nil) != details {
+					t.Fatal("unexpected pipeline detail projection")
+				}
+			}
+		}
+		stream, err := c.PpsAPIClient.ListPipeline(c.Ctx(), &pps.ListPipelineRequest{
+			Pipeline: client.NewPipeline(scope, name), History: -1,
+		})
+		if err != nil {
+			result(nil, err)
+			return
+		}
+		result(stream.Recv())
+		if allowed {
+			if _, err := stream.Recv(); err != io.EOF {
+				t.Fatal("unexpected named history length")
+			}
+		}
+	}
+	named(observer, project, "unknown-pipeline", false)
+	named(observer, "unknown-project", output, false)
+	named(viewer, project, output, true)
+
+	// PFS direct spec commit access is separate from the PPS read policy.
+	inspectSpec := func(c *client.APIClient, required bool) {
+		t.Helper()
 		ci, err := c.PfsAPIClient.InspectCommit(c.Ctx(), &pfs.InspectCommitRequest{Commit: specRepo.NewCommit("master", "")})
 		if err == nil {
 			if ci.GetCommit().GetId() != spec.Id {
@@ -318,15 +353,16 @@ func checkRestrictedPPS(t *testing.T, root, observer *client.APIClient, project 
 			t.Fatal("unexpected spec commit inspection failure")
 		}
 		if !required {
-			t.Logf("B07 observation ungranted pipeline=%t details=%t spec_commit=%t", info != nil, info.GetDetails() != nil, ci != nil)
+			t.Logf("B07 observation ungranted spec_commit=%t", ci != nil)
 		}
 	}
-	inspect(observer, false)
+	inspectSpec(observer, false)
 
 	access := func(repo, role string) {
 		t.Helper()
 		fileOnly := repo == output && role == auth.RepoFileReaderRole
 		canListJobs := repo == output && role == auth.RepoReaderRole
+		named(observer, project, output, fileOnly || canListJobs)
 		var got bytes.Buffer
 		err := observer.GetFile(commit, "/report.md", &got)
 		if repo == input {
@@ -383,7 +419,7 @@ func checkRestrictedPPS(t *testing.T, root, observer *client.APIClient, project 
 			if !found {
 				t.Fatal("missing data job")
 			}
-			inspect(observer, true)
+			inspectSpec(observer, true)
 		} else if !auth.IsErrNotAuthorized(err) || !strings.Contains(err.Error(), "PIPELINE_LIST_JOB") {
 			t.Fatal("expected explicit scoped job denial")
 		}
