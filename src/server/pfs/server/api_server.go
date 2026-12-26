@@ -590,6 +590,11 @@ func (a *apiServer) InspectProject(ctx context.Context, request *pfs.InspectProj
 func (a *apiServer) InspectProjectV2(ctx context.Context, request *pfs.InspectProjectV2Request) (*pfs.InspectProjectV2Response, error) {
 	info, err := a.inspectProject(ctx, request.Project)
 	if err != nil {
+		// Keep the public denial identical for hidden and unknown projects,
+		// even when the transaction layer has wrapped it.
+		if a.env.RestrictMetadata && errors.Is(err, errProjectMetadataDenied) {
+			return nil, errProjectMetadataDenied
+		}
 		return nil, errors.Wrapf(err, "could not inspect project %q", request.Project.String())
 	}
 	ppsServer := a.env.GetPPSServer()

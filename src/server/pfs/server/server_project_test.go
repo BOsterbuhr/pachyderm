@@ -3,10 +3,17 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/pachyderm/pachyderm/v2/src/auth"
+	"github.com/pachyderm/pachyderm/v2/src/internal/grpcutil"
+	"github.com/pachyderm/pachyderm/v2/src/internal/transactionenv"
 	"github.com/pachyderm/pachyderm/v2/src/internal/transactionenv/txncontext"
 	"github.com/pachyderm/pachyderm/v2/src/pfs"
 )
@@ -125,5 +132,29 @@ func TestPFSMetadataRevocationAndFailure(t *testing.T) {
 	s.env.RestrictMetadata = false
 	if visible, err := s.hasProjectAccess(ctx, nil, repo, access.checkProject); !visible || err != nil {
 		t.Fatalf("default spec behavior changed: %v", err)
+	}
+}
+
+func TestPFSMetadataInspectProjectV2Denial(t *testing.T) {
+	// Inject an error at the transaction readiness barrier without opening a database.
+	s := &apiServer{env: Env{RestrictMetadata: true}, txnEnv: transactionenv.New()}
+	inspect := func(cause error) error {
+		t.Helper()
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(cause)
+		response, err := s.InspectProjectV2(ctx, &pfs.InspectProjectV2Request{Project: &pfs.Project{Name: "foreign"}})
+		if response != nil || err == nil {
+			t.Fatalf("expected only an error, got %v, %v", response, err)
+		}
+		return err
+	}
+	const want = "project metadata access denied"
+	err := inspect(fmt.Errorf("transaction: %w", errProjectMetadataDenied))
+	if status.Code(err) != codes.PermissionDenied || grpcutil.ScrubGRPC(err).Error() != want {
+		t.Fatalf("unexpected public project denial: %v", err)
+	}
+	other := status.Error(codes.PermissionDenied, "different denial")
+	if err := inspect(other); !errors.Is(err, other) || !strings.Contains(err.Error(), "could not inspect project") {
+		t.Fatalf("lost context on unrelated denial: %v", err)
 	}
 }

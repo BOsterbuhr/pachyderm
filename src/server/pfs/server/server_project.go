@@ -107,6 +107,8 @@ func (a *apiServer) createProjectInTransaction(ctx context.Context, txnCtx *txnc
 	return nil
 }
 
+var errProjectMetadataDenied = status.Error(codes.PermissionDenied, "project metadata access denied")
+
 // projectMetadataAuth returns nil for hidden projects. A direct repo grant
 // leaves project defaults and sibling repo metadata private.
 func (a *apiServer) projectMetadataAuth(ctx context.Context, txnCtx *txncontext.TransactionContext, project *pfs.Project) (*pfs.AuthInfo, error) {
@@ -135,7 +137,7 @@ func (a *apiServer) inspectProject(ctx context.Context, project *pfs.Project) (*
 				return err
 			}
 			if info == nil {
-				return status.Error(codes.PermissionDenied, "project metadata access denied")
+				return errProjectMetadataDenied
 			}
 			pi, err = pfsdb.GetProjectInfoByName(ctx, txnCtx.SqlTx, pfsdb.ProjectKey(project))
 			if err != nil {
