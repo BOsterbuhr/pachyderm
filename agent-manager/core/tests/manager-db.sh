@@ -25,11 +25,11 @@ if [[ $sidecar == 1 ]]; then
     [[ -z $(ls -A "$socket") ]]
     login=$(pgtool id -un)
     [[ $login =~ ^[A-Za-z0-9_-]+$ ]]
-    for role in tenant_a tenant_b tenant_synthetic; do
+    for role in tenant_a tenant_b tenant_synthetic import_owner; do
         echo "pam_probe $login $role" >>"$scratch/db/pg_ident.conf"
     done
     {
-        echo 'local pam_manager tenant_a,tenant_b,tenant_synthetic peer map=pam_probe'
+        echo 'local pam_manager tenant_a,tenant_b,tenant_synthetic,import_owner peer map=pam_probe'
         cat "$scratch/db/pg_hba.conf"
     } >"$scratch/db/peer.conf"
     mv "$scratch/db/peer.conf" "$scratch/db/pg_hba.conf"
@@ -68,7 +68,10 @@ admin -f core/migrations/002_delivery.sql
 refuse P0001 admin -f core/migrations/002_delivery.sql
 admin -f core/migrations/dispatch.sql
 refuse 42P07 admin -f core/migrations/dispatch.sql
+admin -f core/migrations/dispatch_import.sql
 admin <<'SQL'
+CREATE ROLE import_owner LOGIN NOINHERIT IN ROLE pam_migrator;
+GRANT CONNECT ON DATABASE pam_manager TO import_owner;
 CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_synthetic LOGIN IN ROLE pam_runtime;

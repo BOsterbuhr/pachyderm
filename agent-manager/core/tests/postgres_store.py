@@ -201,6 +201,8 @@ def run():
     require(len(observed) == 1)
     bridge_trial()
     dispatch_trial(session)
+    from import_dispatch import exercise as import_trial
+    import_trial(session)
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)
