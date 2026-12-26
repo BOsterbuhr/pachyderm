@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from pach_harness import dispatch_server as rpc
+from pach_harness.dispatch_store import DispatchStore
 
 
 BINDING = dict(schema=1, tenant="pilot", project="pam-test", dispatch_id="a" * 32,
@@ -29,6 +30,12 @@ SETTINGS = dict(tenant="pilot", project="pam-test", worker_sha256="1" * 64, mana
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_policy_requires_an_absolute_path_and_no_legacy_configuration(self):
+        for options in ({"identity_policy": "policy.json"}, {"identity_policy": ""},
+                        dict(SETTINGS, identity_policy="/policy.json")):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                rpc.DispatchServer(("127.0.0.1", 0), Mock(), **options)
+
     def test_scope_and_pins_fail_closed_before_bind(self):
         for change in (dict(project="UPPER"), dict(tenant="a" * 64), dict(tenant="a-"),
                        dict(worker_sha256="2" * 64), dict(manager_sha256="A" * 64),
@@ -49,7 +56,12 @@ class ConfigurationTests(unittest.TestCase):
         store.return_value.close.assert_called_once_with()
 
 
-def _certificates(directory):
+def _pin(directory, name):
+    der = ssl.PEM_cert_to_DER_cert((directory / (name + ".crt")).read_text())
+    return hashlib.sha256(der).hexdigest()
+
+
+def _certificates(directory, uris=None):
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=directory, check=True, capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=15)
@@ -73,27 +85,33 @@ authorityKeyIdentifier=keyid
     key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
     openssl("req", "-config", "fixture.cnf", "-x509", "-days", "1", *key, "-subj", "/CN=ca",
             "-extensions", "ca", "-keyout", "ca.key", "-out", "ca.crt")
-    pins = {}
-    for serial, name in enumerate(("tls", "manager", "worker", "unknown"), 2):
+    uris = uris or {}
+    for serial, name in enumerate(dict.fromkeys(["tls", "manager", "worker", "unknown", *uris]), 2):
         kind = "server" if name == "tls" else "client"
+        if name in uris:
+            kind = name
+            with (directory / "fixture.cnf").open("a") as config:
+                config.write(f"[{name}]\nextendedKeyUsage=clientAuth\nauthorityKeyIdentifier=keyid\n")
+                config.write("subjectAltName=" + ",".join("URI:" + u for u in uris[name]) + "\n")
         openssl("req", "-config", "fixture.cnf", "-new", *key, "-subj", f"/CN={kind}",
                 "-keyout", name + ".key", "-out", "leaf.csr")
         openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
                 "-set_serial", str(serial), "-days", "1", "-out", name + ".crt",
                 "-extfile", "fixture.cnf", "-extensions", kind)
-        der = ssl.PEM_cert_to_DER_cert((directory / (name + ".crt")).read_text())
-        pins[name] = hashlib.sha256(der).hexdigest()
-    return dict(SETTINGS, worker_sha256=pins["worker"], manager_sha256=pins["manager"])
+    return dict(SETTINGS, worker_sha256=_pin(directory, "worker"),
+                manager_sha256=_pin(directory, "manager"))
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL CLI needed for ephemeral certificates")
-class DispatchTests(unittest.TestCase):
+class DispatchFixture(unittest.TestCase):
+    uris = None
+
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.tls = Path(folder.name)
-        cls.settings = _certificates(cls.tls)
+        cls.settings = _certificates(cls.tls, cls.uris)
 
     def setUp(self):
         self.store = Mock(spec=["register", "bind", "release", "claim", "inspect"])
@@ -123,6 +141,8 @@ class DispatchTests(unittest.TestCase):
         finally:
             conn.close()
 
+
+class DispatchTests(DispatchFixture):
     def test_all_routes_forward_exact_arguments(self):
         self.store.register.return_value = RECEIPT
         self.assertEqual(self.request("worker", "register"), (200, RECEIPT))
@@ -205,3 +225,97 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(idle.recv(1), b"")
         self.store.register.return_value = RECEIPT
         self.assertEqual(self.request("worker", "register"), (200, RECEIPT))
+
+
+class PolicyTests(DispatchFixture):
+    uris = {
+        "manager": ["spiffe://pam.local/pilot/pam-test/manager"],
+        "worker": ["spiffe://pam.local/pilot/pam-test/worker"],
+        "observer": ["spiffe://pam.local/pilot/pam-test/observer"],
+        "second": ["spiffe://pam.local/other/pam-two/manager"],
+        "ambiguous": ["spiffe://pam.local/pilot/pam-test/observer",
+                      "spiffe://pam.local/pilot/pam-test/manager"],
+    }
+
+    def principal(self, role, name=None, tenant="pilot", project="pam-test"):
+        return dict(sha256=_pin(self.tls, name or role), role=role, tenant=tenant, project=project)
+
+    def write_policy(self, principals):
+        self.policy.write_text(json.dumps(dict(schema=1, principals=principals)))
+
+    def setUp(self):
+        self.policy = self.tls / "policy.json"
+        self.allowed = [self.principal(r) for r in ("manager", "worker", "observer")]
+        self.allowed.append(self.principal("manager", "second", "other", "pam-two"))
+        self.write_policy(self.allowed)
+        self.settings = dict(identity_policy=self.policy)
+        super().setUp()
+
+    def test_two_tenants_cannot_select_each_others_scope(self):
+        store = self.server.store = DispatchStore(":memory:")
+        self.addCleanup(store.close)
+        other = dict(BINDING, tenant="other", project="pam-two")
+        self.assertEqual(self.request("manager", "bind"), (200, {"state": "bound"}))
+        self.assertEqual(self.request("second", "bind", other), (200, {"state": "bound"}))
+        status, receipt = self.request("worker", "register")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("observer", "inspect")[1]["receipt"], receipt)
+        self.assertEqual(self.request("second", "inspect", other)[1]["state"], "bound")
+        for foreign in (other, dict(BINDING, tenant="other"), dict(BINDING, project="pam-two")):
+            for client, operation in (("observer", "inspect"), ("manager", "bind"),
+                                      ("manager", "inspect"), ("worker", "register")):
+                self.assertEqual(self.request(client, operation, foreign)[0], 403)
+            self.assertEqual(self.request("manager", "claim", dict(CLAIM, binding=foreign))[0], 403)
+        self.assertEqual(self.request("second", "inspect", BINDING)[0], 403)
+        mixed = dict(RELEASE, receipt=dict(receipt, project="pam-two"))
+        self.assertEqual(self.request("manager", "release", mixed)[0], 403)
+        status, released = self.request("manager", "release", dict(RELEASE, receipt=receipt))
+        self.assertEqual(status, 200)
+        claim = dict(CLAIM, reservation_id=receipt["reservation_id"], delivery_id=released["delivery_id"])
+        self.assertEqual(self.request("manager", "claim", claim)[1]["claimed"], True)
+
+    def test_same_ca_does_not_grant_other_roles(self):
+        for client, denied in (("manager", ("register",)),
+                               ("observer", ("bind", "register", "claim", "release")),
+                               ("worker", ("bind", "inspect", "claim", "release")),
+                               ("unknown", ("bind", "register", "inspect"))):
+            for operation in denied:
+                self.assertEqual(self.request(client, operation)[0], 403)
+        self.assertFalse(self.store.mock_calls)
+
+    def test_pinned_certificate_requires_one_matching_uri_san(self):
+        for name, role, operation in (("unknown", "observer", "inspect"),
+                                      ("ambiguous", "observer", "inspect"),
+                                      ("worker", "manager", "bind"),
+                                      ("second", "manager", "bind")):
+            self.write_policy([self.principal(role, name)])
+            self.assertEqual(self.request(name, operation)[0], 403)
+        self.assertFalse(self.store.mock_calls)
+
+    def test_revocation_and_policy_loss_take_effect_without_restart(self):
+        self.store.inspect.return_value = {"state": "bound"}
+        self.assertEqual(self.request("observer", "inspect")[0], 200)
+        replacement = self.policy.with_suffix(".new")
+        replacement.write_text(json.dumps(dict(schema=1, principals=self.allowed[:2])))
+        replacement.replace(self.policy)
+        self.assertEqual(self.request("observer", "inspect")[0], 403)
+        self.assertEqual(self.request("manager", "inspect")[0], 200)
+        self.policy.unlink()
+        self.assertEqual(self.request("manager", "inspect")[0], 403)
+        self.assertEqual(self.store.inspect.call_count, 2)
+
+    def test_invalid_entries_invalidate_the_entire_policy(self):
+        manager, worker = self.allowed[:2]
+        for entry in (None, manager, dict(manager, role="worker"), dict(manager, tenant="other"),
+                      dict(worker, unknown=False), dict(worker, role="admin"), dict(worker, role=[]),
+                      dict(worker, project="pam/test"), dict(worker, tenant="UPPER"),
+                      dict(worker, sha256="A" * 64), dict(worker, sha256="a" * 63)):
+            self.write_policy([manager, entry])
+            self.assertEqual(self.request("manager", "bind")[0], 403)
+        valid = json.dumps(dict(schema=1, principals=self.allowed)).encode()
+        for raw in (b"{}", b"\xff", b"[" * 2000, valid + b" " * rpc._POLICY_LIMIT,
+                    b'{"schema":1,' + valid[1:], b'{"other":1,' + valid[1:],
+                    valid.replace(b"1,", b"true,", 1), valid.replace(b"1,", b"1.0,", 1)):
+            self.policy.write_bytes(raw)
+            self.assertEqual(self.request("manager", "bind")[0], 403)
+        self.assertFalse(self.store.mock_calls)

@@ -1,4 +1,4 @@
-"""Private, single-scope dispatch RPCs. The worker can only reserve a prebound packet."""
+"""Private dispatch RPCs. Each authenticated client has one role and one scope."""
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,7 +17,13 @@ _IDS = {"dispatch_id", "attempt_id", "input_commit", "spec_commit"}
 _FIELDS = _IDS | {"schema", "tenant", "project", "packet_sha256"}
 _LIMIT = 16 * 1024
 _TIMEOUT = 5
-_ROUTES = {"/v1/" + name: name for name in ("register", "bind", "release", "claim", "inspect")}
+_GRANTS = {
+    "manager": {"bind", "release", "claim", "inspect"},
+    "worker": {"register"},
+    "observer": {"inspect"},
+}
+_ROUTES = {"/v1/" + name: name for operations in _GRANTS.values() for name in operations}
+_POLICY_LIMIT = 1024 * 1024
 
 
 def _matches(pattern, value):
@@ -35,19 +41,46 @@ def _reject_number(token):
     raise ValueError("Only integer numbers expected")
 
 
+def _json(raw):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
+                      parse_float=_reject_number, parse_constant=_reject_number)
+
+
+def _principals(path):
+    # Reopen the configured name so atomic replacements of a mounted policy take effect.
+    with path.open("rb") as stream:
+        raw = stream.read(_POLICY_LIMIT + 1)
+    if len(raw) > _POLICY_LIMIT:
+        raise ValueError("Identity policy too large")
+    policy = _json(raw)
+    if (not isinstance(policy, dict) or policy.keys() != {"schema", "principals"}
+            or type(policy["schema"]) is not int or policy["schema"] != 1
+            or not isinstance(policy["principals"], list)):
+        raise ValueError("Invalid identity policy")
+    principals = {}
+    for entry in policy["principals"]:
+        if (not isinstance(entry, dict) or entry.keys() != {"sha256", "role", "tenant", "project"}
+                or not _matches(_SHA, entry["sha256"]) or entry["sha256"] in principals
+                or not isinstance(entry["role"], str) or entry["role"] not in _GRANTS
+                or not all(_matches(_LABEL, entry[k]) for k in ("tenant", "project"))):
+            raise ValueError("Invalid or duplicate principal")
+        principals[entry["sha256"]] = (entry["role"], entry["tenant"], entry["project"])
+    return principals
+
+
 def _binding(value, scope):
     if (not isinstance(value, dict) or value.keys() != _FIELDS
             or type(value["schema"]) is not int or value["schema"] != 1
-            or (value["tenant"], value["project"]) != scope
             or not all(_matches(_ID, value[key]) for key in _IDS)
             or not _matches(_SHA, value["packet_sha256"])):
         raise ValueError("Invalid binding")
+    if (value["tenant"], value["project"]) != scope:
+        raise PermissionError("Foreign dispatch scope")
     return value
 
 
 def _arguments(raw, operation, scope):
-    value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
-                       parse_float=_reject_number, parse_constant=_reject_number)
+    value = _json(raw)
     if operation == "claim":
         if (not isinstance(value, dict) or value.keys() != {"binding", "reservation_id", "delivery_id"}
                 or not _matches(_ID, value["reservation_id"]) or not _matches(_ID, value["delivery_id"])):
@@ -69,13 +102,20 @@ def _arguments(raw, operation, scope):
 class DispatchServer(HTTPServer):
     """Serialize short calls on the store's owning thread. No model work runs here."""
 
-    def __init__(self, address, store, *, tenant, project, worker_sha256, manager_sha256,
-                 tls_dir="/var/run/pam"):
-        if not all(_matches(_LABEL, item) for item in (tenant, project)):
-            raise ValueError("Invalid dispatch scope")
-        if (not all(_matches(_SHA, pin) for pin in (worker_sha256, manager_sha256))
-                or worker_sha256 == manager_sha256):
-            raise ValueError("Two distinct certificate pins required")
+    def __init__(self, address, store, *, tenant=None, project=None, worker_sha256=None,
+                 manager_sha256=None, identity_policy=None, tls_dir="/var/run/pam"):
+        self.identity_policy = Path(identity_policy) if identity_policy is not None else None
+        if self.identity_policy is not None:
+            if (not self.identity_policy.is_absolute()
+                    or any(v is not None for v in (tenant, project, worker_sha256, manager_sha256))):
+                raise ValueError("Use an absolute policy path without legacy pins or scope")
+            _principals(self.identity_policy)
+        else:
+            if not all(_matches(_LABEL, item) for item in (tenant, project)):
+                raise ValueError("Invalid dispatch scope")
+            if (not all(_matches(_SHA, pin) for pin in (worker_sha256, manager_sha256))
+                    or worker_sha256 == manager_sha256):
+                raise ValueError("Two distinct certificate pins required")
         self.scope = (tenant, project)
         self.worker, self.manager = worker_sha256, manager_sha256
         self.store = store
@@ -86,6 +126,27 @@ class DispatchServer(HTTPServer):
         self.tls.load_verify_locations(cafile=directory / "ca.crt")
         self.tls.load_cert_chain(directory / "tls.crt", directory / "tls.key")
         super().__init__(address, _Handler)
+
+    def authorize(self, connection, operation):
+        peer = connection.getpeercert(binary_form=True)
+        if not peer:
+            raise PermissionError()
+        pin = hashlib.sha256(peer).hexdigest()
+        if self.identity_policy is None:
+            expected = self.worker if operation == "register" else self.manager
+            if not hmac.compare_digest(pin, expected):
+                raise PermissionError()
+            return self.scope
+        principal = _principals(self.identity_policy).get(pin)
+        if principal is None:
+            raise PermissionError()
+        role, tenant, project = principal
+        sans = connection.getpeercert().get("subjectAltName", ())
+        uris = [value for kind, value in sans if kind == "URI"]
+        if (operation not in _GRANTS[role]
+                or uris != [f"spiffe://pam.local/{tenant}/{project}/{role}"]):
+            raise PermissionError()
+        return tenant, project
 
     def get_request(self):
         # An idle TCP peer must time out even before sending its TLS ClientHello.
@@ -119,11 +180,6 @@ class _Handler(BaseHTTPRequestHandler):
         operation = _ROUTES.get(self.path)
         if not operation or self.requestline.split()[1] != self.path:
             return self.send_error(404)
-        expected = self.server.worker if operation == "register" else self.server.manager
-        peer = self.connection.getpeercert(binary_form=True)
-        if not peer or not hmac.compare_digest(hashlib.sha256(peer).hexdigest(), expected):
-            return self.send_error(403)
-
         lengths = self.headers.get_all("Content-Length", [])
         if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
                 or len(lengths) != 1 or not re.fullmatch("[1-9][0-9]{0,4}", lengths[0])):
@@ -138,7 +194,13 @@ class _Handler(BaseHTTPRequestHandler):
         if len(raw) != size:
             return self.send_error(400)
         try:
-            args = _arguments(raw, operation, self.server.scope)
+            scope = self.server.authorize(self.connection, operation)
+        except (OSError, ValueError, RecursionError):
+            return self.send_error(403)
+        try:
+            args = _arguments(raw, operation, scope)
+        except PermissionError:
+            return self.send_error(403 if self.server.identity_policy is not None else 400)
         except (ValueError, RecursionError):
             return self.send_error(400)
         try:
@@ -159,12 +221,15 @@ class _Handler(BaseHTTPRequestHandler):
 def main():
     from .dispatch_store import DispatchStore
 
+    if "PAM_IDENTITY_POLICY" in os.environ:
+        settings = dict(identity_policy=os.environ["PAM_IDENTITY_POLICY"])
+    else:
+        settings = dict(tenant=os.environ["PAM_TENANT"], project=os.environ["PAM_PROJECT"],
+                        worker_sha256=os.environ["PAM_WORKER_SHA256"],
+                        manager_sha256=os.environ["PAM_MANAGER_SHA256"])
     store = DispatchStore("/data/dispatch.sqlite")
     try:
-        with DispatchServer(("0.0.0.0", 8443), store,
-                            tenant=os.environ["PAM_TENANT"], project=os.environ["PAM_PROJECT"],
-                            worker_sha256=os.environ["PAM_WORKER_SHA256"],
-                            manager_sha256=os.environ["PAM_MANAGER_SHA256"]) as server:
+        with DispatchServer(("0.0.0.0", 8443), store, **settings) as server:
             server.serve_forever()
     finally:
         store.close()
