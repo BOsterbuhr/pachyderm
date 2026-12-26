@@ -286,6 +286,50 @@ class IsolationTests(unittest.TestCase):
                          "unexpected_probe_policy")
         self.assertFalse(self.api.objects)
 
+    def test_receiver_allows_defaulted_probe_timings(self):
+        def default(obj):
+            if obj["metadata"]["name"].endswith("-receiver"):
+                obj["spec"]["containers"][0]["readinessProbe"].update(
+                    initialDelaySeconds=0, timeoutSeconds=1, successThreshold=1, failureThreshold=3)
+
+        self.api.admit = default
+        self.invoke("--probe-network-policy", "--cross-node")
+        self.assertFalse(self.api.objects)
+
+    def test_mutated_lifetime_or_probe_blocks_sampling_and_cleans_up(self):
+        tcp = dict(tcpSocket=dict(port=8801), periodSeconds=1)
+        for role, field, value in (
+            ("sender", "activeDeadlineSeconds", None),
+            ("receiver", "activeDeadlineSeconds", 3600),
+            ("sender", "restartPolicy", "Always"),
+            ("receiver", "restartPolicy", None),
+            ("sender", "readinessProbe", tcp),
+            ("receiver", "livenessProbe", tcp),
+            ("sender", "startupProbe", dict(exec=dict(command=["true"]))),
+            ("receiver", "readinessProbe", None),
+            ("receiver", "readinessProbe", dict(exec=dict(command=["true"]), periodSeconds=1)),
+            ("receiver", "readinessProbe", dict(tcp, httpGet=dict(port=8801))),
+            ("receiver", "readinessProbe", dict(tcp, tcpSocket=dict(port=8801, host="127.0.0.1"))),
+            ("receiver", "readinessProbe", dict(tcp, tcpSocket=dict(port=8802))),
+            ("receiver", "readinessProbe", dict(tcp, timeoutSeconds=10)),
+            ("receiver", "readinessProbe", dict(tcp, periodSeconds=10)),
+        ):
+            def mutate(obj):
+                if obj["metadata"]["name"].endswith("-" + role):
+                    target = obj["spec"]
+                    if field.endswith("Probe"):
+                        target = target["containers"][0]
+                    if value is None:
+                        del target[field]
+                    else:
+                        target[field] = value
+
+            with self.subTest(role=role, field=field, value=value):
+                self.api.admit = mutate
+                self.invoke("--probe-network-policy", "--cross-node", code=1)
+                self.assertFalse(self.api.objects)
+                self.assertFalse(any(c[0] == "exec" for c in self.api.calls))
+
     def test_failed_positive_control_or_restore_is_inconclusive(self):
         for field in ("ingress", "after"):
             with self.subTest(field=field):

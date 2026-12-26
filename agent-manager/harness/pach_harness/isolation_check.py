@@ -222,6 +222,18 @@ def _pod(role, marker, *, second=False):
                 enableServiceLinks=False, automountServiceAccountToken=False)
 
 
+def _expected_probes(container, approved):
+    if "startupProbe" in container or "livenessProbe" in container:
+        return False
+    if "readinessProbe" not in approved:
+        return "readinessProbe" not in container
+    # Kubernetes may fill in the omitted timing fields. Compare the entire
+    # handler so neither a second action nor a TCP host override is accepted.
+    defaults = dict(initialDelaySeconds=0, timeoutSeconds=1, successThreshold=1, failureThreshold=3)
+    probe = container.get("readinessProbe")
+    return isinstance(probe, dict) and (defaults | probe) == (defaults | approved["readinessProbe"])
+
+
 def _policy(direction, marker):
     selected, peer, key = (("receiver", "sender", "from") if direction == "ingress"
                            else ("sender", "receiver", "to"))
@@ -284,6 +296,8 @@ class NetworkProbe:
             require(_ready(pod) and pod["metadata"]["labels"][_ROLE] == role
                     and spec["nodeName"] == expected["nodeSelector"][_HOST]
                     and spec["nodeSelector"] == expected["nodeSelector"]
+                    and spec.get("activeDeadlineSeconds") == expected["activeDeadlineSeconds"]
+                    and spec.get("restartPolicy") == expected["restartPolicy"]
                     and not any(spec.get(k) for k in ("hostNetwork", "hostPID", "hostIPC", "imagePullSecrets"))
                     and spec.get("serviceAccountName", "default") == "default"
                     and spec["enableServiceLinks"] is False
@@ -293,6 +307,7 @@ class NetworkProbe:
             container = spec["containers"][0]
             approved = expected["containers"][0]
             require(all(container[k] == approved[k] for k in ("image", "name", "command", "imagePullPolicy"))
+                    and _expected_probes(container, approved)
                     and not any(container.get(k) for k in ("args", "env", "envFrom", "ports", "volumeMounts",
                                                            "volumeDevices", "lifecycle"))
                     and not container["securityContext"].get("privileged")

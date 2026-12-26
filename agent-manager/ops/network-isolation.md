@@ -31,7 +31,9 @@ egress observations and cleanup. For each pair the check follows these steps.
 
 1. Verify the scheduled pods still have the expected UIDs, image, command,
    placement and security settings. Reject mounts, token automount, injected
-   containers, explicit environment variables or image pull secrets.
+   containers, explicit environment variables or image pull secrets. Require
+   a 240-second deadline and no restarts. Only the receiver may have a probe,
+   a TCP readiness check on port 8801 with no host override.
 2. Require two successful baseline samples with both TCP ports open.
 3. Apply one ingress policy to the receiver. A denial requires two consecutive
    samples with a successful connection to port 8801 before and after a blocked
@@ -54,9 +56,12 @@ failure. After an interruption, inspect the existing resources before retrying.
 ```
 
 Reconcile ownership before removing any residue. Do not delete by label.
-These checks cover the temporary TCP pairs and the observed pod specifications.
-They do not qualify every network route, prove secret absence inside the
-runtime, or test the OpenShell gateway, sandbox controller or macOS microVM.
+The samples show observed policy convergence for these temporary TCP pairs.
+Connections may succeed before the policy takes effect. Pod checks occur
+after admission and cannot prevent an injected action from running before
+the first check. These checks do not qualify every network route, prove
+secret absence inside the runtime, or test the OpenShell gateway, sandbox
+controller or macOS microVM.
 Stage and production remain unauthorized.
 
 Run `python3 -B -S -W error -m unittest tests.test_isolation_check` from
