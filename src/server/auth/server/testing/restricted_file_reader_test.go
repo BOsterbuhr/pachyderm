@@ -392,12 +392,84 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	specAccess(viewer, specRepo, true)
 	specAccess(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
 
+	// PPS writes an empty marker commit. A caller without visibility must
+	// receive neither a fileset capability nor even an empty successful stream.
+	specFiles := func(c *client.APIClient, repo *pfs.Repo, allowed bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
+		defer cancel()
+		denied := func(op string, received bool, err error) {
+			t.Helper()
+			if received || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+				t.Fatalf("expected spec %s denial, got %s", op, status.Code(err))
+			}
+		}
+		ref := repo.NewCommit("master", spec.Id)
+		fs, err := c.PfsAPIClient.GetFileSet(ctx, &pfs.GetFileSetRequest{Commit: ref})
+		if allowed {
+			check("get spec fileset", err)
+			if fs.GetFileSetId() == "" {
+				t.Fatal("missing spec fileset")
+			}
+		} else {
+			denied("fileset", fs != nil, err)
+		}
+		mixed := repo.NewCommit("master", spec.Id)
+		mixed.Repo = commit.Repo
+		fs, err = c.PfsAPIClient.GetFileSet(ctx, &pfs.GetFileSetRequest{Commit: mixed})
+		denied("inconsistent fileset reference", fs != nil, err)
+		head := &pfs.Commit{Branch: repo.NewBranch("master")}
+		glob, err := c.PfsAPIClient.GlobFile(ctx, &pfs.GlobFileRequest{Commit: head, Pattern: "/missing"})
+		check("start spec glob", err)
+		info, err := glob.Recv()
+		if allowed {
+			if info != nil || err != io.EOF {
+				t.Fatalf("expected empty spec glob, got %s", status.Code(err))
+			}
+			return
+		}
+		denied("glob", info != nil, err)
+		file := &pfs.File{Commit: ref, Path: "/"}
+		info, err = c.PfsAPIClient.InspectFile(ctx, &pfs.InspectFileRequest{File: file})
+		denied("inspect", info != nil, err)
+		list, err := c.PfsAPIClient.ListFile(ctx, &pfs.ListFileRequest{File: file})
+		check("start spec list file", err)
+		info, err = list.Recv()
+		denied("list", info != nil, err)
+		walk, err := c.PfsAPIClient.WalkFile(ctx, &pfs.WalkFileRequest{File: file})
+		check("start spec walk", err)
+		info, err = walk.Recv()
+		denied("walk", info != nil, err)
+		get, err := c.PfsAPIClient.GetFile(ctx, &pfs.GetFileRequest{File: file})
+		check("start spec get file", err)
+		data, err := get.Recv()
+		denied("get", data != nil, err)
+		tar, err := c.PfsAPIClient.GetFileTAR(ctx, &pfs.GetFileRequest{File: file})
+		check("start spec tar", err)
+		data, err = tar.Recv()
+		denied("tar", data != nil, err)
+		ordinary := &pfs.File{Commit: commit, Path: "/"}
+		for _, req := range []*pfs.DiffFileRequest{
+			{NewFile: file},
+			{NewFile: ordinary, OldFile: file},
+			{NewFile: file, OldFile: ordinary},
+		} {
+			diff, err := c.PfsAPIClient.DiffFile(ctx, req)
+			check("start spec diff", err)
+			row, err := diff.Recv()
+			denied("diff", row != nil, err)
+		}
+	}
+	specFiles(viewer, specRepo, true)
+	specFiles(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
+
 	access := func(repo, role string) {
 		t.Helper()
 		fileOnly := repo == output && role == auth.RepoFileReaderRole
 		canListJobs := repo == output && role == auth.RepoReaderRole
 		named(observer, project, output, fileOnly || canListJobs)
 		specAccess(observer, specRepo, fileOnly || canListJobs)
+		specFiles(observer, specRepo, fileOnly || canListJobs)
 		var got bytes.Buffer
 		err := observer.GetFile(commit, "/report.md", &got)
 		if repo == input {
