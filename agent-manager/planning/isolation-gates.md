@@ -2,6 +2,13 @@
 
 **Hold release.** The [local pilot observations](../evidence/native-auth.json) now include mutual TLS for dispatch, native authentication, two Dex accounts, four scoped robot readers and two recovered dispatches. The [six-agent tree](../evidence/native-tree.json) ran with a scripted planner. These are synthetic, unsigned observations. Metadata remained visible to foreign users. [Six native write denials](../ops/observer-mutation.md) passed in a fresh project and [two PFS restores](../ops/restore.md) reproduced the original bytes. Whole-cluster recovery, independent model attribution and target effects remain unqualified.
 
+## Evidence boundaries for the next rehearsal
+
+- The [issuer](../ops/issuer-probe.md) validates each real subject before the manager and native read checks. The separate [rotation test](../ops/dex-rotation.md) starts a new issuer and leaves pilot keys untouched. Exercise revocation of a native session independently of the application policy.
+- The [review service](../ops/view-service.md) rejected an authenticated peer in the wrong project, then denied a revoked certificate while the other reader continued. Chromium used public fixtures to exercise delayed responses. Test a real browser connected to the deployed service during native role removal.
+- The [SQL adapter](../ops/manager-db.md) forced durable commits on connections configured for asynchronous writes. The [bridge](../ops/registration-bridge.md) used synthetic native commands and a real PostgreSQL server. Repeat against the actual worker and retain independent recovery watermarks. A mutually consistent rollback of every local record can still escape detection.
+- The [drained upgrade](../ops/revision-probe.md) verified version history. Keep the extra job triggered by the changed spec separate from the new submission when counting effects.
+
 ## Test sequence
 
 QA should run both tenant directions in isolated fixtures first. Give

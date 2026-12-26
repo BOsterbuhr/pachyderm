@@ -2,6 +2,18 @@
 
 The lead scheduled work in waves with a maximum of four concurrent agents including the lead. Related profiles shared assignments. The 37 profiles describe responsibilities across this build. The six nodes in the recorded customer scenario are separate scripted agents. Ticket details and original release criteria remain in [backlog.csv](backlog.csv).
 
+## Integrated local services
+
+| Work | Owner and verification | Unresolved dependency |
+| --- | --- | --- |
+| [Identity](../ops/issuer-probe.md) and [rotation](../ops/dex-rotation.md) | Lead and harness engineer checked two native identities and an isolated Dex rollover. | On-cluster rotation, raw metadata and narrower permissions remain open. |
+| [State](../ops/manager-db.md) and [registration](../ops/registration-bridge.md) | The PFS engineer built the single-writer bridge and the lead tested it with a real database. Reconnects with a wrong run, request or digest queued nothing. | Real worker cutover and independent storage recovery. |
+| [Tools](../ops/tool-service.md) and [events](../ops/event-ingest.md) | Harness and backend engineers checked lost replies, independent file rollback and event gaps. The simulated tree reconstructs accepted turns locally at restart. | Native host and live authenticated producers. |
+| [PPS history](../ops/revision-probe.md) | The PPS engineer built the upgrade check. The lead verified two native revisions, a stopped pipeline and exact readback. | In-flight upgrades and changes to executable code. |
+| [Reviewer](../ops/view-service.md) | Console engineering and the lead tested search, agent selection, cursor reads and revocation. Product reviewed evidence boundaries. | Deployed integration, independent reviewers and the blinded study. |
+
+## Team responsibilities
+
 | Profile | Deliverable or review question | Tickets |
 | --- | --- | --- |
 | architect | Keep the host outside untrusted execution and identify service boundaries. | B01, B34 |

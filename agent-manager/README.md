@@ -14,6 +14,7 @@ Both roles came from the same host model session. The operator knew the syntheti
 | --- | --- |
 | [Concurrent work](ops/coexist.md) | A separate copy pipeline kept its revision and grants across three jobs. The middle job overlapped a third host review by 1.267 seconds. One operator controlled both projects. |
 | [Cancellation](ops/cancellation.md) | A second broker identified and removed an orphaned VM. Replay was refused. The interrupted result remains unknown. |
+| [Pipeline upgrade](ops/revision-probe.md) | A reader could not update the pipeline. A writer changed its description after the first job completed. A fresh reader verified both versions after stop, including the job triggered by the update itself. |
 | [Recovery](ops/restore.md) | Two isolated restores reproduced nine files. A copy lacking chunks failed the read check. No identity or scheduler state was recovered. |
 
 ## Native authentication on the pilot
@@ -36,11 +37,13 @@ The [native observations](evidence/native-auth.json) and [native tree](evidence/
 
 [Direct permission checks](ops/observer-access.md) found 36 denied file reads across nine native file references. In a [fresh write test](ops/observer-mutation.md) both the project viewer and the peer were denied repository creation and PFS and S3 writes. A temporary writer verified both write paths. No repository roles were granted to the two observers.
 
+The [issuer check](ops/issuer-probe.md) uses two local Dex logins to verify signed identity, audience and native session access. The [key rotation](ops/dex-rotation.md) used a separate disposable issuer. The [review service](ops/view-service.md) maps a client certificate to a native profile and allows scoped search and cursor reads. It runs separately from Pachyderm Console. Its browser tests use intercepted requests. Its live HTTP test rechecks the two native projects, including denial after revoking a certificate.
+
 ## Local manager interfaces
 
-- [Companion CLI](ops/companion.md) submits, inspects, suspends and exports runs over loopback mTLS. A pending export leaves no file. Completed summaries are unsigned.
-- [Run control](ops/run-control.md) stores revision pins, delegated scopes, leases and budgets in a local SQLite database. [PostgreSQL migrations](ops/manager-db.md) passed an isolated database exercise. The live dispatch path has not switched stores.
-- [Manager v1](ops/envelopes.md) supplies the typed client and compatibility fixtures. The step binding uses the simulation adapter. [Event reconstruction](ops/event-ingest.md) verifies scoped deliveries against a trusted manifest. These interfaces still need one deployed execution path.
+- [Companion CLI](ops/companion.md) submits, inspects, suspends and exports runs over loopback mTLS. [Controlled steps](ops/controlled-steps.md) share a single simulation ledger with the [companion review page](ops/controlled-view.md). A pending export leaves no file. Completed summaries are unsigned.
+- [Run control](ops/run-control.md) stores revision pins, delegated scopes, leases and budgets in a local SQLite database. [PostgreSQL transactions](ops/manager-db.md) and the [registration bridge](ops/registration-bridge.md) passed an isolated database rehearsal with simulated native commands. The deployed listener still uses SQLite.
+- [Manager v1](ops/envelopes.md) supplies the typed client and compatibility fixtures. The [mTLS step service](ops/tool-service.md) recovered a lost spawn response with one child in the local simulation. The [event ledger](ops/event-ingest.md) reconstructs arrival order and missing events after restart using the original host manifest. These interfaces still need one deployed execution path.
 
 ## Authenticated worker dispatch
 
@@ -132,6 +135,6 @@ The chart alone starts without native authentication. Follow [fresh activation](
 
 ## Engineering status
 
-[The 41-ticket tracker](planning/backlog.csv) retains the owners, prerequisites, observed results and acceptance checks. The [team handoff](planning/team.md) groups the work by specialty. Run the [release check](ops/production-decision.md) for current counts and outstanding evidence. Six tickets meet their scoped pilot checks. B02 covers PFS restore, B05 the API contract, B10 the offline regression scenario, B14 the local mTLS CLI and B18–B19 the native worker handoff. The [baseline comparison](ops/baseline.md) identifies the actual release and fork differences.
+[The 41-ticket tracker](planning/backlog.csv) retains the owners, prerequisites, observed results and acceptance checks. The [team handoff](planning/team.md) groups the work by specialty. Run the [release check](ops/production-decision.md) for current counts and outstanding evidence. Twelve tickets meet scoped checks. B02, B16 and B18–B19 cover native storage, pipeline history and worker handoff. B05, B08, B10, B12, B14 and M01 cover the local contracts, control service, offline regression, replay, CLI and simulated host tools. B06 and B17 include isolated SQL and synthetic command tests. Each row retains its remaining deployment checks. The [baseline comparison](ops/baseline.md) identifies the actual release and fork differences.
 
-The next gates cover manager integration, issuer rotation, metadata isolation, controller isolation, and an [independently attributed review](planning/model-review.md) with a separately owned pipeline. The [human comparison](planning/blind-review.md) still needs reviewers. The [staging gateway](ops/stage-gateway.md) is a simulation. Neither staging nor production is authorized.
+The next gates cover manager integration, key rotation on the installed issuer, metadata isolation, controller isolation, and an [independently attributed review](planning/model-review.md) with a separately owned pipeline. The [human comparison](planning/blind-review.md) still needs reviewers. The [staging gateway](ops/stage-gateway.md) is a simulation. Neither staging nor production is authorized.
