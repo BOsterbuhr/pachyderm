@@ -51,3 +51,22 @@ Retain the project and private records for audit.
 
 From `harness`, run `python3 -B -S -W error -m unittest tests.test_handle_job tests.test_live_pach`.
 The offline tests use a simulated cluster and restart a Python process.
+
+## Reproduce the native handoff
+
+Follow the [child workspace prerequisites](child-handles.md#check-the-two-native-workspaces). Use only the dedicated pilot, an unused project and the pinned BusyBox transform. From the standalone root run
+
+```sh
+umask 077
+export RUNTIME="$PWD/.runtime"
+cd harness
+PROJECT="pam-tree-$(python3 -B -S -c 'import secrets; print(secrets.token_hex(5))')"
+printf '%s\n' "$PROJECT"
+python3 -B -S -W error -m pach_harness.child_pipeline --native --runtime "$RUNTIME" --project "$PROJECT"
+```
+
+The [native result](../evidence/child-pipeline.json) used two child reports. The parent resolved the capacity report. The host discarded the successful publication response before the caller received the input ID. A separate Python process loaded the saved admission against a digest from the trusted launcher. It reopened the ledger, reauthorized the read and recovered the single original job. The new process used the same temporary parent and publisher sessions over local IPC. Neither the administrator credential nor report bodies were sent to that process.
+
+The other authorized handle was refused as a substitute. A fault injected into the client returned an empty body on output readback without changing the native file. That failed verification, and an unmodified fresh read succeeded without changing the saved receipt. PPS recorded one processed packet and an empty bootstrap. The pipeline stopped at zero replicas, all four temporary sessions were revoked and the records remain available for audit.
+
+This is a local process handoff with a fixed synthetic tree. It does not test loss of the launcher, the local disk, the publisher identity or the cluster. Never issue a new publication to recover a missing receipt. If cleanup is interrupted, inspect only this project's worker and grants before closing the exercise.

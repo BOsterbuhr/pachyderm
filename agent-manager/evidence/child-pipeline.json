@@ -1,0 +1,55 @@
+{
+  "after_removal_denials_per_interface": 4,
+  "budget_bytes": 103,
+  "charged_bytes": 103,
+  "distinct_principals": 4,
+  "dropped_publication_reply": true,
+  "empty_bootstrap": true,
+  "interfaces": [
+    "PFS",
+    "S3"
+  ],
+  "job": {
+    "data_processed": 1,
+    "data_total": 1,
+    "job": "4c5b24204cf94ada9ba16d5e2f55d32e",
+    "output_commit": "4c5b24204cf94ada9ba16d5e2f55d32e",
+    "pipeline": "review-notes",
+    "pipeline_version": 1,
+    "sha256": "4ba0128ef57569036a54c1f1a1930cb48695a9dff88714e777478799d177c571",
+    "source_commit": "bb2b918bf8574771bb70b8391fdfb67c",
+    "source_sha256": "903be8512374a996d0042e378e5c13bed460a6c5fcde3e568439f766b5609cf8",
+    "spec_commit": "ce9f2abfa7874310a95f65b80f0427e0"
+  },
+  "new_manager_process": true,
+  "over_budget_denied_after_reopen": true,
+  "owner_and_parent_reads_per_interface": 4,
+  "project": "pam-tree-ff0ba57b24",
+  "reports": [
+    {
+      "commit": "bb2b918bf8574771bb70b8391fdfb67c",
+      "owner": "a4",
+      "path": "/report.md",
+      "repo": "evidence-a4",
+      "sha256": "903be8512374a996d0042e378e5c13bed460a6c5fcde3e568439f766b5609cf8",
+      "size": 57
+    },
+    {
+      "commit": "c98a329dbc9f4a6c9a67d205064d55fb",
+      "owner": "a6",
+      "path": "/report.md",
+      "repo": "evidence-a6",
+      "sha256": "610f540eb53cf659ea08037cdacbad962b4eebd8bd3bcce88b522b1a61a3f1f3",
+      "size": 46
+    }
+  ],
+  "schema": 1,
+  "sibling_denials_per_interface": 2,
+  "sibling_handle_denials": 2,
+  "simulated_empty_output_refused": true,
+  "status": "verified",
+  "substituted_handle_refused": true,
+  "target_effect": "unknown",
+  "temporary_sessions_revoked": true,
+  "verified_packet_jobs": 1
+}
