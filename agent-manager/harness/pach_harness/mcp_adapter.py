@@ -1,0 +1,134 @@
+"""Bounded MCP stdio transport. The trusted launcher must supply one admitted HostAdapter."""
+import json
+import sys
+
+from .host_adapter import HostAdapter
+
+
+PROTOCOL = "2025-06-18"
+TURN = "pachyderm.io/turn"
+MAX_LINE = 128 * 1024
+MAX_MESSAGES = 1024
+
+
+def _encode(value):
+    return json.dumps(value, allow_nan=False, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _error(key, code, message):
+    return dict(jsonrpc="2.0", id=key, error=dict(code=code, message=message))
+
+
+def _valid_id(key):
+    return (type(key) is int and abs(key) < 2**53 or
+            type(key) is str and 0 < len(key) <= 128 and key.isprintable())
+
+
+def _tools(host, method, params):
+    if method == "tools/list":
+        if params:
+            raise ValueError
+        document = host.list_tools()
+        return dict(tools=document.pop("tools"), _meta={TURN: document})
+    meta = params.get("_meta")
+    if (params.keys() != {"name", "arguments", "_meta"} or type(meta) is not dict
+            or meta.keys() != {TURN} or type(meta[TURN]) is not dict
+            or meta[TURN].keys() != {"version", "checkpoint", "call_id"}):
+        raise ValueError
+    # Preserve the original checkpoint on redelivery, even after the turn has
+    # passed to a child. HostAdapter checks authority before reading its journal.
+    request = dict(name=params["name"], arguments=params["arguments"])
+    try:
+        receipt = host.call_tool(request, **meta[TURN])
+    except ValueError as exc:
+        if exc.args != ("tool_rejected",):
+            raise
+        return dict(isError=True, content=[dict(type="text", text="Tool rejected")])
+    return dict(structuredContent=receipt, isError=False,
+                content=[dict(type="text", text=_encode(receipt).decode())])
+
+
+class _Session:
+    def __init__(self, host):
+        self.host = host
+        self.phase = "new"
+        self.seen = set()
+
+    def handle(self, message):
+        if (type(message) is not dict or message.get("jsonrpc") != "2.0"
+                or type(message.get("method")) is not str):
+            return _error(None, -32600, "Invalid request")
+        method, params = message["method"], message.get("params", {})
+        if "id" not in message:
+            # Notifications must never dispatch tools or receive a reply.
+            if (method == "notifications/initialized" and self.phase == "starting"
+                    and params == {} and message.keys() <= {"jsonrpc", "method", "params"}):
+                self.phase = "ready"
+            return None
+        key = message["id"]
+        if not _valid_id(key) or key in self.seen:
+            return _error(None, -32600, "Invalid request")
+        self.seen.add(key)
+        if message.keys() - {"jsonrpc", "id", "method", "params"} or type(params) is not dict:
+            return _error(key, -32602, "Invalid parameters")
+        if method == "initialize" and self.phase == "new":
+            info = params.get("clientInfo")
+            if (params.keys() != {"protocolVersion", "clientInfo", "capabilities"}
+                    or not isinstance(params["protocolVersion"], str)
+                    or type(params["capabilities"]) is not dict or type(info) is not dict
+                    or not all(isinstance(info.get(k), str) and info[k] for k in ("name", "version"))):
+                return _error(key, -32602, "Invalid parameters")
+            # Offer our single supported version. The client must accept it
+            # by sending notifications/initialized or disconnect.
+            self.phase = "starting"
+            result = dict(protocolVersion=PROTOCOL, serverInfo=dict(name="pam-local", version="1.0"),
+                          capabilities=dict(tools={}))
+        elif method == "ping" and not params:
+            result = {}
+        elif self.phase != "ready":
+            return _error(key, -32002, "Not initialized")
+        elif method not in ("tools/list", "tools/call"):
+            return _error(key, -32601, "Method not found")
+        else:
+            try:
+                result = _tools(self.host, method, params)
+            except PermissionError:
+                return _error(key, -32001, "Access denied")
+            except ValueError:
+                return _error(key, -32602, "Invalid parameters")
+            except Exception:
+                return _error(key, -32603, "Unavailable. Reconcile before retrying.")
+        return dict(jsonrpc="2.0", id=key, result=result)
+
+
+def serve(host, source=None, sink=None):
+    """Serve one private pipe pair. Closing a pipe never cancels or retries a call."""
+    if type(host) is not HostAdapter:
+        raise TypeError("Expected an admitted host")
+    source = sys.stdin.buffer if source is None else source
+    sink = sys.stdout.buffer if sink is None else sink
+    session = _Session(host)
+    for _ in range(MAX_MESSAGES):
+        line = source.readline(MAX_LINE + 1)
+        if not line:
+            return
+        if len(line) > MAX_LINE or not line.endswith(b"\n"):
+            # Never parse the suffix of an oversized frame as a fresh call.
+            return
+        try:
+            message = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+            _encode(message)  # Reject non-finite numbers and lone surrogates.
+        except (ValueError, RecursionError):
+            reply = _error(None, -32700, "Parse error")
+        else:
+            reply = session.handle(message)
+        if reply is not None:
+            sink.write(_encode(reply) + b"\n")
+            sink.flush()
