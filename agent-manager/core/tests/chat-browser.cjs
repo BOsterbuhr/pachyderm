@@ -102,6 +102,14 @@ async function check(browser) {
   pipeline.native = {pipeline: 'run-' + id.slice(0, 16), job: 'b'.repeat(32)};
   await page.waitForSelector('.job:visible');
   assert.match(await find('.job:visible').innerText(), /Job bbbbbbbb · Complete/);
+  delete pipeline.native;
+  const agent = turns.at(-1).nodes.at(-2);
+  agent.native = {path: '/agent.json', pipeline: 'assistant-test', commit: 'e'.repeat(32), verified: true};
+  state.conversations[0].updated_at++;
+  await page.waitForSelector('.job:text("1/1 agent pipelines verified")');
+  assert.match(await find('.job:visible').innerText(), /Commit set eeeeeeee/);
+  await find('.node').nth(-2).click();
+  assert.match(await find('#nodeBody').innerText(), /Verified output.txt at eeeeeeee/);
   await page.setViewportSize({width: 390, height: 750});
   await page.waitForSelector('#graph', {state: 'hidden'});
   await find('#toggleGraph').click();

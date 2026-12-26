@@ -172,8 +172,16 @@ function renderTranscript() {
     if (sandbox?.text) put(msg.output, 'Python sandbox · ' + sandbox.text);
     put(msg.answer, answer?.text || '');
     const job = last?.native?.job;
-    msg.job.hidden = !job;
-    if (job) put(msg.job, last.native.pipeline + ' · Job ' + job.slice(0, 8) + ' · ' + statusText[last.status]);
+    const agents = turn.nodes.filter(n => n.native?.path === '/agent.json');
+    msg.job.hidden = !job && !agents.length;
+    if (agents.length) {
+      const verified = agents.filter(n => n.native.verified).length;
+      const commit = agents[0].native.commit;
+      put(msg.job, verified + '/' + agents.length + ' agent pipelines verified' +
+        (commit ? ' · Commit set ' + commit.slice(0, 8) : ''));
+    } else if (job) {
+      put(msg.job, last.native.pipeline + ' · Job ' + job.slice(0, 8) + ' · ' + statusText[last.status]);
+    }
     put(msg.error, turn.error || '');
     msg.error.hidden = !turn.error;
     const detail = active(turn) && last && !isInput(last) ? last.label + '…' : statusText[turn.status];
@@ -240,6 +248,10 @@ function inspect(node) {
     if (!isInput(node)) body.append(el('h4', '', 'Output'), el('p'));
   }
   const metrics = [statusText[node.status]];
+  if (node.native?.path === '/agent.json') {
+    metrics.push(node.native.pipeline);
+    if (node.native.verified) metrics.push('Verified output.txt at ' + node.native.commit.slice(0, 8));
+  }
   if (node.input_tokens != null) metrics.push(node.input_tokens + ' tokens in', node.output_tokens + ' out');
   if (!isInput(node) && node.finished_at) metrics.push(Math.max(0, node.finished_at - node.started_at).toFixed(1) + 's');
   put(body.firstChild, metrics.join(' · '));
