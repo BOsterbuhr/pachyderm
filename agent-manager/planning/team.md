@@ -138,6 +138,12 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - PFS and PPS engineering aligned named pipeline and spec metadata permissions in the restricted fork. The lead verified that an open subscription withheld the next revision after grant removal. A separate writer proved the S3 operations worked on the same mutable path that denied writes to the reader. See the [isolated results](../ops/isolated-auth.md).
 - Harness engineering added a [signed read check](../ops/observer-access.md#qualify-generic-s3-object-denials) for generic S3 denials. Run it on a qualified fork deployment. The installed pilot still uses the older gateway. No live grant, deployment, staging or production change was part of these trials.
 
+## Fork packaging and observer checks
+
+- Release engineering and the lead reproduced [the ARM64 smoke image and matching CLI](../ops/baseline.md) on one workstation. QA checked both CLI copies against a synthetic loopback service. The image lacks PostgreSQL 17 recovery clients. Keep deployment on hold until the complete build and rollback are verified.
+- PFS and harness engineering added [the restricted write trial](../ops/observer-mutation.md#restricted-fork-mode). The lead verified [isolated native denials](../ops/isolated-auth.md) for repository creation, PFS writes and signed S3 PUTs by a viewer and an unassigned peer. A separate writer changed the object and the response identified the resulting commit.
+- Product reviewed the evidence boundaries. The stock pilot blocked the [paired read check](../ops/observer-access.md#qualify-generic-s3-object-denials) at the version gate. The restricted read and write checks still need live Dex sessions on a qualified fork deployment. B01 and B07 remain live partial.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
