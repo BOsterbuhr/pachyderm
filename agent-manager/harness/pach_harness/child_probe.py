@@ -182,10 +182,12 @@ def _publish_reports(directory, options, cli, robots):
         ledger = ChildHandles(db, initialize=not rows, **options)
         caller = _identity(robot, actor)
         if rows:
-            # Individually this is below the file limit. The other child's
-            # completed publication must still count after the ledger reopens.
+            # A valid synthetic inventory report one byte over the shared
+            # budget isolates accounting from the report vocabulary check.
+            larger = content.replace(b"400m", b"1000m")
+            _require(len(larger) == len(content) + 1, "invalid_budget_fixture")
             try:
-                ledger.reserve(caller, actor, content + b"!")
+                ledger.reserve(caller, actor, larger)
             except ValueError as error:
                 _require(str(error) == "budget_exhausted", "unexpected_budget_denial")
             else:
