@@ -18,6 +18,19 @@ The reviewer must first inspect the prepared project and all five user repositor
 
 The unmodified pilot returned `foreign_metadata_visible` and exited 1 on the first peer lookup. Its role discovery also lacks [repoFileReader](child-handles.md#require-the-restricted-parent-role). The operator preflight returned `file_reader_unavailable` before provisioning. Do not use the installed release to certify either change. Test the fork in recovery isolation before considering an upgrade. Stop clients that depend on the new role and remove those bindings before restoring an older binary.
 
+### Qualify generic S3 object denials
+
+For the fork with both restricted metadata and redacted object errors, run the following from the harness directory after setting up the two native sessions and the separate signed receipt for each account.
+
+```sh
+python3 -B -S -m pach_harness.observer_access --runtime "$RUNTIME" \
+  --require-hidden-metadata --require-sanitized-s3
+```
+
+The second flag requires the first. Schema 3 records the generic 403 response separately from the principal-specific PFS denial. A matching 403 alone cannot identify an authenticated user. The check requires a matching resource and error shape, a native permission denial on every pinned target and successful signed reads of the same control receipt before and after each user's batch. Anonymous control reads must fail. The deployment and session must still match at the end.
+
+The original check and the metadata-only flag retain their older S3 expectations. Synthetic response tests cover the new mode. A live schema 3 result still requires an installed fork with both changes. Do not use the earlier observer mutation probe to qualify redacted write errors. Its checks expect explicit legacy permission text.
+
 ## Run from the trusted workstation
 
 Follow [the prepared installation instructions](native-auth.md#start-the-existing-installation). Use the dedicated Docker Desktop release `pam-e237-pilot`, its existing private runtime and the `forward-auth` process. The client and server must both be Pachyderm 2.12.2. Keep the plaintext loopback forwards on ports 30650 and 30600 under exclusive operator control. Use the two existing, unexpired reviewer and peer sessions. The command reads both private profiles. Keep it out of the browser and agent sandbox.
