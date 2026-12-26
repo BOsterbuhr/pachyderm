@@ -49,7 +49,29 @@ For a two-agent host case, add `--host-step`. Supply absolute paths. In the fork
 
 Only the feature flag belongs in the frontend. Keep session headers out of access logs. Route the exact GET path `/agent-manager/v1/reviews/PROJECT` to the Console backend on the same origin as the page. The upstream route is always `/snapshot`. It has no profile selector or query string. The relay reads the authorized project checkpoint and removes file bodies, VM identifiers, raw commands and job images. The response records an unknown target effect. File and job links still require native permission.
 
-## Verify and disable
+## Resume a review in the development build
+
+The reviewer selects an agent to see its latest recorded action reason, with earlier reasons available by event number. A delegation belongs to the parent row. Public action details describe the recorded event. They do not establish authorship, private reasoning or the effect of an external action.
+
+The browser sends the last accepted `X-Pach-Review-Cursor` on the next GET. The handler reads and authorizes the full snapshot every time. The cursor binds the project, run and ordered event prefix to a version. It carries no authority. The response includes a new cursor, a decimal `X-Pach-Review-After` offset, the full metadata and only events beyond that offset. An unchanged history returns zero events. A stale prefix resets to offset zero. A malformed cursor is rejected. Access denial returns no review or cursor. An older server can still send a complete response without either header.
+
+The poller keeps the page and cursor in memory. Missing access, timeout, hide or a failed merge clears the page. A version check for the same run and session survives a retry, preventing a second older reply from reappearing. The check resets across accounts, projects and unmount. Repeated Refresh clicks share the pending request's deadline. The poll interval and request deadline are each 15 seconds, so revocation does not imply instant removal.
+
+### Repeat the component check
+
+Use a trusted fork checkout with both Console package lockfiles installed, Node and `playwright-core` 1.56.1 on the host module path. Preload `mcr.microsoft.com/playwright:v1.56.1-noble` in the local Docker Desktop Linux context. Use the prepared two-account runtime from the standalone root. Specify the installed dependencies directory containing playwright-core in `NODE_PATH` if necessary.
+
+```sh
+python3 -B -S -W error core/tests/console-proxy.py \
+  --runtime "$RUNTIME" --backend "$TRUSTED_CONSOLE_BACKEND" \
+  --require-resume --browser-frontend "$TRUSTED_CONSOLE_FRONTEND"
+```
+
+Omit the browser option for the handler checks alone. [Recorded results](../evidence/console-resume.json) use the closed six-agent example. The browser sees a constructed 12-event prefix with final metadata. Subsequent requests are intercepted and passed over a pipe to the test driver. The driver uses an existing native session with the temporary handler and mTLS relay. It returns only validated public data and status to Chromium. The container has no network, pilot credentials or certificate material. It mounts the project component bundle, test driver and Playwright library read-only.
+
+The component test checks the next 14 events, empty replay, search, selection, six action reasons, nine native link destinations and removal after the temporary proxy policy denies access. It does not open those links, remove a native role or deploy Console. The remaining deployment test must observe events appended during a run, switch accounts and projects, and verify clearing and fresh authorization across withdrawal and restoration of the native project role.
+
+## Check the handler without resuming and disable the feature
 
 From the manager root, run the following with the two prepared test accounts, trusted fork backend and its installed dependencies. Use the operator-owned absolute paths. This launches a temporary loopback handler and relay. It reads existing native sessions, never passes admin credentials to the handler, and revokes only the newly created proxy's local policy entry.
 

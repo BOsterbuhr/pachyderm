@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "status": "verified",
+  "scope": "temporary_loopback_handler_and_isolated_browser_component",
+  "source": "c846a5ad68687a43cad66a5614b5e537f38dc7f9",
+  "test_source": "69a3c662c4be4bfb236d3f261b085b4570e47420",
+  "fixture": {
+    "synthetic": true,
+    "closed": true,
+    "agents": 6,
+    "events": 26,
+    "jobs": 3,
+    "files": 6
+  },
+  "handler": {
+    "native_sessions": 2,
+    "upstream_full_read": true,
+    "mtls": true,
+    "initial_offset": 0,
+    "matching_prefix": 12,
+    "events_returned": 14,
+    "unchanged_events": 0,
+    "stale_offset": 0,
+    "malformed_status": 404,
+    "anonymous_status": 403,
+    "peer_status": 403,
+    "temporary_proxy_withdrawal_status": 403,
+    "denied_body_bytes": 0,
+    "denied_cursor": false
+  },
+  "browser": {
+    "chromium": "141.0.7390.37",
+    "playwright_core": "1.56.1",
+    "network": "none",
+    "intercepted_requests": true,
+    "synthetic_first_page": true,
+    "production_poll_timer": true,
+    "events_received": [
+      12,
+      14,
+      0
+    ],
+    "ordered_events": 26,
+    "selection_preserved": true,
+    "search_preserved": true,
+    "agent_reasons_matched": 6,
+    "project_links_checked": 9,
+    "content_cleared_after_denial": true
+  },
+  "checks": {
+    "handler_tests": 44,
+    "frontend_tests": 41,
+    "proxy_unit_tests": 5,
+    "optional_canvas": false
+  },
+  "installed_console_changed": false,
+  "native_grant_changed": false,
+  "growing_run_tested": false,
+  "stage_authorized": false,
+  "production_authorized": false
+}
