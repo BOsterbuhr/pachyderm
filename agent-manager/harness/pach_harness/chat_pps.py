@@ -126,7 +126,7 @@ class ChatPPS:
         _check(_identity(info.get("commit"), repo) == commit and info.get("finished") and not info.get("error"))
         return info
 
-    def _verify_job(self, spec, revision, commit):
+    def _verify_job(self, spec, revision, commit, version="1"):
         name = spec["pipeline"]["name"]
         job = _json(self._call("wait", "job", f"{name}@{commit}", "--raw"))
         inputs = spec["input"].get("cross", [spec["input"]])
@@ -137,7 +137,7 @@ class ChatPPS:
                                           name=pfs["name"], branch="master", glob=pfs["glob"], commit=commit)))
         details = job.get("details")
         _check(job.get("job") == dict(id=commit, pipeline=spec["pipeline"])
-               and job.get("state") == "JOB_SUCCESS" and job.get("finished") and job.get("pipeline_version") == "1"
+               and job.get("state") == "JOB_SUCCESS" and job.get("finished") and job.get("pipeline_version") == version
                and job.get("data_processed") == job.get("data_total") == "1"
                and all(job.get(k, "0") == "0" for k in ("data_failed", "data_skipped", "data_recovered"))
                and _identity(job.get("output_commit"), name) == commit and type(details) is dict

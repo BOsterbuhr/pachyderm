@@ -60,8 +60,42 @@ def agent_names(cid, nodes):
     return {kind: f"{role}-{cid[:8]}-{key}" for kind, (role, _, _) in steps.items()}
 
 
+def live_name(cid, role):
+    """The input and each role keep their own repo for the lifetime of a chat."""
+    _require(type(cid) is str and _ID.fullmatch(cid) and type(role) is str and
+             role in ({"in"} | {v[1] for v in _STEPS.values()} | {r.lower() for r in _ROLES}))
+    return f"{role}-{cid[:8]}-{cid[8:20]}"
+
+
+def _live_names(cid, nodes):
+    names = {}
+    for node in nodes:
+        kind = node["id"].split(":")[-1]
+        if kind in ("input", "pipeline"):
+            continue
+        if kind in ("s1", "s2", "s3"):
+            _require(node["label"] in _ROLES)
+            role = node["label"].lower()
+        else:
+            _require(kind in _STEPS and node["label"] == _STEPS[kind][0])
+            role = _STEPS[kind][1]
+        _require(kind not in names)
+        names[kind] = live_name(cid, role)
+    _require(len(set(names.values())) == len(names))
+    return names
+
+
 def validate_links(cid, nodes, links, *, complete=False):
-    names = agent_names(cid, nodes)
+    # Historical v2 links still refer to immutable per-topology pipelines.
+    # Live graphs have links as soon as a step starts, before the final answer exists.
+    current = _live_names(cid, nodes)
+    if (type(links) is dict and current and all(type(links.get(k)) is dict and
+            links[k].get("pipeline") == name for k, name in current.items())):
+        names = current
+        if complete:
+            graph(cid, nodes)
+    else:
+        names = agent_names(cid, nodes)
     _require(type(links) is dict and set(links) == set(names))
     commits = set()
     for kind, name in names.items():
