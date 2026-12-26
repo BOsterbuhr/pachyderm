@@ -33,6 +33,11 @@ class GrantSuspensionTests(unittest.TestCase):
         for parent, child in (("root", "child"), ("child", "leaf"), ("root", "sibling")):
             self.book.bind_child(self.controller, parent, child)
 
+    def resume(self, run):
+        hold = self.book.local_hold(self.controller, run)
+        self.assertIsNotNone(hold)
+        return self.book.suspend(self.controller, run, False, expected_hold=hold)
+
     def test_immutable_controller_binding_and_no_adoption(self):
         self.tree()
         self.open().bind_child(self.controller, "root", "child")
@@ -90,7 +95,7 @@ class GrantSuspensionTests(unittest.TestCase):
         for run in ("child", "leaf"):
             with self.assertRaises(PermissionError):
                 self.propose(run, "blocked")
-        self.book.suspend(self.controller, "child", False)
+        self.resume("child")
         self.assertEqual(self.propose("child"), pending)
         self.assertEqual(self.propose("leaf"), approved)
         for digest in (pending, approved):
@@ -110,24 +115,91 @@ class GrantSuspensionTests(unittest.TestCase):
         self.tree()
         self.book.suspend(self.controller, "root")
         self.book.suspend(self.controller, "child")
-        self.book.suspend(self.controller, "leaf", False)
+        self.assertIsNone(self.book.local_hold(self.controller, "leaf"))
+        with self.assertRaises(PermissionError):
+            self.book.suspend(self.controller, "leaf", False)
         self.book = self.open()
         with self.assertRaises(PermissionError):
             self.propose("leaf")
-        self.book.suspend(self.controller, "root", False)
+        self.resume("root")
         self.propose("sibling")
         self.propose("root")
         for run in ("child", "leaf"):
             with self.assertRaises(PermissionError):
                 self.propose(run)
-        self.book.suspend(self.controller, "child", False)
+        self.resume("child")
         self.propose("leaf")
         self.book.suspend(self.controller, "child")
         self.book.suspend(self.controller, "root")
-        self.book.suspend(self.controller, "child", False)
+        self.resume("child")
         with self.assertRaises(PermissionError):
             self.propose("child")
-        self.book.suspend(self.controller, "root", False)
+        self.resume("root")
+        self.propose("child")
+
+    def test_stale_releases_cannot_clear_new_or_independent_holds(self):
+        self.tree()
+        with self.assertRaises(PermissionError):
+            self.book.local_hold(self.controller, "unknown")
+        for run in ("root", "child", "leaf"):
+            self.book.suspend(self.controller, run)
+            old = self.book.local_hold(self.controller, run)
+            self.assertRegex(old, "^[0-9a-f]{32}$")
+            self.book = self.open()
+            self.book.suspend(self.controller, run)
+            self.assertEqual(self.book.local_hold(self.controller, run), old)
+            self.book.suspend(self.controller, run, False, expected_hold=old)
+            self.assertIsNone(self.book.local_hold(self.controller, run))
+            with self.assertRaises(PermissionError):
+                self.book.suspend(self.controller, run, False, expected_hold=old)
+            self.book.suspend(self.controller, run)
+            current = self.book.local_hold(self.controller, run)
+            self.assertNotEqual(current, old)
+            self.book = self.open()
+            for stale in (None, old, True, ""):
+                with self.assertRaises(PermissionError):
+                    self.book.suspend(self.controller, run, False, expected_hold=stale)
+            with self.assertRaises(PermissionError):
+                self.book.suspend(self.controller, run, False)
+            with self.assertRaises(PermissionError):
+                self.book.bind_child(self.controller, "new-root", run)
+            with self.assertRaises(PermissionError):
+                self.book.local_hold(self.requester, run)
+            with self.assertRaises(PermissionError):
+                self.book.suspend(self.requester, run, False, expected_hold=current)
+            self.assertEqual(self.book.local_hold(self.controller, run), current)
+        child = self.book.local_hold(self.controller, "child")
+        leaf = self.book.local_hold(self.controller, "leaf")
+        with self.assertRaises(PermissionError):
+            self.book.suspend(self.controller, "leaf", False, expected_hold=child)
+        self.resume("root")
+        self.assertEqual(self.book.local_hold(self.controller, "child"), child)
+        self.resume("child")
+        self.assertEqual(self.book.local_hold(self.controller, "leaf"), leaf)
+        with self.assertRaises(PermissionError):
+            self.propose("leaf")
+        self.book.suspend(self.controller, "leaf", False, expected_hold=leaf)
+        self.propose("leaf")
+
+    def test_concurrent_release_of_the_same_hold_succeeds_once(self):
+        self.tree()
+        self.book.suspend(self.controller, "root")
+        hold = self.book.local_hold(self.controller, "root")
+        gate = Barrier(2, timeout=5)
+
+        def release():
+            book = self.open()
+            gate.wait()
+            try:
+                book.suspend(self.controller, "root", False, expected_hold=hold)
+            except PermissionError:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            calls = [executor.submit(release) for _ in range(2)]
+            self.assertCountEqual([call.result(timeout=10) for call in calls], [True, False])
+        self.assertIsNone(self.book.local_hold(self.controller, "root"))
         self.propose("child")
 
     def test_concurrent_writer_preserves_unknown_and_late_reply(self):
@@ -148,7 +220,7 @@ class GrantSuspensionTests(unittest.TestCase):
                 self.assertTrue(entered.wait(5))
                 other = self.open()
                 self.assertEqual(other.suspend(self.controller, "child"), sent)
-                self.assertEqual(other.suspend(self.controller, "sibling", False), [])
+                self.assertIsNone(other.local_hold(self.controller, "sibling"))
                 self.assertEqual(other.inspect(self.auditor, sibling)["state"], "approved")
                 self.assertIsNone(other.inspect(self.auditor, digest)["reply"])
             finally:
@@ -156,7 +228,7 @@ class GrantSuspensionTests(unittest.TestCase):
             attempt = work.result(timeout=5)
         self.assertEqual(sent, [attempt])
         self.book = self.open()
-        self.assertEqual(self.book.suspend(self.controller, "child", False), [attempt])
+        self.assertEqual(self.resume("child"), [attempt])
         row = self.book.inspect(self.auditor, digest)
         self.assertEqual((row["state"], row["attempt"], row["reply"]), ("unknown", attempt, 409))
         send = Mock()
@@ -217,6 +289,9 @@ class GrantSuspensionTests(unittest.TestCase):
             db.execute("DROP TABLE upgraded")
         self.book = self.open()
         self.assertEqual(self.book.inspect(self.auditor, digest), before)
+        migrated = self.book.local_hold(self.controller, "paused")
+        self.assertRegex(migrated, "^[0-9a-f]{32}$")
+        self.assertEqual(self.open().local_hold(self.controller, "paused"), migrated)
         with self.assertRaises(PermissionError):
             self.propose("paused")
         with self.assertRaises(PermissionError):

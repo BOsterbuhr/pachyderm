@@ -74,8 +74,17 @@ class SimulatedGrants:
                 db.execute("""ALTER TABLE runs ADD COLUMN local_hold INTEGER NOT NULL
                               DEFAULT 0 CHECK(local_hold IN (0,1))""")
                 db.execute("UPDATE runs SET local_hold=suspended")
-            elif columns != ("run", "suspended", "parent", "local_hold"):
+                columns += ("parent", "local_hold")
+            if columns == ("run", "suspended", "parent", "local_hold"):
+                db.execute("""ALTER TABLE runs ADD COLUMN hold_id TEXT CHECK(hold_id IS NULL OR
+                              (length(hold_id)=32 AND hold_id NOT GLOB '*[^a-f0-9]*'))""")
+                db.execute("UPDATE runs SET hold_id=lower(hex(randomblob(16))) WHERE local_hold=1")
+            elif columns != ("run", "suspended", "parent", "local_hold", "hold_id"):
                 raise PermissionError("Unexpected run schema")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS current_holds ON runs(hold_id)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS consistent_hold BEFORE UPDATE ON runs
+                          WHEN NEW.local_hold != (NEW.hold_id IS NOT NULL)
+                          BEGIN SELECT RAISE(ABORT,'inconsistent local hold'); END""")
             db.execute("CREATE INDEX IF NOT EXISTS runs_by_parent ON runs(parent)")
             db.execute("""CREATE TRIGGER IF NOT EXISTS immutable_run BEFORE UPDATE OF run,parent
                           ON runs BEGIN SELECT RAISE(ABORT,'immutable run binding'); END""")
@@ -163,7 +172,7 @@ class SimulatedGrants:
         held = False
         for row in reversed(path):
             held = held or row["local_hold"]
-            if row["suspended"] != held:
+            if row["local_hold"] != (row["hold_id"] is not None) or row["suspended"] != held:
                 raise PermissionError("Inconsistent run suspension")
         if active and held:
             raise PermissionError("Run suspended")
@@ -178,7 +187,8 @@ class SimulatedGrants:
                                     (parent["run"], _MAX_TREE + 1 - len(nodes))):
                 if level >= _MAX_DEPTH or len(nodes) >= _MAX_TREE:
                     raise PermissionError("Run tree too large")
-                if child["suspended"] != (parent["suspended"] or child["local_hold"]):
+                if (child["local_hold"] != (child["hold_id"] is not None)
+                        or child["suspended"] != (parent["suspended"] or child["local_hold"])):
                     raise PermissionError("Inconsistent run suspension")
                 nodes.append((child, level + 1))
         return nodes
@@ -224,18 +234,37 @@ class SimulatedGrants:
             db.execute("UPDATE grants SET approver=?, expires=?, state='approved' WHERE digest=?",
                        (actor, self.clock() + 300, digest))
 
-    def suspend(self, user, run, suspended=True):
+    def local_hold(self, user, run):
+        """Return this known run's local pause ID, excluding inherited holds."""
+        with self._transaction() as db:
+            self._check(user, "controller")
+            return self._lineage(db, run)[0]["hold_id"]
+
+    def suspend(self, user, run, suspended=True, *, expected_hold=None):
         """Set one local hold, fence unused subtree grants and report unknown attempts."""
         if type(suspended) is not bool:
             raise ValueError("Expected boolean")
+        if suspended and expected_hold is not None:
+            raise ValueError("Only a release can specify an expected hold")
         with self._transaction() as db:
             self._check(user, "controller")
             path = self._lineage(db, run, create=True)
             nodes = self._subtree(db, path[0], len(path) - 1)
+            hold = path[0]["hold_id"]
+            if suspended:
+                hold = hold or uuid4().hex
+            else:
+                # The legacy unconditional release is only for isolated runs.
+                # An old release must never clear a later pause of a linked run.
+                linked = len(path) > 1 or len(nodes) > 1
+                if ((linked or expected_hold is not None)
+                        and (type(expected_hold) is not str or expected_hold != hold)):
+                    raise PermissionError("No matching local hold")
+                hold = None
             held = {run: suspended or (len(path) > 1 and path[1]["suspended"])}
             for row, _ in nodes[1:]:
                 held[row["run"]] = held[row["parent"]] or row["local_hold"]
-            db.execute("UPDATE runs SET local_hold=? WHERE run=?", (suspended, run))
+            db.execute("UPDATE runs SET local_hold=?,hold_id=? WHERE run=?", (suspended, hold, run))
             db.executemany("UPDATE runs SET suspended=? WHERE run=?",
                            ((value, key) for key, value in held.items()))
             subtree = ",".join("?" for _ in held)
