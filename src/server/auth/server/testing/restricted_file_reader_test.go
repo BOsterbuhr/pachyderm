@@ -254,4 +254,152 @@ func TestRestrictedFileReader(t *testing.T) {
 		t.Fatal("revoked file access not denied")
 	}
 	read(root, true)
+
+	checkRestrictedPPS(t, root, robot("pipeline-observer"), project)
+}
+
+// realenv links native PFS and PPS handlers but has no Kubernetes workers.
+// Verify propagation to a job record, without waiting for transform execution.
+func checkRestrictedPPS(t *testing.T, root, observer *client.APIClient, project string) {
+	t.Helper()
+	const input, output = "reports", "review-notes"
+	const image = "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+	check := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", step, status.Code(err))
+		}
+	}
+	check("create pipeline input", root.CreateRepo(project, input))
+	check("create pipeline", root.CreatePipeline(project, output, image,
+		[]string{"cp", "/pfs/reports/report.md", "/pfs/out/report.md"}, nil,
+		&pps.ParallelismSpec{Constant: 1}, client.NewPFSInput(project, input, "/*"), "master", false))
+	pipeline, err := root.InspectPipeline(project, output, true)
+	check("inspect control pipeline", err)
+	spec := pipeline.GetSpecCommit()
+	specRepo := client.NewSystemRepo(project, output, pfs.SpecRepoType)
+	if pipeline.GetPipeline().String() != client.NewPipeline(project, output).String() ||
+		spec.GetId() == "" || spec.GetRepo().String() != specRepo.String() ||
+		pipeline.Version != 1 || pipeline.AuthToken != "" || pipeline.GetDetails().GetInput().GetPfs().GetRepo() != input {
+		t.Fatal("unexpected control pipeline")
+	}
+	commit, err := root.StartCommit(project, input, "master")
+	check("start input", err)
+	check("write input", root.PutFile(commit, "/report.md", strings.NewReader("Synthetic report.\n")))
+	check("finish input", root.FinishCommit(project, input, "master", commit.Id))
+	finished, err := root.WaitCommit(project, input, "master", commit.Id)
+	check("wait for input", err)
+	if finished.GetCommit().GetId() != commit.Id || finished.Finished == nil || finished.Error != "" {
+		t.Fatal("unexpected input state")
+	}
+
+	// Direct lookups by known name are separate from discovery. PPS currently
+	// resolves a spec internally and auth grants implicit spec reads. Record
+	// residual visibility without requiring it to persist under stricter policy.
+	inspect := func(c *client.APIClient, required bool) {
+		t.Helper()
+		info, err := c.PpsAPIClient.InspectPipeline(c.Ctx(), &pps.InspectPipelineRequest{
+			Pipeline: client.NewPipeline(project, output), Details: true,
+		})
+		if err == nil {
+			if info.GetPipeline().String() != pipeline.Pipeline.String() || info.GetAuthToken() != "" ||
+				info.GetSpecCommit().GetId() != spec.Id || info.GetVersion() != 1 {
+				t.Fatal("unexpected inspected pipeline")
+			}
+		} else if required || status.Code(err) != codes.PermissionDenied || info != nil {
+			t.Fatal("unexpected pipeline inspection failure")
+		}
+		ci, err := c.PfsAPIClient.InspectCommit(c.Ctx(), &pfs.InspectCommitRequest{Commit: specRepo.NewCommit("master", "")})
+		if err == nil {
+			if ci.GetCommit().GetId() != spec.Id {
+				t.Fatal("unexpected inspected spec commit")
+			}
+		} else if required || status.Code(err) != codes.PermissionDenied || ci != nil {
+			t.Fatal("unexpected spec commit inspection failure")
+		}
+		if !required {
+			t.Logf("B07 observation ungranted pipeline=%t details=%t spec_commit=%t", info != nil, info.GetDetails() != nil, ci != nil)
+		}
+	}
+	inspect(observer, false)
+
+	access := func(repo, role string) {
+		t.Helper()
+		fileOnly := repo == output && role == auth.RepoFileReaderRole
+		canListJobs := repo == output && role == auth.RepoReaderRole
+		var got bytes.Buffer
+		err := observer.GetFile(commit, "/report.md", &got)
+		if repo == input {
+			check("read input report", err)
+			if got.String() != "Synthetic report.\n" {
+				t.Fatal("unexpected input report")
+			}
+		} else if !auth.IsErrNotAuthorized(err) || got.Len() != 0 {
+			t.Fatal("expected input file denial")
+		}
+		repos, err := observer.ListProjectRepo(&pfs.ListRepoRequest{Type: pfs.SpecRepoType, Projects: []*pfs.Project{client.NewProject(project)}})
+		check("list spec repositories", err)
+		ri, err := observer.PfsAPIClient.InspectRepo(observer.Ctx(), &pfs.InspectRepoRequest{Repo: specRepo})
+		if len(repos) == 0 {
+			if canListJobs || ri != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+				t.Fatal("unexpected spec metadata denial")
+			}
+		} else if !(fileOnly || canListJobs) || len(repos) != 1 || repos[0].Repo.String() != specRepo.String() ||
+			err != nil || ri.GetRepo().String() != specRepo.String() {
+			t.Fatal("unexpected spec metadata access")
+		}
+		pipelines, err := observer.ListPipeline()
+		check("list pipelines", err)
+		if len(pipelines) == 0 {
+			if canListJobs {
+				t.Fatal("reader missing control pipeline")
+			}
+		} else if !(fileOnly || canListJobs) || len(pipelines) != 1 || pipelines[0].AuthToken != "" ||
+			pipelines[0].GetPipeline().String() != pipeline.Pipeline.String() ||
+			pipelines[0].GetSpecCommit().GetId() != spec.Id || pipelines[0].Version != 1 {
+			t.Fatal("unexpected pipeline inventory")
+		}
+		if fileOnly {
+			t.Logf("B07 observation file_reader pipeline_list=%t spec_repo=%t", len(pipelines) != 0, len(repos) != 0)
+		}
+		// A named pipeline checks PIPELINE_LIST_JOB on its output repo.
+		// Reject any row received before a permission failure.
+		found := false
+		err = observer.ListJobF(project, output, nil, 0, true, func(ji *pps.JobInfo) error {
+			if !canListJobs || ji.AuthToken != "" || ji.PipelineVersion != 1 ||
+				ji.GetJob().GetPipeline().String() != pipeline.Pipeline.String() {
+				t.Fatal("unexpected scoped job")
+			}
+			if ji.Job.Id == commit.Id {
+				if found || ji.GetOutputCommit().GetId() != commit.Id {
+					t.Fatal("unexpected data job identity")
+				}
+				found = true
+			}
+			return nil
+		})
+		if canListJobs {
+			check("list scoped jobs", err)
+			if !found {
+				t.Fatal("missing data job")
+			}
+			inspect(observer, true)
+		} else if !auth.IsErrNotAuthorized(err) || !strings.Contains(err.Error(), "PIPELINE_LIST_JOB") {
+			t.Fatal("expected explicit scoped job denial")
+		}
+	}
+	grant := func(repo string, roles ...string) {
+		t.Helper()
+		check("change observer role", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, auth.RobotPrefix+"pipeline-observer", roles))
+	}
+	access("", "")
+	grant(input, auth.RepoFileReaderRole)
+	access(input, auth.RepoFileReaderRole)
+	grant(input)
+	grant(output, auth.RepoFileReaderRole)
+	access(output, auth.RepoFileReaderRole)
+	grant(output, auth.RepoReaderRole)
+	access(output, auth.RepoReaderRole)
+	grant(output)
+	access("", "")
 }
