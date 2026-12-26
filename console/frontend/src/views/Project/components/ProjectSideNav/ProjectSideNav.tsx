@@ -8,10 +8,14 @@ import {
   useAuthorize,
 } from '@dash-frontend/hooks/useAuthorize';
 import useUrlState from '@dash-frontend/hooks/useUrlState';
-import {getAgentReviewEnabled} from '@dash-frontend/lib/runtimeVariables';
+import {
+  getAgentReviewEnabled,
+  getAgentsEnabled,
+} from '@dash-frontend/lib/runtimeVariables';
 import {
   projectReposRoute,
   projectAgentReviewRoute,
+  projectAgentsRoute,
   projectPipelinesRoute,
   lineageRoute,
   projectJobsRoute,
@@ -33,9 +37,11 @@ import {
   ChevronRightSVG,
   Icon,
   TechCodeSVG,
+  TerminalSVG,
 } from '@pachyderm/components';
 import {MEDIUM} from 'constants/breakpoints';
 
+import {AGENTS_PROJECT} from '../../constants/projectPaths';
 import CreateRepoModal from '../CreateRepoModal';
 
 import styles from './ProjectSidenav.module.css';
@@ -80,6 +86,16 @@ const ProjectSideNav: React.FC = () => {
           >
             DAG
           </SideNav.SideNavItem>
+          {getAgentsEnabled() && projectId === AGENTS_PROJECT && (
+            <SideNav.SideNavItem
+              IconSVG={TerminalSVG}
+              to={projectAgentsRoute({projectId}, false)}
+              tooltipContent="Agents"
+              showIconWhenExpanded
+            >
+              Agents
+            </SideNav.SideNavItem>
+          )}
           {hasProjectCreateRepo && (
             <Dropdown sideOpen>
               <Dropdown.Button

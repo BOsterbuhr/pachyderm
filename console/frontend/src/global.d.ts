@@ -21,6 +21,7 @@ declare namespace NodeJS {
       REACT_APP_RUNTIME_DISABLE_TELEMETRY?: string;
       REACT_APP_RUNTIME_REFETCH_INTERVAL?: string;
       REACT_APP_RUNTIME_AGENT_REVIEW?: string;
+      REACT_APP_RUNTIME_AGENTS?: string;
     };
     REACT_APP_RUNTIME_SUBSCRIPTIONS_PREFIX?: string;
   }
@@ -41,6 +42,7 @@ declare global {
       REACT_APP_RUNTIME_SUBSCRIPTIONS_PREFIX?: string;
       REACT_APP_RUNTIME_REFETCH_INTERVAL?: string;
       REACT_APP_RUNTIME_AGENT_REVIEW?: string;
+      REACT_APP_RUNTIME_AGENTS?: string;
     }
   }
 }
@@ -56,6 +58,7 @@ declare interface Window {
     REACT_APP_RELEASE_VERSION?: string;
     REACT_APP_RUNTIME_REFETCH_INTERVAL?: string;
     REACT_APP_RUNTIME_AGENT_REVIEW?: string;
+    REACT_APP_RUNTIME_AGENTS?: string;
   };
 }
 

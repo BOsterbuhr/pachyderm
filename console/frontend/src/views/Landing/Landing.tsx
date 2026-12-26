@@ -14,6 +14,7 @@ import {
   ResourceType,
 } from '@dash-frontend/hooks/useAuthorize';
 import {useEnterpriseActive} from '@dash-frontend/hooks/useEnterpriseActive';
+import {getAgentsEnabled} from '@dash-frontend/lib/runtimeVariables';
 import {
   Group,
   DefaultDropdown,
@@ -22,8 +23,11 @@ import {
   useNotificationBanner,
 } from '@pachyderm/components';
 
-import {CLUSTER_CONFIG} from '../Project/constants/projectPaths';
-import {clusterConfigRoute} from '../Project/utils/routes';
+import {
+  CLUSTER_CONFIG,
+  AGENTS_PROJECT,
+} from '../Project/constants/projectPaths';
+import {clusterConfigRoute, projectAgentsRoute} from '../Project/utils/routes';
 
 import ClusterConfig from './components/ClusterConfig';
 import CreateProjectModal from './components/CreateProjectModal';
@@ -109,6 +113,17 @@ export const Landing: React.FC = () => {
       <View data-testid="Landing__view">
         <TabView errorMessage="Error loading projects">
           <TabView.Header heading="Projects">
+            {getAgentsEnabled() && (
+              <Button
+                onClick={() =>
+                  browserHistory.push(
+                    projectAgentsRoute({projectId: AGENTS_PROJECT}, false),
+                  )
+                }
+              >
+                Agents
+              </Button>
+            )}
             {hasClusterConfig && (
               <Button
                 onClick={() => browserHistory.push(clusterConfigRoute)}

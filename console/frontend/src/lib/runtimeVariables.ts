@@ -64,3 +64,8 @@ export const getAgentReviewEnabled = () =>
   (window.pachDashConfig
     ? window.pachDashConfig.REACT_APP_RUNTIME_AGENT_REVIEW
     : process.env.REACT_APP_RUNTIME_AGENT_REVIEW) === 'true';
+
+export const getAgentsEnabled = () =>
+  (window.pachDashConfig
+    ? window.pachDashConfig.REACT_APP_RUNTIME_AGENTS
+    : process.env.REACT_APP_RUNTIME_AGENTS) === 'true';
