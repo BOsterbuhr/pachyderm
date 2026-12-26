@@ -101,6 +101,29 @@ class NativeProjectTests(unittest.TestCase):
         self.assertEqual(self.actions, ["none"])
 
 
+class PeerTests(unittest.TestCase):
+    def test_check_restricted_peer_without_requesting_visible_metadata(self):
+        with patch.object(probe.observer_access, "_permissions") as grants, \
+                patch.object(probe.observer_access, "_hidden") as hidden, \
+                patch.object(probe.native_review, "_grants") as legacy:
+            probe._peer("cli", "peer", require_hidden=True)
+            hidden.assert_called_once_with("cli", "peer")
+            legacy.assert_not_called()
+            self.assertEqual(grants.call_args_list, [
+                call("cli", "peer", "project", probe._PROJECT, viewer=False),
+                *(call("cli", "peer", "repo", name, "--project", probe._PROJECT)
+                  for name in probe.observer_access._REPOS)])
+            hidden.side_effect = probe.auth.Blocked("foreign_metadata_visible")
+            with self.assertRaisesRegex(probe.auth.Blocked, "foreign_metadata_visible"):
+                probe._peer("cli", "peer", require_hidden=True)
+            legacy.assert_not_called()
+
+    def test_legacy_requires_visible_but_ungranted_resources(self):
+        with patch.object(probe, "_effective"), patch.object(probe.native_review, "_grants") as grants:
+            probe._peer("cli", "peer", require_hidden=False)
+            grants.assert_called_once_with("cli", "peer", probe._PROJECT, own=False)
+
+
 class ResponseTests(unittest.TestCase):
     def test_require_exact_denial_and_no_cached_body(self):
         with patch.object(probe, "HTTPConnection") as connect:
