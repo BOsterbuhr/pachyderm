@@ -171,7 +171,85 @@ const inspectLabel = (node: ConversationNode) => {
   return 'Output';
 };
 
-const ConversationGraph = ({conversation}: {conversation: Conversation}) => {
+const Messages = ({
+  conversation,
+  node,
+}: {
+  conversation: Conversation;
+  node: ConversationNode;
+}) => {
+  const panel = useRef<HTMLDivElement>(null);
+  const response = useRef<HTMLParagraphElement>(null);
+  const stick = useRef(true);
+  const latest = conversation.turns[conversation.turns.length - 1];
+  useLayoutEffect(() => {
+    const body = panel.current;
+    if (!body || !stick.current) return;
+    // A completed turn may have several dozen links. Land on the assistant's
+    // reply rather than scrolling past it to the last file in the job set.
+    const answer = response.current;
+    body.scrollTop =
+      answer && node.id.endsWith(':pipeline')
+        ? answer.offsetTop - 38
+        : body.scrollHeight;
+  }, [node.id, node.text, node.status]);
+
+  return (
+    <div
+      className={styles.body}
+      ref={panel}
+      onScroll={({currentTarget: body}) => {
+        stick.current =
+          body.scrollHeight - body.clientHeight - body.scrollTop < 50;
+      }}
+    >
+      {conversation.turns.map((turn, index) => {
+        const answer = turn.nodes.find((step) => step.id.endsWith(':answer'));
+        const step =
+          turn === latest && !answer && !node.id.endsWith(':input')
+            ? node
+            : undefined;
+        return (
+          <article key={turn.id} className={styles.message}>
+            <small>
+              You · {index + 1} · {turn.mode} · {dateTime(turn.created_at)}
+            </small>
+            <p>{turn.prompt}</p>
+            {answer && (
+              <>
+                <strong>Assistant</strong>
+                <p ref={turn === latest ? response : undefined}>
+                  {answer.text || 'Waiting for the assistant…'}
+                </p>
+              </>
+            )}
+            {step && (
+              <>
+                <strong>{step.label}</strong>
+                <pre>{step.text || 'Waiting for output…'}</pre>
+              </>
+            )}
+            {turn.error && <p role="alert">{turn.error}</p>}
+            {turn === latest && (
+              <>
+                {node.id.endsWith(':pipeline') && <pre>{node.text}</pre>}
+                <NativeLinks turn={turn} node={node} />
+              </>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+};
+
+const ConversationGraph = ({
+  conversation,
+  composer,
+}: {
+  conversation: Conversation;
+  composer: React.ReactNode;
+}) => {
   const {cells, edges, height} = arrange(conversation.turns);
   const nodes = Array.from(cells.values());
   const [pinned, pin] = useState('');
@@ -181,6 +259,8 @@ const ConversationGraph = ({conversation}: {conversation: Conversation}) => {
   const turn = selected?.turn;
   const node = selected?.node;
   const auto = !cells.has(pinned);
+  const lastId = conversation.turns[conversation.turns.length - 1]?.id;
+  useLayoutEffect(() => pin(''), [lastId]);
   useLayoutEffect(() => {
     const panel = canvas.current;
     const button = target.current;
@@ -266,51 +346,59 @@ const ConversationGraph = ({conversation}: {conversation: Conversation}) => {
         {node && turn && (
           <section className={styles.inspector} aria-label="Node details">
             <div className={styles.bar}>
-              <h3>{node.label}</h3>
-              <Status status={node.status} />
+              <h3>{auto ? 'Messages' : node.label}</h3>
+              <Status status={auto ? turn.status : node.status} />
             </div>
-            <div className={styles.body} key={node.id}>
-              <small>
-                Turn {selected.index + 1} · {turn.mode} ·{' '}
-                {dateTime(node.started_at ?? turn.created_at)}
-              </small>
-              {((node.started_at != null && node.finished_at != null) ||
-                node.input_tokens != null) && (
-                <div className={styles.metrics}>
-                  {node.started_at != null && node.finished_at != null && (
-                    <span>
-                      {Math.max(0, node.finished_at - node.started_at).toFixed(
-                        1,
-                      )}{' '}
-                      s
-                    </span>
-                  )}
-                  {node.input_tokens != null && (
-                    <span>{node.input_tokens} tokens in</span>
-                  )}
-                  {node.output_tokens != null && (
-                    <span>{node.output_tokens} out</span>
-                  )}
-                </div>
-              )}
-              {turn.error && <p role="alert">{turn.error}</p>}
-              <NativeLinks turn={turn} node={node} />
-              <h4>Message</h4>
-              <p>{turn.prompt}</p>
-              {!node.id.endsWith(':input') && (
-                <>
-                  <h4>Task</h4>
-                  <p>{node.task}</p>
-                  <h4>{inspectLabel(node)}</h4>
-                  <pre>
-                    {node.text ||
-                      (['running', 'publishing', 'queued'].includes(node.status)
-                        ? 'Waiting for output…'
-                        : 'No output recorded.')}
-                  </pre>
-                </>
-              )}
-            </div>
+            {auto ? (
+              <Messages key={lastId} conversation={conversation} node={node} />
+            ) : (
+              <div className={styles.body} key={node.id}>
+                <small>
+                  Turn {selected.index + 1} · {turn.mode} ·{' '}
+                  {dateTime(node.started_at ?? turn.created_at)}
+                </small>
+                {((node.started_at != null && node.finished_at != null) ||
+                  node.input_tokens != null) && (
+                  <div className={styles.metrics}>
+                    {node.started_at != null && node.finished_at != null && (
+                      <span>
+                        {Math.max(
+                          0,
+                          node.finished_at - node.started_at,
+                        ).toFixed(1)}{' '}
+                        s
+                      </span>
+                    )}
+                    {node.input_tokens != null && (
+                      <span>{node.input_tokens} tokens in</span>
+                    )}
+                    {node.output_tokens != null && (
+                      <span>{node.output_tokens} out</span>
+                    )}
+                  </div>
+                )}
+                {turn.error && <p role="alert">{turn.error}</p>}
+                <NativeLinks turn={turn} node={node} />
+                <h4>Message</h4>
+                <p>{turn.prompt}</p>
+                {!node.id.endsWith(':input') && (
+                  <>
+                    <h4>Task</h4>
+                    <p>{node.task}</p>
+                    <h4>{inspectLabel(node)}</h4>
+                    <pre>
+                      {node.text ||
+                        (['running', 'publishing', 'queued'].includes(
+                          node.status,
+                        )
+                          ? 'Waiting for output…'
+                          : 'No output recorded.')}
+                    </pre>
+                  </>
+                )}
+              </div>
+            )}
+            {composer}
           </section>
         )}
       </div>

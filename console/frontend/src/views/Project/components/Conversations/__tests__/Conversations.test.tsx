@@ -433,4 +433,179 @@ describe('conversation DAG', () => {
     expect(await screen.findByText(/Reconnecting/)).toBeInTheDocument();
     expect(screen.queryByText('Cube three')).not.toBeInTheDocument();
   });
+
+  const harness = {online: true, model: 'local', conversations: [id]};
+  const connected = {...list, harness};
+  const message = () => screen.getByRole('textbox', {name: 'Message'});
+  const submit = () =>
+    fireEvent.click(screen.getByRole('button', {name: 'Send'}));
+  const poll = async () =>
+    act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+  const enter = (text: string) =>
+    fireEvent.change(message(), {target: {value: text}});
+
+  it('starts a team chat, waiting for its mirror without opening a different thread', async () => {
+    jest.useFakeTimers();
+    let received = false;
+    const before = {
+      conversations: [newer],
+      harness: {...harness, conversations: []},
+    };
+    request.mockImplementation(async (url) => {
+      if (url === base) return reply(received ? connected : before);
+      if (url === base + '/turns') return reply({id, turn_id: turn});
+      if (url === base + '/' + id && received) return reply(conversation());
+      throw new Error('Unexpected route');
+    });
+    open('?new');
+    expect(
+      await screen.findByRole('heading', {name: 'Start a conversation'}),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Send'})).toBeDisabled();
+    fireEvent.change(screen.getByRole('combobox', {name: 'Chat mode'}), {
+      target: {value: 'team'},
+    });
+    enter('Cube three');
+    fireEvent.keyDown(message(), {key: 'Enter', shiftKey: true});
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(message(), {key: 'Enter'});
+    expect(await screen.findByText(/Message accepted/)).toBeInTheDocument();
+    const posts = request.mock.calls.filter(
+      ([, options]) => options?.method === 'POST',
+    );
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe(base + '/turns');
+    expect(posts[0][1]).toMatchObject({
+      headers: {'authn-token': 'synthetic', 'Content-Type': 'application/json'},
+      credentials: 'omit',
+    });
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+      key: expect.stringMatching(/^[0-9a-f]{32}$/),
+      mode: 'team',
+      prompt: 'Cube three',
+      conversation_id: null,
+    });
+    expect(
+      request.mock.calls.every(
+        ([url]) => url === base || url === base + '/turns',
+      ),
+    ).toBe(true);
+    received = true;
+    await poll();
+    expect(await screen.findByText('Three cubed is 27.')).toBeInTheDocument();
+    expect(message()).toHaveValue('');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', {name: 'New chat'}));
+    });
+    expect(
+      await screen.findByRole('heading', {name: 'Start a conversation'}),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Three cubed is 27.')).not.toBeInTheDocument();
+  });
+
+  it('waits for an accepted follow-up and stops only the active turn', async () => {
+    jest.useFakeTimers();
+    const next = 'f'.repeat(32);
+    const detail = conversation();
+    request.mockImplementation(async (url) => {
+      if (url === base) return reply(connected);
+      if (url === base + '/' + id) return reply(detail);
+      return reply({id, turn_id: next});
+    });
+    open();
+    await screen.findByRole('textbox', {name: 'Message'});
+    enter('Add one');
+    submit();
+    await screen.findByText('Syncing…');
+    enter('Other');
+    expect(screen.getByRole('button', {name: 'Syncing…'})).toBeDisabled();
+    const post = request.mock.calls.find(([url]) => url === base + '/turns');
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      conversation_id: id,
+      prompt: 'Add one',
+      mode: 'auto',
+    });
+    detail.turns.push({
+      ...detail.turns[0],
+      id: next,
+      prompt: 'Add one',
+      status: 'running',
+      nodes: [{...nodes[0], id: next + ':input', parents: [turn + ':answer']}],
+    });
+    await poll();
+    fireEvent.click(await screen.findByRole('button', {name: 'Stop'}));
+    expect(await screen.findByText('Stopping…')).toBeDisabled();
+    expect(request).toHaveBeenCalledWith(
+      base + '/stop',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({conversation_id: id, turn_id: next}),
+      }),
+    );
+    expect(screen.getByText('Three cubed is 27.')).toBeInTheDocument();
+    expect(screen.getByText('Add one')).toBeInTheDocument();
+  });
+
+  it('reuses an uncertain request ID and clears the page if a retry is denied', async () => {
+    jest.useFakeTimers();
+    request
+      .mockResolvedValueOnce(reply(connected))
+      .mockResolvedValueOnce(reply(conversation()))
+      .mockResolvedValueOnce(reply({}, 503))
+      .mockResolvedValueOnce(reply({}, 403));
+    open();
+    await screen.findByRole('textbox', {name: 'Message'});
+    enter('Add one');
+    submit();
+    expect(
+      await screen.findByText(/Delivery was unconfirmed/),
+    ).toBeInTheDocument();
+    submit();
+    expect(await screen.findByText(/Access unavailable/)).toBeInTheDocument();
+    expect(request.mock.calls[2][1]?.body).toEqual(
+      request.mock.calls[3][1]?.body,
+    );
+    await poll();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(
+      screen.queryByRole('textbox', {name: 'Message'}),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Three cubed is 27.')).not.toBeInTheDocument();
+  });
+
+  it('keeps archived conversations readable while the harness is disconnected', async () => {
+    request
+      .mockResolvedValueOnce(reply(list))
+      .mockResolvedValueOnce(reply(conversation()));
+    open();
+    expect(await screen.findByText('pam chat')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('textbox', {name: 'Message'}),
+    ).not.toBeInTheDocument();
+  });
+
+  it('binds persistent pipeline links to this chat and disables replies to other histories', async () => {
+    const ref = agentResource('assistant');
+    const name = 'assistant-' + id.slice(0, 8) + '-' + id.slice(8, 20);
+    const item = {
+      ...node('answer', 'Assistant', '27', 'input'),
+      native: {...ref, repo: name, pipeline: name},
+    };
+    request
+      .mockResolvedValueOnce(
+        reply({...list, harness: {...harness, conversations: []}}),
+      )
+      .mockResolvedValueOnce(reply(conversation([nodes[0], item])));
+    open();
+    expect(await screen.findByRole('link', {name})).toHaveAttribute(
+      'href',
+      '/lineage/pam-chat/pipelines/' + name,
+    );
+    expect(screen.getByText(/conversation is read-only/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('textbox', {name: 'Message'}),
+    ).not.toBeInTheDocument();
+  });
 });

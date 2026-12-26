@@ -71,6 +71,23 @@
 .page button:hover {
   background: var(--plum-1);
 }
+.page button.primary {
+  background: var(--pachyderm-plum);
+  border-color: var(--pachyderm-plum);
+  color: var(--white);
+  font-weight: 600;
+}
+.page button.primary:hover:not(:disabled) {
+  background: var(--hover-plum);
+}
+.page button.stop {
+  color: #982739;
+  border-color: #e0bec1;
+}
+.page button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .page :focus-visible {
   outline: 2px solid var(--focus-state);
   outline-offset: 2px;
@@ -124,9 +141,78 @@
 }
 .empty {
   align-items: center;
-  padding: 4rem 1.5rem;
+  justify-content: center;
+  padding: 2rem 1.5rem;
   gap: 0.6rem;
   text-align: center;
+  overflow-y: auto;
+}
+.empty > * {
+  max-width: 38rem;
+}
+.empty .composer {
+  width: 100%;
+  margin-top: 1rem;
+  border: 1px solid var(--border-grey);
+  border-radius: 0.65rem;
+  text-align: left;
+}
+.composer,
+.notice {
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--border-grey);
+}
+.composer {
+  display: grid;
+  gap: 0.55rem;
+}
+.composer textarea,
+.composer select {
+  background: var(--white);
+  border: 1px solid var(--grey-4);
+  border-radius: 0.4rem;
+  font: inherit;
+  color: inherit;
+  padding: 0.45rem 0.6rem;
+}
+.composer textarea {
+  width: 100%;
+  min-height: 3.5rem;
+  max-height: 18vh;
+  resize: vertical;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.controls small {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.message {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.message + .message {
+  margin-top: 1rem;
+  border-top: 1px solid var(--border-grey);
+  padding-top: 1rem;
+}
+.message p:first-of-type {
+  background: var(--plum-1);
+  border-radius: 0.65rem;
+  padding: 0.7rem 0.85rem;
+}
+.message p {
+  white-space: pre-wrap;
+}
+.message pre {
+  font-size: 0.78rem;
 }
 .list {
   padding: 1rem 0.8rem 0;
@@ -210,7 +296,7 @@
 }
 .panes {
   gap: 0;
-  grid-template-columns: minmax(21rem, 1fr) minmax(18rem, 45%);
+  grid-template-columns: minmax(20rem, 1fr) minmax(21rem, 42%);
 }
 .graph,
 .inspector {
@@ -224,7 +310,8 @@
   padding-block: 0.42rem;
 }
 .inspector {
-  border-left: 1px solid var(--border-grey);
+  order: -1;
+  border-right: 1px solid var(--border-grey);
 }
 .canvas,
 .body {
@@ -301,6 +388,7 @@
   text-decoration: underline;
 }
 .body {
+  position: relative;
   padding: 1.25rem;
 }
 .body [role='alert'] {
@@ -340,8 +428,10 @@
     height: 24rem;
   }
   .inspector {
-    border-top: 1px solid var(--border-grey);
-    border-left: 0;
+    height: 70vh;
+    min-height: 32rem;
+    border-bottom: 1px solid var(--border-grey);
+    border-right: 0;
   }
   .detail {
     height: auto;

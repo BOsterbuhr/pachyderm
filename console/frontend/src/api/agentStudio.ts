@@ -207,11 +207,46 @@ export type ConversationSummary = {
 };
 export type Conversation = ConversationSummary & {turns: ConversationTurn[]};
 
-export const getConversations = async (signal: AbortSignal) => {
-  const {conversations} = await request<{conversations: ConversationSummary[]}>(
-    '/conversations',
+export type Harness = {
+  online: boolean;
+  model: string;
+  conversations: string[];
+};
+
+export type TurnRequest = {
+  conversation_id: string | null;
+  prompt: string;
+  mode: 'auto' | 'team' | 'direct' | 'code';
+  key: string;
+};
+
+export type TurnReceipt = {id: string; turn_id: string};
+
+export const chatCommand = async (
+  body: TurnRequest | {conversation_id: string; turn_id: string},
+  signal: AbortSignal,
+) => {
+  const stop = 'turn_id' in body;
+  const result = await request<TurnReceipt>(
+    stop ? '/conversations/stop' : '/conversations/turns',
     signal,
+    JSON.stringify(body),
   );
+  if (
+    !validId(result?.id) ||
+    !validId(result?.turn_id) ||
+    (body.conversation_id && result.id !== body.conversation_id) ||
+    (stop && body.turn_id !== result.turn_id)
+  )
+    throw new StudioError('Unconfirmed chat command.', false, true);
+  return result;
+};
+
+export const getConversations = async (signal: AbortSignal) => {
+  const {conversations, harness} = await request<{
+    conversations: ConversationSummary[];
+    harness?: Harness;
+  }>('/conversations', signal);
   if (
     !Array.isArray(conversations) ||
     conversations.some(
@@ -219,7 +254,13 @@ export const getConversations = async (signal: AbortSignal) => {
     )
   )
     throw new StudioError('Could not verify conversation list.');
-  return conversations;
+  const connected =
+    harness?.online === true &&
+    typeof harness.model === 'string' &&
+    !!harness.model.trim() &&
+    Array.isArray(harness.conversations) &&
+    harness.conversations.every(validId);
+  return {list: conversations, harness: connected ? harness : undefined};
 };
 
 const pipelineRole = (node: ConversationNode) => {
@@ -272,10 +313,13 @@ const validPipelines = (turn: ConversationTurn, id: string) => {
         return false;
     } else {
       const role = pipelineRole(node);
-      const suffix = ref.pipeline.slice(-10);
+      // Historical DAGs used a ten-digit topology hash. Persistent DAGs
+      // use the next twelve digits of this conversation's identifier.
+      const suffix = ref.pipeline.split('-').pop();
       if (
         !role ||
-        !/^[a-f0-9]{10}$/.test(suffix) ||
+        !suffix ||
+        (suffix !== id.slice(8, 20) && !/^[a-f0-9]{10}$/.test(suffix)) ||
         ref.pipeline !== [role, id.slice(0, 8), suffix].join('-') ||
         ref.repo !== ref.pipeline ||
         ref.path !== '/agent.json' ||
