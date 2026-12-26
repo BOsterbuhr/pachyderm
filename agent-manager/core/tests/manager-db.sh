@@ -25,11 +25,11 @@ if [[ $sidecar == 1 ]]; then
     [[ -z $(ls -A "$socket") ]]
     login=$(pgtool id -un)
     [[ $login =~ ^[A-Za-z0-9_-]+$ ]]
-    for role in tenant_a tenant_b tenant_synthetic import_owner; do
+    for role in tenant_a tenant_b tenant_synthetic tenant_shop import_owner; do
         echo "pam_probe $login $role" >>"$scratch/db/pg_ident.conf"
     done
     {
-        echo 'local pam_manager tenant_a,tenant_b,tenant_synthetic,import_owner peer map=pam_probe'
+        echo 'local pam_manager tenant_a,tenant_b,tenant_synthetic,tenant_shop,import_owner peer map=pam_probe'
         cat "$scratch/db/pg_hba.conf"
     } >"$scratch/db/peer.conf"
     mv "$scratch/db/peer.conf" "$scratch/db/pg_hba.conf"
@@ -71,12 +71,15 @@ refuse 42P07 admin -f core/migrations/dispatch.sql
 admin -f core/migrations/dispatch_import.sql
 admin -f core/migrations/control.sql
 admin -f core/migrations/suspension.sql
+admin -f core/migrations/scale.sql
 admin <<'SQL'
 CREATE ROLE import_owner LOGIN NOINHERIT IN ROLE pam_migrator;
 GRANT CONNECT ON DATABASE pam_manager TO import_owner;
 CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_synthetic LOGIN IN ROLE pam_runtime;
+CREATE ROLE tenant_shop LOGIN IN ROLE pam_runtime;
+INSERT INTO pam.tenants VALUES ('shop','tenant_shop'::regrole);
 INSERT INTO pam.tenants VALUES ('synthetic','tenant_synthetic'::regrole);
 CREATE ROLE unmapped LOGIN IN ROLE pam_runtime;
 CREATE ROLE "Tenant_A" LOGIN IN ROLE pam_runtime;
@@ -86,6 +89,7 @@ INSERT INTO pam.tenants VALUES ('alpha','tenant_a'::regrole), ('beta','tenant_b'
 SQL
 expect alpha "$(db tenant_a pam_manager -f core/migrations/startup.sql)"
 db tenant_a pam_manager -f core/tests/suspension.sql
+db tenant_shop pam_manager -f core/tests/scale.sql
 expect beta "$(beta 'SELECT pam.startup(2)')"
 refuse 42501 db unmapped pam_manager -f core/migrations/startup.sql
 refuse 42501 db Tenant_A pam_manager -f core/migrations/startup.sql

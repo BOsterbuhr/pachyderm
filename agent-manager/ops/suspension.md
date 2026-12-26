@@ -99,7 +99,7 @@ and data. Never resume from a backup that could have lost a spent approval.
 
 Both exercises ran on one host. The manager and the SQLite fixture have
 separate transaction boundaries. They do not coordinate one live action.
-The next test needs an independently verified approval tied to the same
-durable effect across controllers, including replacement call IDs. Repeat
+A [subsequent signed exercise](signed-scale.md) ties one synthetic effect
+to an approval across controllers on the same PostgreSQL server. Repeat
 worker loss and recovery on separate hosts with independent audit evidence.
 No cluster, staging gateway or external action is enabled by these results.

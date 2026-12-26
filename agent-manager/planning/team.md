@@ -156,6 +156,12 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - Action engineering tested a [six-run gateway simulation](../ops/suspension.md). The lead checked manager and project boundaries, stale approval epochs and release IDs. The [recorded run](../evidence/subtree-suspension.json) used separate PostgreSQL and SQLite exercises on one host.
 - B24 remains offline partial. Bind an independently verified approval to a stable target effect and coordinate suspension across hosts before considering any action pilot.
 
+## Signed approval and recovery
+
+- Identity engineering verified the exact typed request and active roles with disposable keys. State engineering and QA tested a single slot across projects, approval expiry during a lease, rollback and fresh approval after revocation. The lead ran the [combined trial](../ops/signed-scale.md) with separate connections on one PostgreSQL host.
+- The simulated gateway received one conditional patch. After a lost reply and a lost database acknowledgement, another controller recovered the original delivery as unknown. A replacement call from either project was refused. The [test record](../evidence/signed-scale.json) does not establish a target write count.
+- Product review kept B23, B24 and B26 offline partial and B25 blocked. Independent signer custody, live roles, recovery across hosts and reconciliation against independent target evidence remain open.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
