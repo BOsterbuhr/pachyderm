@@ -19,7 +19,7 @@ class DispatchClient:
         self.context.load_cert_chain(directory / "tls.crt", directory / "tls.key")
 
     def __call__(self, action, body):
-        _require(action in ("register", "bind", "release", "claim", "inspect"), "Unknown method")
+        _require(action in ("register", "bind", "release", "claim", "complete", "inspect"), "Unknown method")
         client = HTTPSConnection("127.0.0.1", 18443, context=self.context, timeout=10)
         try:
             client.request("POST", f"/v1/{action}", body=_encode(body),

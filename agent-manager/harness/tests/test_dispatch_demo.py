@@ -79,6 +79,21 @@ class FixtureTests(unittest.TestCase):
             self.assertIn(f"URI:spiffe://pam.local/acme/{PROJECT}/observer", cert)
             DispatchClient(root / "review")
 
+    def test_completion_is_an_explicit_single_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            certificates(root, PROJECT)
+            manager = DispatchClient(root / "manager")
+        with patch("pach_harness.dispatch_pach.HTTPSConnection") as connection:
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 200
+            reply.read.return_value = b'{"state":"completed"}'
+            self.assertEqual(manager("complete", {}), {"state": "completed"})
+            with self.assertRaises(PachError):
+                manager("complete/..", {})
+            connection.return_value.request.assert_called_once_with(
+                "POST", "/v1/complete", body=b"{}", headers={"Content-Type": "application/json"})
+
     def test_network_failure_is_not_a_denial(self):
         def unavailable(*args):
             raise PachError("outcome unknown")
