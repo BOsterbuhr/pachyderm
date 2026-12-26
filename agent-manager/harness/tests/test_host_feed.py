@@ -82,7 +82,7 @@ class HostFeedTests(unittest.TestCase):
         verdict = "HOLD" if quota == 400 else "PASS"
         for request in (call("spawn_agent", name="Capacity", task="Review quota"),
                         call("complete", result=verdict), call("inspect_agent", id="a2"),
-                        call("pfs_put", path="/report.md", content="Withheld report " + verdict),
+                        call("pfs_put", path="/report.md", content=verdict + ". Withheld report"),
                         call("pps_run", pipeline="review-notes", commit="c1"),
                         call("pps_inspect", job="j1"), call("pfs_get", commit="c2"),
                         call("complete", result=verdict)):
