@@ -15,6 +15,8 @@ _PROJECT = "pam-tree-59958b9891"
 _REPOS = ("evidence-a1", "evidence-a4", "evidence-a6", "tasks", "review-notes")
 _TREE = Path(__file__).resolve().parents[2] / "evidence" / "native-tree.json"
 _TREE_SHA256 = "5663dcbb9fec356d12ed88b4047b5bbfe81c26a73a46bff770ca2d5c238291ba"
+_FORK_COMMIT = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+_FORK_SUFFIX = "-pam." + _FORK_COMMIT[:12]
 # v2.12.2 src/server/auth/server/roles.go. PROJECT_CREATE is cluster-scoped.
 _MUTATIONS = {
     "project": ["PROJECT_CREATE_REPO", "PROJECT_DELETE", "PROJECT_MODIFY_BINDINGS",
@@ -54,9 +56,27 @@ def _permissions(cli, token, *resource, viewer=False):
     return dict(roles=roles, permissions=permissions)
 
 
-def _hidden(cli, token):
+def _version(cli, *, require_sanitized_s3):
+    # pachctl prints the client first. The server's git_tree_modified is
+    # the original Go build setting, encoded as a string in version.proto.
+    versions = list(native_setup._objects(auth._read(cli, "version", "--raw", "--timeout", "5s")))
+    keys = ("major", "minor", "micro")
+    auth._require(len(versions) == 2 and all([v.get(k) for k in keys] == [2, 12, 2] for v in versions),
+                  "version_mismatch")
+    client, server = versions
+    suffix = _FORK_SUFFIX if require_sanitized_s3 else ""
+    auth._require(client.get("additional", "") == "" and server.get("additional", "") == suffix,
+                  "version_mismatch")
+    if require_sanitized_s3:
+        auth._require(all(type(v[k]) is int for v in versions for k in keys)
+                      and server.get("git_commit") == _FORK_COMMIT
+                      and server.get("git_tree_modified") == "false", "version_mismatch")
+    return "2.12.2" + suffix
+
+
+def _hidden(cli, token, *, project=_PROJECT, repo_names=_REPOS, name="peer"):
     # Call only after a positive inspection by the other subject on this project.
-    # Require explicit denials for all six names and absence from both catalogs.
+    # Require explicit denials for all sampled names and absence from both catalogs.
     def denied(*args):
         try:
             auth._read(cli, "inspect", *args, "--raw", token=token)
@@ -64,22 +84,22 @@ def _hidden(cli, token):
             return
         raise auth.Blocked("foreign_metadata_visible")
 
-    denied("project", _PROJECT)
-    for repo in _REPOS:
-        denied("repo", repo, "--project", _PROJECT)
-    own = native_review.SCOPES["peer"][1]
+    denied("project", project)
+    for repo in repo_names:
+        denied("repo", repo, "--project", project)
+    own = native_review.SCOPES[name][1]
     projects = [item["project"]["name"] for item in native_setup._objects(
         auth._read(cli, "list", "project", "--raw", token=token))]
     repos = [item["repo"] for item in native_setup._objects(
         auth._read(cli, "list", "repo", "--all-projects", "--raw", token=token))]
-    auth._require(own in projects and _PROJECT not in projects
+    auth._require(own in projects and project not in projects
                   and all(isinstance(p, str) and p for p in projects)
                   and len(set(projects)) == len(projects), "project_inventory_mismatch")
     auth._require(dict(project=dict(name=own), name="review-notes", type="user") in repos
                   and all(isinstance(r["project"]["name"], str)
-                          and r["project"]["name"] and r["project"]["name"] != _PROJECT for r in repos),
+                          and r["project"]["name"] and r["project"]["name"] != project for r in repos),
                   "repo_inventory_mismatch")
-    auth._require(not auth._read(cli, "list", "repo", "--project", _PROJECT, "--raw",
+    auth._require(not auth._read(cli, "list", "repo", "--project", project, "--raw",
                                token=token).strip(), "foreign_metadata_visible")
 
 
@@ -135,23 +155,20 @@ def check(root, *, require_hidden=False, require_sanitized_s3=False):
     pin = native_pilot._private(native / "cluster.json")
     local_login._cluster(cli, pin)
     auth._read(cli, "auth", "whoami")  # Require explicit anonymous rejection.
-    versions = list(native_setup._objects(auth._read(cli, "version", "--raw", "--timeout", "5s")))
-    auth._require(len(versions) == 2 and all(
-        v.get("additional", "") == "" and [v.get(k) for k in ("major", "minor", "micro")] == [2, 12, 2]
-        for v in versions), "version_mismatch")
+    version = _version(cli, require_sanitized_s3=require_sanitized_s3)
 
     rows = [_sample(root, cli, pin, name, targets, require_hidden=require_hidden,
                     require_sanitized_s3=require_sanitized_s3)
             for name in ("reviewer", "peer")]
     report = dict(schema=2 if require_hidden else 1, status="verified", project=_PROJECT,
-                  version="2.12.2", checks=rows,
+                  version=version, checks=rows,
                   foreign_metadata_visible=not require_hidden, mutation_permissions_absent=_MUTATIONS,
                   permission_source=("GetPermissions, viewer inspection and peer metadata denials"
                                      if require_hidden else "GetPermissions and inspect auth_info"),
                   write_probes_performed=False, cluster_permissions_checked=False,
                   tree_object_existence_rechecked=False, dispatch_authorized=False)
     if require_sanitized_s3:
-        report.update(schema=3, sanitized_s3_required=True)
+        report.update(schema=3, sanitized_s3_required=True, server_git_commit=_FORK_COMMIT)
     return report
 
 

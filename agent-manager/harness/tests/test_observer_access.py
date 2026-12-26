@@ -35,6 +35,8 @@ TOKENS = {"reviewer": "a" * 32, "peer": "b" * 32}
 EMPTY = "Roles: []\nPermissions: []\n"
 VIEWER = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
 VERSION = json.dumps(dict(major=2, minor=12, micro=2))
+FORK = dict(major=2, minor=12, micro=2, additional="-pam.ac6ffec0f923",
+            git_commit="ac6ffec0f923fee34d77838e2ab15c5914d6c078", git_tree_modified="false")
 CONTENT = b"synthetic positive control"
 
 
@@ -177,20 +179,40 @@ class ObserverAccessTests(unittest.TestCase):
                            f"<Resource>{uri}</Resource>"
                            "<RequestId>aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa</RequestId></Error>").encode()
 
+    def test_restricted_version_pin_before_session_reads(self):
+        for server in (dict(git_commit="a" * 40), dict(git_tree_modified="true"), dict(git_tree_modified=False),
+                       dict(additional=""), dict(micro=3), dict(micro=2.0)):
+            self.version = VERSION + json.dumps(FORK | server)
+            with self.subTest(server=server), self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+                audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        for self.version in (VERSION * 2, json.dumps(FORK) + VERSION, json.dumps(FORK) * 2,
+                             VERSION + json.dumps({**FORK, "git_tree_modified": None})):
+            with self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+                audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        self.version = VERSION + json.dumps(FORK)
+        for hidden in (False, True):
+            with self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+                audit.check(self.root, require_hidden=hidden)
+        self.files.assert_not_called()
+        self.get.assert_not_called()
+
     def test_restricted_s3_requires_both_flags_and_preserves_legacy_modes(self):
         with self.assertRaisesRegex(audit.auth.Blocked, "invalid_check_mode"):
             audit.check(self.root, require_sanitized_s3=True)
         self.cluster.assert_not_called()
         self.read.assert_not_called()
         self.read.side_effect = self.hidden
+        self.version = VERSION + json.dumps(FORK)
         with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
             audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        self.version = VERSION * 2
         self.get.side_effect = self.restricted_s3
         for hidden in (False, True):
             with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
                 audit.check(self.root, require_hidden=hidden)
 
     def test_restricted_s3_brackets_each_users_signed_requests(self):
+        self.version = VERSION + json.dumps(FORK)
         self.read.side_effect = self.hidden
         self.get.side_effect = self.restricted_s3
         with patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -198,6 +220,8 @@ class ObserverAccessTests(unittest.TestCase):
                                          "--require-sanitized-s3"]), 0)
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["schema"], 3)
+        self.assertEqual(report["version"], "2.12.2-pam.ac6ffec0f923")
+        self.assertEqual(report["server_git_commit"], FORK["git_commit"])
         self.assertIs(report["sanitized_s3_required"], True)
         self.assertIs(report["foreign_metadata_visible"], False)
         self.assertEqual([row["profile"] for row in report["checks"]], list(TOKENS))
@@ -216,6 +240,7 @@ class ObserverAccessTests(unittest.TestCase):
         self.assertEqual([c.args for c in self.get.call_args_list], expected)
 
     def test_restricted_s3_requires_same_target_native_denial(self):
+        self.version = VERSION + json.dumps(FORK)
         self.read.side_effect = self.hidden
         self.get.side_effect = self.restricted_s3
         first = audit._targets()[0]
@@ -231,6 +256,7 @@ class ObserverAccessTests(unittest.TestCase):
                     audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
 
     def test_restricted_s3_requires_anonymous_rejection_after_reads(self):
+        self.version = VERSION + json.dumps(FORK)
         self.read.side_effect = self.hidden
 
         def response(uri, token):
@@ -243,6 +269,7 @@ class ObserverAccessTests(unittest.TestCase):
             audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
 
     def test_restricted_s3_rejects_failed_receipt_before_or_after_reads_for_either_user(self):
+        self.version = VERSION + json.dumps(FORK)
         self.read.side_effect = self.hidden
         for name, subject in TOKENS.items():
             for attempt in (1, 2):
