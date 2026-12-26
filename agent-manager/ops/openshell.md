@@ -2,7 +2,7 @@
 
 [LiveOpenShell](../harness/pach_harness/live_shell.py) runs one application-owned Python step per fresh sandbox. The trusted host authorizes the attempt, resolves the PFS input, checks the result schema and submits any permitted PPS action. A child gets its own input and returns one JSON value. It has no direct PFS, PPS, sibling, cluster or model access.
 
-**Scope of B04 and B21.** This is the Python harness's CLI transport for a dedicated, single-writer Docker or MicroVM gateway. The Go SDK client, multi-tenant operation, durable manager leases, independent background reaping and storage-level erasure checks remain separate work. A successful gateway probe establishes connectivity. Only a successful `run()` verifies execution and disappearance from the OpenShell inventory.
+**Scope of B04 and B21.** This is the Python harness's CLI transport for a dedicated, single-writer Docker or MicroVM gateway. The [Go 1.26 smoke client](../core/openshell/README.md) separately passed the 0.1.10 health check, VM execution and inventory deletion. Multi-tenant operation, durable manager leases, independent background reaping and storage-level erasure checks remain separate work. A successful gateway probe establishes connectivity. Only a successful `run()` verifies execution and disappearance from the OpenShell inventory.
 
 ## Qualify the runtime
 

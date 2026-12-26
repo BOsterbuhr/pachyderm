@@ -25,7 +25,7 @@ python3 -m pach_harness tree --inspect RUN_ID --console another-copy.html
 
 The provider receives goal data, assigned tasks, public history, tool arguments and results. A tree can use up to 10 agents and 20 model calls per agent, costing up to 200 calls per session before interrupted deliveries or restarts. Keep this in mind for paid endpoints. A new run uses fresh state. Reuse the same key, goal, model and endpoint to continue a paused driver. Tree writes use new output filenames to avoid overwriting prior snapshots. Existing snapshot reads are offline. Local driver leases expire after 90 seconds. They cannot guarantee exactly-once execution across process failures. Do not run multiple independent drivers against a production target.
 
-**Scope.** tree.py models a bounded interleaved scheduler. tree_provider.py invokes a Chat Completions-compatible endpoint with a typed JSON contract. Each requested operation has a short public purpose. The scripted and model-driven tree modes share that interface. Neither this project nor a connected chat automatically captures subagents created privately by another product. A future service or MCP adapter must receive explicit calls from the host.
+**Scope.** tree.py models a bounded interleaved scheduler. tree_provider.py invokes a Chat Completions-compatible endpoint with a typed JSON contract. Each requested operation has a short public purpose. The scripted and model-driven tree modes share that interface. Neither this project nor a connected chat automatically captures subagents created privately by another product. The [MCP stdio adapter](../ops/mcp-adapter.md) handles explicit calls from an admitted host for simulated trees.
 
 ## Separate staging approval exercise
 

@@ -94,7 +94,7 @@ reply or a healthy workload cannot establish the outcome.
 For a settled synthetic dispatch, the host may call `reconcile` with the same
 path and keyword arguments, plus `grants` and `auditor`. It checks the
 `shop`/`fixture` ledger, grant, run, attempt, writer and any reply or receipt
-before calling `SimulatedGrants.observe` for a conclusive response. The
+before calling [`SimulatedGrants.observe_settled`](action-recovery.md) for a conclusive response. The
 ledger's false readiness flag means readiness remains unproven. Repeating an
 identical receipt is idempotent. Hold on exceptions, conflicts or uncertainty.
 Retain the original evidence and attempt for investigation. To stop using

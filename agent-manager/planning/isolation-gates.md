@@ -5,8 +5,8 @@
 ## Evidence boundaries for the next rehearsal
 
 - The [issuer](../ops/issuer-probe.md) validates each real subject before the manager and native read checks. The separate [rotation test](../ops/dex-rotation.md) starts a new issuer and leaves pilot keys untouched. Exercise revocation of a native session independently of the application policy.
-- The [review service](../ops/view-service.md) rejected an authenticated peer in the wrong project, then denied a revoked certificate while the other reader continued. Chromium used public fixtures to exercise delayed responses. Test a real browser connected to the deployed service during native role removal.
-- The [SQL adapter](../ops/manager-db.md) forced durable commits on connections configured for asynchronous writes. The [bridge](../ops/registration-bridge.md) used synthetic native commands and a real PostgreSQL server. Repeat against the actual worker and retain independent recovery watermarks. A mutually consistent rollback of every local record can still escape detection.
+- The [review service](../ops/view-service.md) rejected an authenticated peer in the wrong project, then denied a revoked certificate while the other reader continued. Chromium used public fixtures to exercise delayed responses. The [deployed browser](../ops/embedded-review.md) returned to Dex after a fresh session was revoked. Repeat during native project role removal.
+- The [SQL adapter](../ops/manager-db.md) forced durable commits on connections configured for asynchronous writes. The [bridge](../ops/registration-bridge.md) used synthetic native commands and a real PostgreSQL server. The [native PostgreSQL trial](../ops/postgres-pilot.md) covered a worker and a single broker claim. Retain independent recovery watermarks before cutover. A mutually consistent rollback of every local record can still escape detection.
 - The [drained upgrade](../ops/revision-probe.md) verified version history. Keep the extra job triggered by the changed spec separate from the new submission when counting effects.
 
 ## Test sequence

@@ -108,9 +108,16 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 | PFS and Console | Compare an [ordinary pipeline](../ops/coexist.md) against a separate review. Read two [host checkpoints](../ops/native-auth.md#inspect-the-completed-host-cases) with different users. |
 | Product delivery and assurance | Separate operator observations from [independent review](model-review.md) and the [blinded study](blind-review.md). |
 
+## Local engineering results
+
+- The state and control engineers joined the companion and native worker for [one PostgreSQL dispatch](../ops/postgres-pilot.md). The retained SQLite installation was left in place.
+- Console, backend, identity and harness engineering verified [the embedded browser review](../ops/embedded-review.md). The lead deployed the Console, tested certificate renewal and revoked the fresh test session. The PFS change is opt-in and has not been installed on the pilot server.
+- The OpenShell engineer supplied the [Go client](../core/openshell/README.md). The lead checked a VM and both [Astra decisions](model-review.md). A separate reviewer inspected the deployment.
+- Observability, action, evidence and QA engineering tested signed [response windows](../ops/target-audit.md), [settlement](../ops/action-recovery.md) and [custody](../ops/custody.md). Metadata and integrations added [durable withdrawals](../ops/impact.md) and [explicit MCP calls](../ops/mcp-adapter.md). Those tests used local fixtures.
+
 ## Next gate
 
-1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) to native execution, then bind leases, suspension and recovery to the durable manager outbox. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
+1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
 2. Close metadata visibility and repoReader administration gaps. Rehearse signing key and certificate rollover. Preserve the issuer trust mount through upgrades. Keep native credentials outside the model.
 3. Test the Kubernetes sandbox controller and cross-node isolation. Repeat the ordinary pipeline comparison with a separate owner. The macOS VM and host-initiated control establish narrower results.
 4. Obtain independently attributable model records for both quota outcomes. Keep external actions disabled. A reported PASS alone cannot authorize a change.
