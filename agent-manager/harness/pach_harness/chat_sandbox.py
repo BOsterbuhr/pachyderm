@@ -1,4 +1,5 @@
-"""Run one untrusted Python program in a disposable, offline Docker Desktop container."""
+"""Isolate each Python or agent step in a disposable offline Docker Desktop container."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -40,14 +41,18 @@ def _docker(*args):
         raise SandboxError(_UNAVAILABLE) from None
 
 
-def _command():
+def _command(*, actor=False):
     # An independent wall clock also limits the guest if the host broker disappears.
+    seconds, program = _SECONDS, ["-"]
+    if actor:
+        from .chat_actor import _GUEST, _WALL
+        seconds, program = _WALL, ["-c", _GUEST]
     return ["-i", "HOME=/tmp", "LANG=C.UTF-8", "PATH=/usr/local/bin:/usr/bin:/bin",
-            "/usr/bin/timeout", "--signal=KILL", f"{_SECONDS}s",
-            "/usr/local/bin/python3", "-I", "-B", "-S", "-u", "-"]
+            "/usr/bin/timeout", "--signal=KILL", f"{seconds}s",
+            "/usr/local/bin/python3", "-I", "-B", "-S", "-u", *program]
 
 
-def _create(name):
+def _create(name, *, actor=False):
     cid = _docker("create", "--name", name, "--label", f"{_LABEL}={name}",
                   "--pull=never", "--platform=linux/arm64", "--rm", "--interactive",
                   "--network=none", "--ipc=none", "--read-only", "--user", _USER,
@@ -55,13 +60,13 @@ def _create(name):
                   "--security-opt=no-new-privileges", "--log-driver=none",
                   "--pids-limit=32", "--memory=128m", "--memory-swap=128m", "--cpus=0.5",
                   "--ulimit", "nofile=64:64", "--ulimit", "core=0:0", "--ulimit", "cpu=6:6",
-                  "--entrypoint=/usr/bin/env", _IMAGE, *_command())
+                  "--entrypoint=/usr/bin/env", _IMAGE, *_command(actor=actor))
     if not _ID.fullmatch(cid):
         raise SandboxError(_UNAVAILABLE)
     return cid
 
 
-def _verify(cid, name):
+def _verify(cid, name, *, actor=False):
     try:
         item, = json.loads(_docker("container", "inspect", cid))
         cfg, host = item["Config"], item["HostConfig"]
@@ -69,7 +74,7 @@ def _verify(cid, name):
         valid = (
             item["Id"] == cid and item["Name"] == "/" + name and cfg["Labels"][_LABEL] == name
             and item["State"]["Status"] == "created" and cfg["Image"] == _IMAGE
-            and cfg["Entrypoint"] == ["/usr/bin/env"] and cfg["Cmd"] == _command()
+            and cfg["Entrypoint"] == ["/usr/bin/env"] and cfg["Cmd"] == _command(actor=actor)
             and cfg["User"] == _USER and cfg["WorkingDir"] == "/tmp"
             and not item["Mounts"] and not host["Binds"] and host["Tmpfs"] == {"/tmp": _TMP}
             and host["NetworkMode"] == host["IpcMode"] == "none"
@@ -154,36 +159,44 @@ def _exchange(proc, source, check):
                 exit_code=proc.returncode)
 
 
-def run_python(code: str, check) -> dict:
-    """Evaluate UTF-8 source once. Cancellation propagates after the removal check."""
-    if (type(code) is not str or not code.strip() or "\0" in code or len(code) > _LIMIT
-            or re.search(r"[\ud800-\udfff]", code) or len(code.encode()) > _LIMIT):
-        raise SandboxError("Supply a nonempty Python program of at most 16 KiB.")
+@contextmanager
+def _attached(check, *, actor=False):
+    """Create, inspect and attach one trusted command. Always check removal on exit."""
     check()
     endpoint = _docker("context", "inspect", "desktop-linux", "--format", "{{.Endpoints.docker.Host}}")
     if endpoint not in {f"unix://{Path.home()}/.docker/{p}/docker.sock" for p in ("run", "desktop")}:
         raise SandboxError("Select the local Docker Desktop engine for sandbox execution.")
     name = "pam-chat-" + uuid4().hex
     cid = None
-    started = time.monotonic()
     try:
-        cid = _create(name)
+        cid = _create(name, actor=actor)
         check()
-        _verify(cid, name)
+        _verify(cid, name, actor=actor)
         check()
         try:
             process = subprocess.Popen([*_DOCKER, "start", "--attach", "--interactive", cid],
                                        env=_environment(), stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if actor else subprocess.PIPE,
+                                       bufsize=0)
         except OSError:
             raise SandboxError(_UNAVAILABLE) from None
         with process:
             try:
-                result = _exchange(process, code.encode(), check)
+                yield process
             finally:
                 if process.poll() is None:
                     process.kill()
     finally:
         _remove(name, cid)
+
+
+def run_python(code: str, check) -> dict:
+    """Evaluate UTF-8 source once. Cancellation propagates after the removal check."""
+    if (type(code) is not str or not code.strip() or "\0" in code or len(code) > _LIMIT
+            or re.search(r"[\ud800-\udfff]", code) or len(code.encode()) > _LIMIT):
+        raise SandboxError("Supply a nonempty Python program of at most 16 KiB.")
+    started = time.monotonic()
+    with _attached(check) as process:
+        result = _exchange(process, code.encode(), check)
     result["elapsed_s"] = round(time.monotonic() - started, 3)
     return result
