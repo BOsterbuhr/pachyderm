@@ -44,7 +44,8 @@ def refused(code, fn, *args):
 
 def session(login):
     return psycopg.connect(dbname="pam_manager", host=str(SHARE), user=login,
-                           port=5432, connect_timeout=5, passfile=str(SHARE / "absent.pgpass"))
+                           port=5432, connect_timeout=5, passfile=str(SHARE / "absent.pgpass"),
+                           options="-c synchronous_commit=off")
 
 
 class Interrupted(BaseException):
@@ -123,7 +124,13 @@ def run():
     # Two authenticated logins, same project and logical keys. Driver sessions
     # are short-lived so all recovery reads use independent transactions.
     current = "tenant_a"
+    # Deliberately return asynchronous connections, including after restart.
+    with session(current) as db:
+        require(db.execute("SHOW synchronous_commit").fetchone() == ("off",))
     alpha = PostgresStore("alpha", PROJECT, lambda: session(current))
+    with alpha._transaction() as cur:
+        cur.execute("SHOW synchronous_commit")
+        require(cur.fetchone() == ("on",))
     beta = PostgresStore("beta", PROJECT, lambda: session("tenant_b"))
     peer = PostgresStore("alpha", PROJECT, lambda: session("tenant_a"))
     args = (uuid4(), DIGEST, uuid4(), PAYLOAD)

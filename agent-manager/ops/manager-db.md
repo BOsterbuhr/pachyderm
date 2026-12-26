@@ -80,7 +80,13 @@ and project to a trusted zero-argument psycopg 3 connection factory. Supply
 a fresh, idle connection with autocommit off, ordinary tuple rows, and a
 dedicated login. Configure timeouts at the trusted factory. Each transaction
 checks the schema and exact tenant, rejects privileged sessions, and closes
-its connection. REPEATABLE READ keeps login mappings stable during each
+its connection. It forces synchronous local commit acknowledgment and
+rejects an instance with fsync disabled before admitting any work. The
+sidecar deliberately supplies asynchronous connections and verifies this
+override. Local WAL durability cannot prevent lost writes after a stale
+replica promotion or a volume rollback.
+
+REPEATABLE READ keeps login mappings stable during each
 transaction. Concurrent writes can produce a serialization conflict. Stop
 work during a migration or a change in tenant ownership.
 

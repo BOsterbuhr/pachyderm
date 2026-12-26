@@ -15,11 +15,11 @@ def row(state, generation=0, receipt=None):
     return (RUN, DELIVERY, REQUEST, CALL, DIGEST, PAYLOAD, state, generation, receipt)
 
 
-def session(*results, tenant="alpha"):
+def session(*results, tenant="alpha", durability=("on", "on")):
     db = MagicMock(autocommit=False)
     db.info.transaction_status = 0
     db.cur = db.cursor.return_value.__enter__.return_value
-    db.cur.fetchone.side_effect = [(tenant,), *results]
+    db.cur.fetchone.side_effect = [durability, (tenant,), *results]
     return db
 
 
@@ -74,6 +74,23 @@ class PostgresStoreTests(unittest.TestCase):
                 PostgresStore("alpha", "review", lambda: db)
             db.cursor.assert_not_called()
             db.close.assert_called_once()
+
+    def test_unsafe_durability_refused_before_intent_or_begin(self):
+        for settings in (("off", "on"), ("on", "off")):
+            unsafe = session(durability=settings)
+            with self.assertRaisesRegex(StoreError, "^unsafe_session$"):
+                PostgresStore("alpha", "review", lambda: unsafe)
+            lease = session(row("queued"), (1,))
+            begin = session(durability=settings)
+            attempt = Mock()
+            with self.assertRaisesRegex(StoreError, "^unsafe_session$"):
+                store(lease, begin).dispatch(DELIVERY, WORKER, attempt)
+            executed = [c.args[0] for c in begin.cur.execute.call_args_list]
+            self.assertIn("SET LOCAL synchronous_commit=on", executed)
+            self.assertFalse(any("begin_attempt" in sql for sql in executed))
+            begin.rollback.assert_called_once()
+            begin.commit.assert_not_called()
+            attempt.assert_not_called()
 
     def test_begin_uncertain_commit_never_invokes_callback(self):
         lease = session(row("queued"), (1,))

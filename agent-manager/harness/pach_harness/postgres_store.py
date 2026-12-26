@@ -86,6 +86,11 @@ class PostgresStore:
                         # the operator changes it between two stored function calls.
                         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                         cur.execute("SET LOCAL search_path=pg_catalog,pg_temp")
+                        # Acknowledging begin_attempt before WAL flush would let
+                        # a database crash turn a spent delivery back into work.
+                        cur.execute("SET LOCAL synchronous_commit=on")
+                        cur.execute("SELECT current_setting('fsync'), current_setting('synchronous_commit')")
+                        _require(cur.fetchone() == ("on", "on"), "unsafe_session")
                         cur.execute(_STARTUP, (2,))
                         _require(cur.fetchone() == (self.tenant,), "denied")
                         yield cur
