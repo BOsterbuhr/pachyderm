@@ -10,6 +10,7 @@ from contextlib import closing
 from dataclasses import asdict
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
@@ -34,12 +35,15 @@ def create_review_tree(store, goal, key, *, tenant, project, profile="fixture", 
     return AgentTree.create(store, goal, key, profile=pinned, budget=budget)
 
 
-def _snapshot(db, run_id, spec, scope):
+def _snapshot(db, run_id, spec, scope, *, pilot_project):
     # Recheck the authorized spec inside the same read transaction as the events.
     db.execute("BEGIN")
     version, raw = db.execute("SELECT version,state FROM runs WHERE run_id=? AND spec=?",
                               (run_id, spec)).fetchone()
     state = parse_json(raw)
+    if pilot_project is not None and (state.get("mode") != "live-pilot"
+                                      or state.get("project") != pilot_project):
+        raise ValueError("Unexpected pilot checkpoint")
     rows = db.execute("SELECT seq,at,payload FROM events WHERE run_id=? ORDER BY seq", (run_id,))
     events = [dict(parse_json(payload), seq=seq, at=at) for seq, at, payload in rows]
     if len(events) != version or any(e["seq"] != i for i, e in enumerate(events, 1)):
@@ -78,9 +82,16 @@ class ReviewFeed:
     authenticate(credential, *, tenant, project, role) must verify the credential
     and return a native_identity.Principal. For OIDC, call NativeIdentity.authorize
     with the same scope and an independently authenticated WhoAmI principal.
+
+    An operator-pinned pilot_project selects only that synthetic PilotTree.
+    The reader never accepts a project override from an observer.
     """
 
-    def __init__(self, checkpoints, policy_path, authenticate):
+    def __init__(self, checkpoints, policy_path, authenticate, *, pilot_project=None):
+        if pilot_project is not None and (type(pilot_project) is not str
+                                          or not re.fullmatch("pam-tree-[a-f0-9]{10}", pilot_project)):
+            raise ValueError("Invalid native pilot project")
+        self._pilot_project = pilot_project
         self._uri = Path(checkpoints).absolute().as_uri() + "?mode=ro"
         self._policy = Path(policy_path).absolute()
         self._authenticate = authenticate
@@ -97,13 +108,19 @@ class ReviewFeed:
                 if db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID:
                     raise ValueError("Wrong database")
                 spec, = db.execute("SELECT spec FROM runs WHERE run_id=?", (run_id,)).fetchone()
-                scope = _scope(**parse_json(spec)["profile"]["review_scope"])
+                profile = parse_json(spec)["profile"]
+                if self._pilot_project is None:
+                    scope = _scope(**profile["review_scope"])
+                elif profile == {"pilot": self._pilot_project}:
+                    scope = _scope("synthetic", self._pilot_project)
+                else:
+                    raise PermissionError
                 actor = self._authenticate(credential, role="observer", **scope)
                 if (type(actor) is not Principal or actor.role != "observer"
                         or actor.tenant != scope["tenant"] or actor.project != scope["project"]
                         or actor != _mapping(self._policy, actor.subject)):
                     raise PermissionError
-                view = _snapshot(db, run_id, spec, scope)
+                view = _snapshot(db, run_id, spec, scope, pilot_project=self._pilot_project)
         except Exception:
             # Fail closed for expired credentials, revoked grants, corrupt records
             # or unavailable stores. Never echo token, policy or checkpoint data.
