@@ -1,0 +1,59 @@
+{
+  "decision": "hold",
+  "network_policy": {
+    "cleanup": "confirmed",
+    "directions": [
+      {
+        "cleanup": "confirmed",
+        "controls": {
+          "after_egress": "verified",
+          "after_ingress": "verified",
+          "baseline": "verified",
+          "during_egress": "verified",
+          "during_ingress": "verified"
+        },
+        "egress": "denial_observed",
+        "ingress": "denial_observed",
+        "placement_verified": true,
+        "pod_credential_references_absent": true,
+        "receiver": "desktop-worker2",
+        "sender": "desktop-worker"
+      },
+      {
+        "cleanup": "confirmed",
+        "controls": {
+          "after_egress": "verified",
+          "after_ingress": "verified",
+          "baseline": "verified",
+          "during_egress": "verified",
+          "during_ingress": "verified"
+        },
+        "egress": "denial_observed",
+        "ingress": "denial_observed",
+        "placement_verified": true,
+        "pod_credential_references_absent": true,
+        "receiver": "desktop-worker",
+        "sender": "desktop-worker2"
+      }
+    ],
+    "egress": "denial_observed",
+    "existing_policies": 0,
+    "existing_probe": false,
+    "ingress": "denial_observed",
+    "provider_hints": [
+      "kindnet"
+    ],
+    "scope": "cross_node_test_pairs_only"
+  },
+  "openshell_kubernetes": {
+    "controller_ready": false,
+    "gateway_qualified": false,
+    "sandbox_crd_established_and_served": false
+  },
+  "probe_sha256": "ba1003f5ef3229712597e3d261f82f06042702cde3c46e6331898d8571846639",
+  "production_authorized": false,
+  "schema": 1,
+  "scope": "docker-desktop/pam-e237-pilot/desktop-worker,desktop-worker2",
+  "scope_note": "Synthetic two-port TCP tests on admitted probe pods only",
+  "stage_authorized": false
+}

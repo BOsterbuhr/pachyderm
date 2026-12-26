@@ -4,6 +4,8 @@ The [live sample](../evidence/observer-access.json) matched before and after a q
 
 Use this check to find out what the two existing Dex users can see and which mutation permissions Pachyderm reports on `pam-tree-59958b9891`. It compares native permissions with actual file reads. The command never creates credentials, changes grants, runs a pipeline or attempts a write.
 
+The [isolated fork tests](isolated-auth.md) exercise native permission changes, file versions, hidden catalogs and revoked credentials on disposable data. Use the next check to determine whether the same policy is installed on the pilot.
+
 ## Require project and repository metadata isolation
 
 The default command records the installed 2.12.2 behavior. To qualify an isolated fork build with `PFS_RESTRICT_METADATA` enabled, use the same prerequisites below and run from `harness`.

@@ -2,8 +2,9 @@
 
 Use the prepared Docker Desktop pilot, including when pachd is paused. The
 optional probe creates two temporary tokenless pods on desktop-worker using
-the cached Python digest, plus one NetworkPolicy at a time. It contacts only
-its own synthetic listener. Exit 2 means a complete local check with release
+the cached Python digest, plus one NetworkPolicy at a time. --cross-node tests
+both directions with desktop-worker2, which may pull the same pinned image.
+The pods contact only their synthetic listener. Exit 2 means a complete check with release
 on hold. Exit 1 means incomplete evidence. Inspect any remaining resources
 labelled pam.pachyderm.io/network-probe before trying again.
 
@@ -26,6 +27,8 @@ from .dispatch_pach import PYTHON_IMAGE, SCOPE
 
 
 _NODE = "desktop-worker"
+_SECOND = "desktop-worker2"
+_HOST = "kubernetes.io/hostname"
 _LABEL = "pam.pachyderm.io/network-probe"
 _ROLE = "pam.pachyderm.io/role"
 _CRD = "sandboxes.agents.x-k8s.io"
@@ -72,12 +75,12 @@ class Pilot:
     def __init__(self, runtime):
         self.root = Path(runtime).resolve(strict=True)
 
-    def call(self, *args, namespace=SCOPE, body=None):
+    def call(self, *args, namespace=SCOPE, body=None, timeout=60):
         cmd = [str(self.root / "bin/kubectl"), "--kubeconfig", str(self.root / "kube/config"),
                "--context", "docker-desktop", "--namespace", namespace, *args]
         result = subprocess.run(cmd, env={"HOME": str(self.root)}, capture_output=True,
                                 input=json.dumps(body).encode() if body is not None else b"",
-                                timeout=60)
+                                timeout=timeout)
         require(result.returncode == 0, "kubectl_failed")
         return result.stdout.strip()
 
@@ -99,9 +102,21 @@ class Pilot:
                 and meta["annotations"]["meta.helm.sh/release-namespace"] == SCOPE,
                 "unexpected_release")
         node = self.get("node/" + _NODE)
-        require(node["metadata"]["labels"]["kubernetes.io/hostname"] == _NODE
+        require(node["metadata"]["labels"][_HOST] == _NODE
                 and _ready(node), "worker_unavailable")
         return deployment
+
+    def pair(self):
+        uids = []
+        for name in (_NODE, _SECOND):
+            node = self.get("node/" + name)
+            meta = node["metadata"]
+            require(meta["name"] == meta["labels"][_HOST] == name and meta["uid"]
+                    and not node.get("spec", {}).get("unschedulable") and _ready(node),
+                    "worker_unavailable")
+            uids.append(meta["uid"])
+        require(len(set(uids)) == 2, "worker_identity_changed")
+        return uids
 
     def exposure(self, deployment, pods):
         services = self.get("services")["items"]
@@ -189,9 +204,11 @@ def _secret(spec):
                for c in containers)
 
 
-def _pod(role, marker):
+def _pod(role, marker, *, second=False):
+    require(type(second) is bool and re.fullmatch(r"docker\.io/library/python@sha256:[a-f0-9]{64}",
+                                                   PYTHON_IMAGE), "unexpected_probe_image")
     command = [_LISTEN, marker] if role == "receiver" else ["import time; time.sleep(240)"]
-    container = dict(name=role, image=PYTHON_IMAGE, imagePullPolicy="Never",
+    container = dict(name=role, image=PYTHON_IMAGE, imagePullPolicy="IfNotPresent" if second else "Never",
                      command=["python3", "-I", "-B", "-S", "-c", *command],
                      securityContext=dict(readOnlyRootFilesystem=True, allowPrivilegeEscalation=False,
                                           capabilities={"drop": ["ALL"]}),
@@ -199,10 +216,22 @@ def _pod(role, marker):
     if role == "receiver":
         container["readinessProbe"] = dict(tcpSocket=dict(port=8801), periodSeconds=1)
     return dict(containers=[container], restartPolicy="Never", activeDeadlineSeconds=240,
-                nodeSelector={"kubernetes.io/hostname": _NODE}, terminationGracePeriodSeconds=1,
+                nodeSelector={_HOST: _SECOND if second else _NODE}, terminationGracePeriodSeconds=1,
                 securityContext=dict(runAsNonRoot=True, runAsUser=1500, runAsGroup=1500,
                                      seccompProfile=dict(type="RuntimeDefault")),
                 enableServiceLinks=False, automountServiceAccountToken=False)
+
+
+def _expected_probes(container, approved):
+    if "startupProbe" in container or "livenessProbe" in container:
+        return False
+    if "readinessProbe" not in approved:
+        return "readinessProbe" not in container
+    # Kubernetes may fill in the omitted timing fields. Compare the entire
+    # handler so neither a second action nor a TCP host override is accepted.
+    defaults = dict(initialDelaySeconds=0, timeoutSeconds=1, successThreshold=1, failureThreshold=3)
+    probe = container.get("readinessProbe")
+    return isinstance(probe, dict) and (defaults | probe) == (defaults | approved["readinessProbe"])
 
 
 def _policy(direction, marker):
@@ -218,8 +247,11 @@ def _policy(direction, marker):
 
 
 class NetworkProbe:
-    def __init__(self, pilot):
+    def __init__(self, pilot, *, second_role=None):
+        require(second_role in (None, "sender", "receiver"), "unexpected_probe_placement")
         self.pilot = pilot
+        self.second_role = second_role
+        self.addresses = {}
         self.marker = "pam-net-" + secrets.token_hex(8)
         self.owned = {}
 
@@ -260,19 +292,33 @@ class NetworkProbe:
         for role in ("sender", "receiver"):
             pod = self._check(getattr(self, role))
             spec = pod["spec"]
-            require(_ready(pod) and spec["nodeName"] == _NODE and not spec.get("hostNetwork")
+            expected = _pod(role, self.marker, second=role == self.second_role)
+            require(_ready(pod) and pod["metadata"]["labels"][_ROLE] == role
+                    and spec["nodeName"] == expected["nodeSelector"][_HOST]
+                    and spec["nodeSelector"] == expected["nodeSelector"]
+                    and spec.get("activeDeadlineSeconds") == expected["activeDeadlineSeconds"]
+                    and spec.get("restartPolicy") == expected["restartPolicy"]
+                    and not any(spec.get(k) for k in ("hostNetwork", "hostPID", "hostIPC", "imagePullSecrets"))
+                    and spec.get("serviceAccountName", "default") == "default"
+                    and spec["enableServiceLinks"] is False
                     and spec["automountServiceAccountToken"] is False and not spec.get("volumes")
                     and not spec.get("initContainers") and not spec.get("ephemeralContainers")
                     and len(spec["containers"]) == 1, "unexpected_probe_pod")
             container = spec["containers"][0]
-            require(container["image"] == PYTHON_IMAGE and container["name"] == role
-                    and not container.get("env") and not container.get("envFrom"),
+            approved = expected["containers"][0]
+            require(all(container[k] == approved[k] for k in ("image", "name", "command", "imagePullPolicy"))
+                    and _expected_probes(container, approved)
+                    and not any(container.get(k) for k in ("args", "env", "envFrom", "ports", "volumeMounts",
+                                                           "volumeDevices", "lifecycle"))
+                    and not container["securityContext"].get("privileged")
+                    and all(container["securityContext"].get(k) == v for k, v in approved["securityContext"].items())
+                    and all(spec["securityContext"].get(k) == v for k, v in expected["securityContext"].items()),
                     "unexpected_probe_container")
-            if role == "receiver":
-                address = ipaddress.IPv4Address(pod["status"]["podIP"])
-                require(any(address in ipaddress.ip_network(cidr) for cidr in
-                            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "unexpected_pod_ip")
-                self.address = str(address)
+            address = ipaddress.IPv4Address(pod["status"]["podIP"])
+            require(any(address in ipaddress.ip_network(cidr) for cidr in
+                        ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+                    and self.addresses.setdefault(role, str(address)) == str(address), "unexpected_pod_ip")
+        require(self.addresses["sender"] != self.addresses["receiver"], "unexpected_pod_ip")
 
     def _sample(self, *, control=False):
         # Require two matching fresh connections with a live control on either
@@ -282,7 +328,8 @@ class NetworkProbe:
             time.sleep(0.6)
             self._validate_pods()
             reply = self.pilot.call("exec", self.sender, "-c", "sender", "--",
-                                    "python3", "-I", "-B", "-S", "-c", _CONNECT, self.address, self.marker)
+                                    "python3", "-I", "-B", "-S", "-c", _CONNECT, self.addresses["receiver"],
+                                    self.marker)
             require(reply in (b"open open open", b"open blocked open"), "positive_control_failed")
             if reply == previous:
                 if control and reply == b"open open open":
@@ -296,23 +343,59 @@ class NetworkProbe:
     def run(self, evidence):
         require(not evidence["existing_probe"], "inspect_existing_probe")
         with ExitStack() as cleanup:
-            self.receiver = self._create(cleanup, "receiver", _pod("receiver", self.marker))
-            self.sender = self._create(cleanup, "sender", _pod("sender", self.marker))
-            for pod in (self.receiver, self.sender):
-                self.pilot.call("wait", "--for=condition=Ready", pod, "--timeout=45s")
+            for role in ("receiver", "sender"):
+                spec = _pod(role, self.marker, second=role == self.second_role)
+                setattr(self, role, self._create(cleanup, role, spec))
+            for role in ("receiver", "sender"):
+                seconds = 120 if role == self.second_role else 45
+                self.pilot.call("wait", "--for=condition=Ready", getattr(self, role),
+                                f"--timeout={seconds}s", timeout=seconds + 15)
             self._sample(control=True)
             for direction in ("ingress", "egress"):
                 with ExitStack() as rules:
                     policy = self._create(rules, direction, _policy(direction, self.marker))
-                    self._check(policy)
+                    require(self._check(policy)["spec"] == _policy(direction, self.marker),
+                            "unexpected_probe_policy")
                     observation = self._sample()
+                    require(self._check(policy)["spec"] == _policy(direction, self.marker),
+                            "unexpected_probe_policy")
                 self._sample(control=True)
                 evidence[direction] = observation
-        evidence["scope"] = "same_node_test_pair_only"
+        if self.second_role:
+            evidence.update(sender=_SECOND if self.second_role == "sender" else _NODE,
+                            receiver=_SECOND if self.second_role == "receiver" else _NODE,
+                            placement_verified=True, pod_credential_references_absent=True,
+                            controls={phase: "verified" for phase in
+                                      ("baseline", "during_ingress", "after_ingress",
+                                       "during_egress", "after_egress")})
+        else:
+            evidence["scope"] = "same_node_test_pair_only"
         evidence["cleanup"] = "confirmed"
 
 
-def check(runtime, *, probe_network_policy=False, check_anonymous=False):
+def _cross_node(pilot, report):
+    network = report["network_policy"]
+    require(not network["existing_probe"], "inspect_existing_probe")
+    pair = pilot.pair()
+    observations = []
+    for second_role in ("receiver", "sender"):
+        result = {"existing_probe": False}
+        NetworkProbe(pilot, second_role=second_role).run(result)
+        # Verify cleanup, release and node identities again before reversing.
+        require(not pilot.inventory()["network_policy"]["existing_probe"], "probe_cleanup_unconfirmed")
+        require(pilot.pair() == pair, "worker_identity_changed")
+        del result["existing_probe"]
+        observations.append(result)
+    for key in ("ingress", "egress"):
+        values = {item[key] for item in observations}
+        network[key] = ("denial_observed" if values == {"denial_observed"} else
+                        "still_reachable" if "still_reachable" in values else "inconclusive")
+    network.update(scope="cross_node_test_pairs_only", directions=observations, cleanup="confirmed")
+    report["scope"] = f"docker-desktop/{SCOPE}/{_NODE},{_SECOND}"
+
+
+def check(runtime, *, probe_network_policy=False, check_anonymous=False, cross_node=False):
+    require(not cross_node or probe_network_policy, "cross_node_requires_network_probe")
     pilot = Pilot(runtime)
     report = pilot.inventory()
     if check_anonymous:
@@ -326,7 +409,9 @@ def check(runtime, *, probe_network_policy=False, check_anonymous=False):
         else:
             require(result is None, "anonymous_check_incomplete")
             report["pilot_exposure"]["anonymous_whoami"] = "rejected"
-    if probe_network_policy:
+    if cross_node:
+        _cross_node(pilot, report)
+    elif probe_network_policy:
         NetworkProbe(pilot).run(report["network_policy"])
     return report
 
@@ -335,11 +420,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--probe-network-policy", action="store_true")
+    parser.add_argument("--cross-node", action="store_true",
+                        help="With --probe-network-policy, test both fixed worker directions")
     parser.add_argument("--check-anonymous", action="store_true")
     args = parser.parse_args(argv)
     try:
         report = check(args.runtime, probe_network_policy=args.probe_network_policy,
-                       check_anonymous=args.check_anonymous)
+                       check_anonymous=args.check_anonymous, cross_node=args.cross_node)
     except (Hold, OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         reason = str(exc) if isinstance(exc, Hold) else "unverified_cluster_response"
         print(json.dumps(dict(decision="hold", reason=reason, cleanup="unconfirmed_or_not_started")))
