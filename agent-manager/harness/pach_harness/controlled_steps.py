@@ -12,7 +12,7 @@ from .envelopes import host_step
 from .host_adapter import _request
 from .manager import canonical
 from .native_identity import Principal
-from .run_control import RunControl, _request_hash, _require, _run, _summary
+from .run_control import RunControl, _checked_tree, _record_hash, _request_hash, _require, _run, _summary
 from .tree import AgentTree
 
 
@@ -37,15 +37,15 @@ class ControlledSteps:
                      and row["request_hash"] == _request_hash(cfg["goal"], revision, cfg["budget"]))
             if create:
                 _require(row["state"] == "active" and _summary(db, row)["remaining"] == row["budget"])
-                db.execute("""INSERT INTO step_trees(tenant,project,run_id,admission,state)
-                              VALUES (?,?,?,?,?)""",
-                           (*self.key, self.manager.subject, canonical(AgentTree.initial(cfg["goal"]))))
+                initial = canonical(AgentTree.initial(cfg["goal"]))
+                db.execute("""INSERT INTO step_trees(tenant,project,run_id,admission,state,record_hash)
+                              VALUES (?,?,?,?,?,?)""",
+                           (*self.key, self.manager.subject, initial, _record_hash(db, self.key, 0, initial)))
             self._tree(db)
 
     def _tree(self, db):
-        tree = db.execute("""SELECT * FROM step_trees WHERE tenant=? AND project=? AND run_id=?
-                             AND admission=?""", (*self.key, self.manager.subject)).fetchone()
-        _require(tree, "conflict")
+        tree = _checked_tree(db, _run(db, self.scope, self.run_id))
+        _require(tree and tree["admission"] == self.manager.subject, "conflict")
         return tree
 
     def step(self, actor, verify, raw, delivery_id):
@@ -110,9 +110,6 @@ class _Turn:
                 seq = checkpoint + 1
                 event = canonical(event)
                 receipt = canonical(dict(version=version, checkpoint=seq, call_id=call_id, result=result))
-                self.db.execute("""UPDATE step_trees SET checkpoint=?,state=?
-                                   WHERE tenant=? AND project=? AND run_id=?""",
-                                (seq, canonical(state), *self.service.key))
                 if all(a["status"] == "completed" for a in state["agents"]):
                     self.db.execute("""UPDATE runs SET state='completed'
                                        WHERE tenant=? AND project=? AND run_id=?""", self.service.key)
@@ -120,6 +117,12 @@ class _Turn:
                                (tenant,project,run_id,call_id,actor,request_hash,receipt,event,seq,at)
                                VALUES (?,?,?,?,?,?,?,?,?,?)""",
                             (*key, self.actor, digest, receipt, event, seq, at))
+            current = seq if seq is not None else checkpoint
+            saved = canonical(state) if seq is not None else tree["state"]
+            record_hash = _record_hash(self.db, self.service.key, current, saved)
+            self.db.execute("""UPDATE step_trees SET checkpoint=?,state=?,record_hash=?
+                               WHERE tenant=? AND project=? AND run_id=?""",
+                            (current, saved, record_hash, *self.service.key))
         self.db.execute("""INSERT INTO step_deliveries(tenant,project,run_id,call_id,delivery_id,at)
                            VALUES (?,?,?,?,?,?)""", (*key, self.delivery_id, at))
         if receipt is None:

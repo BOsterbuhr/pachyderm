@@ -27,7 +27,7 @@ class ControlledReviewTests(unittest.TestCase):
         self.run_id = self.control.submit(steps.OWNER, "case", steps.GOAL, steps.PIN, 8)["run_id"]
         self.args = (self.path, "pilot", "review", self.run_id, steps.PIN)
         cfg = dict(schema=1, goal=steps.GOAL, key="case", tenant="pilot", project="review",
-                   budget=8, actors={"a1": "1" * 64})
+                   budget=8, actors={"a1": "1" * 64, "a2": "2" * 64})
         with self.assertRaises(PermissionError):
             ControlledReview(*self.args)
         self.service = ControlledSteps(self.path, self.run_id, steps.PIN, cfg, create=True)
@@ -74,6 +74,34 @@ class ControlledReviewTests(unittest.TestCase):
         self.assertEqual(view["artifacts"][0]["digest"], sha256(b"file-body").hexdigest())
         for private in ("file-body", "private-id", "history", "receipt", "1" * 64):
             self.assertNotIn(private, json.dumps(view))
+
+    def test_spawn_alone_cannot_establish_completion_or_a_substituted_summary(self):
+        self.step(self.service, "a1", 0, "spawn_agent", name="Capacity", task="Check quota")
+        self.assertEqual(self.view.read()["agents"][1]["status"], "queued")
+        with self.control._transaction() as db:
+            original = self.service._tree(db)["state"]
+        for both in (False, True):
+            state = json.loads(original)
+            for agent in state["agents"][0 if both else 1:]:
+                agent.update(status="completed", result="Invented conclusion")
+            with self.control._transaction() as db:
+                db.execute("UPDATE step_trees SET state=?", (json.dumps(state),))
+                if both:
+                    db.execute("UPDATE runs SET state='completed'")
+            with self.assertRaises(PermissionError):
+                self.view.read(after=1)
+            with self.assertRaises(RuntimeError):
+                self.control.export(steps.OWNER, self.run_id)
+        with self.control._transaction() as db:
+            db.execute("UPDATE step_trees SET state=?", (original,))
+            db.execute("UPDATE runs SET state='active'")
+            event = json.loads(db.execute("SELECT event FROM step_calls").fetchone()[0])
+            event["summary"] = "Replacement"
+            db.execute("UPDATE step_calls SET event=?", (json.dumps(event),))
+        with self.assertRaises(PermissionError):
+            self.view.read(after=1)
+        with self.assertRaises(RuntimeError):
+            self.step(self.service, "a2", 1, "complete", result="HOLD")
 
     def test_edited_artifact_job_or_conclusion_cannot_replace_the_committed_result(self):
         self.step(self.service, "a1", 0, "pfs_put", path="file", content="verified")

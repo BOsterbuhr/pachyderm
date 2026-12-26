@@ -23,7 +23,7 @@ def _events(db, key, state, version):
     events = []
     history = {actor: iter(calls) for actor, calls in state["history"].items()}
     agents = {a["id"]: a for a in state["agents"]}
-    delegated = {"a1"}
+    delegated, finished = {"a1"}, set()
     files, jobs = iter(state["artifacts"]), iter(state["jobs"])
 
     def check_file(owner, commit, path, content):
@@ -43,7 +43,7 @@ def _events(db, key, state, version):
         _check(sha256(canonical([VERSION, i - 1, request]).encode()).hexdigest() == row["request_hash"])
         expected = dict(version=VERSION, checkpoint=i, call_id=row["call_id"], result=turn["result"])
         _check(row["receipt"] == canonical(expected))
-        _check(actor in delegated)
+        _check(actor in delegated and actor not in finished)
         args, result = turn["args"], turn["result"]
         if turn["tool"] == "spawn_agent":
             child = agents[result["id"]]
@@ -51,7 +51,8 @@ def _events(db, key, state, version):
                    and (child["name"], child["task"]) == (args["name"], args["task"]))
             delegated.add(child["id"])
         elif turn["tool"] == "complete":
-            _check(result["status"] == agents[actor]["status"])
+            finished.add(actor)
+            _check(result["status"] == agents[actor]["status"] and result["status"] in ("completed", "incomplete"))
             if result["status"] == "completed":
                 _check(agents[actor]["result"] == args["result"])
         elif turn["tool"] == "pfs_put":
@@ -68,6 +69,9 @@ def _events(db, key, state, version):
         events.append(dict(event, seq=i, at=row["at"]))
     _check(len(events) == version and delegated == agents.keys() == history.keys()
            and not list(files) and not list(jobs) and all(not list(calls) for calls in history.values()))
+    for actor, node in agents.items():
+        if actor not in finished:
+            _check(node["status"] in ("queued", "running", "cancelled") and node["result"] == "")
     return events
 
 

@@ -122,7 +122,9 @@ and the target effect stays unknown.
   `tool_rejected` also costs one unit and leaves the checkpoint unchanged.
   The control database commits each successful turn’s budget, tree state,
   event and receipt together. It stores the goal and simulated content in
-  plaintext.
+  plaintext. A local checksum covers the checkpoint and logical calls.
+  A mismatch blocks reads and further turns. This cannot detect a coordinated
+  rewrite or a rollback of the whole ledger. Preserve independent backups.
 - All actors inherit the [revision's tool list](run-control.md#host-only-decisions).
   The default supports this example. To allow a simulated file write or
   pipeline run, use `register_revision` before submitting a fresh revision.

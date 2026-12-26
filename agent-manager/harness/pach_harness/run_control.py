@@ -59,7 +59,7 @@ _STEPS = (
     """CREATE TABLE step_trees (
         tenant TEXT NOT NULL, project TEXT NOT NULL, run_id TEXT NOT NULL,
         admission TEXT NOT NULL, checkpoint INTEGER NOT NULL DEFAULT 0,
-        state TEXT NOT NULL, PRIMARY KEY(tenant,project,run_id),
+        state TEXT NOT NULL, record_hash TEXT NOT NULL, PRIMARY KEY(tenant,project,run_id),
         FOREIGN KEY(tenant,project,run_id) REFERENCES runs)""",
     """CREATE TABLE step_calls (
         tenant TEXT NOT NULL, project TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -116,6 +116,30 @@ def _run(db, scope, run_id, *, active=False):
     return row
 
 
+def _record_hash(db, key, checkpoint, state):
+    # Detect inconsistent local records, including lost rejection charges.
+    # The 100-turn cap bounds this scan. Repeated deliveries are not turns.
+    digest = sha256(canonical([key, checkpoint]).encode())
+    digest.update(state.encode())
+    for call in db.execute("""SELECT call_id,actor,request_hash,receipt,event,seq,at FROM step_calls
+                              WHERE tenant=? AND project=? AND run_id=? ORDER BY call_id""", key):
+        digest.update(canonical(tuple(call)).encode())
+    return digest.hexdigest()
+
+
+def _checked_tree(db, row):
+    key = row["tenant"], row["project"], row["root"]
+    tree = db.execute("SELECT * FROM step_trees WHERE tenant=? AND project=? AND run_id=?", key).fetchone()
+    if tree:
+        if tree["record_hash"] != _record_hash(db, key, tree["checkpoint"], tree["state"]):
+            raise RuntimeError("Inconsistent companion checkpoint")
+        state = json.loads(tree["state"])
+        completed = all(a["status"] == "completed" for a in state["agents"])
+        if completed != (row["state"] == "completed"):
+            raise RuntimeError("Inconsistent companion completion")
+    return tree
+
+
 def _summary(db, row):
     # Every child and logical attempt costs one, including expired attempts.
     used = db.execute("""SELECT count(*)-1 + coalesce(sum((SELECT count(*) FROM attempts a
@@ -124,7 +148,7 @@ def _summary(db, row):
                       (row["tenant"], row["project"], row["root"])).fetchone()[0]
     key = row["tenant"], row["project"], row["root"]
     result = {k: row[k] for k in ("run_id", "revision", "state", "budget")}
-    tree = db.execute("SELECT state FROM step_trees WHERE tenant=? AND project=? AND run_id=?", key).fetchone()
+    tree = _checked_tree(db, row)
     if tree:
         used += db.execute("SELECT count(*) FROM step_calls WHERE tenant=? AND project=? AND run_id=?",
                            key).fetchone()[0]
