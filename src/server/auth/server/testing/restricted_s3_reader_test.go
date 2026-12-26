@@ -15,7 +15,6 @@ import (
 
 	"github.com/minio/minio-go/v7/pkg/signer"
 	"github.com/pachyderm/pachyderm/v2/src/auth"
-	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	"github.com/pachyderm/pachyderm/v2/src/server/pfs/s3"
 )
 
@@ -84,6 +83,13 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		if resp.StatusCode != want || len(body) > 65536 {
 			t.Fatalf("unexpected S3 response (status %d, want %d, length %d)", resp.StatusCode, want, len(body))
 		}
+		if resp.StatusCode >= 400 {
+			text := string(body)
+			if strings.Contains(text, subject) || strings.Contains(text, "REPO_") ||
+				(token != "" && strings.Contains(text, token)) || resp.Header.Get("X-Amz-Version-Id") != "" {
+				t.Fatal("S3 error exposed private authorization or version details")
+			}
+		}
 		return body, resp.Header.Get("X-Amz-Version-Id")
 	}
 	buckets := func(token string, want ...string) {
@@ -127,17 +133,6 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		body, _ := request(http.MethodGet, token, uri, "", status)
 		checkDenial(body, uri, code, message)
 	}
-	// The gateway maps a PFS ListFile denial to an S3 InternalError. Require
-	// the exact subject, resource and permission to rule out generic failures.
-	noGrant := func(token, uri, repo string) {
-		t.Helper()
-		want := &auth.ErrNotAuthorized{
-			Subject: subject, Resource: client.NewRepo(project, repo).AuthResource(),
-			Required: []auth.Permission{auth.Permission_REPO_LIST_FILE},
-		}
-		denied(token, uri, http.StatusInternalServerError, "InternalError", want.Error())
-	}
-
 	issue := func(principal string) string {
 		t.Helper()
 		reply, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: principal, Ttl: 300})
@@ -160,7 +155,7 @@ func TestRestrictedS3FileReader(t *testing.T) {
 	buckets(token, bucket)
 	read(token, pinned, first, "first report")
 	read(token, "/"+second+"."+bucket+path, second, "newer report")
-	noGrant(token, foreign, sibling)
+	denied(token, foreign, http.StatusForbidden, "AccessDenied", "Access Denied")
 
 	// Use the mutable branch for both identities. A pinned commit can reject
 	// writes for reasons unrelated to the caller's role.
@@ -179,16 +174,12 @@ func TestRestrictedS3FileReader(t *testing.T) {
 			t.Fatal("unexpected branch content")
 		}
 	}
-	wantWriteDenial := &auth.ErrNotAuthorized{
-		Subject: subject, Resource: client.NewRepo(project, allowed).AuthResource(),
-		Required: []auth.Permission{auth.Permission_REPO_WRITE},
-	}
 	for _, op := range []struct{ method, payload string }{
 		{http.MethodPut, replacement},
 		{http.MethodDelete, ""},
 	} {
-		body, _ := request(op.method, token, target, op.payload, http.StatusInternalServerError)
-		checkDenial(body, target, "InternalError", wantWriteDenial.Error())
+		body, _ := request(op.method, token, target, op.payload, http.StatusForbidden)
+		checkDenial(body, target, "AccessDenied", "Access Denied")
 		checkHead(second, "newer report")
 	}
 
@@ -215,11 +206,14 @@ func TestRestrictedS3FileReader(t *testing.T) {
 	}
 	check("remove writer grant", root.ModifyRepoRoleBinding(root.Ctx(), project, allowed, writerSubject, nil))
 	revoke(writer)
+	// An authorized lookup of the deleted key must remain distinguishable
+	// from a permission failure. The earlier commit is still readable.
+	denied(token, target, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.")
 	read(token, "/"+second+"."+bucket+path, second, "newer report")
 
 	role()
 	buckets(token)
-	noGrant(token, pinned, allowed)
+	denied(token, pinned, http.StatusForbidden, "AccessDenied", "Access Denied")
 	role(auth.RepoFileReaderRole)
 	read(token, pinned, first, "first report")
 
