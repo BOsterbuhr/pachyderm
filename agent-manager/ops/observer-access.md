@@ -1,0 +1,38 @@
+# Read-only native access check for the six-agent pilot
+
+Use this check to find out what the two existing Dex users can see and which mutation permissions Pachyderm reports on `pam-tree-59958b9891`. It compares native permissions with actual file reads. The command never creates credentials, changes grants, runs a pipeline or attempts a write.
+
+## Run from the trusted workstation
+
+Follow [the prepared installation instructions](native-auth.md#start-the-existing-installation). Use the dedicated Docker Desktop release `pam-e237-pilot`, its existing private runtime and the `forward-auth` process. The client and server must both be Pachyderm 2.12.2. Keep the plaintext loopback forwards on ports 30650 and 30600 under exclusive operator control. Use the two existing, unexpired reviewer and peer sessions. The command reads both private profiles. Keep it out of the browser and agent sandbox.
+
+From the Agent Manager repository root run
+
+```sh
+export RUNTIME="$PWD/.runtime"
+cd harness
+python3 -B -S -m pach_harness.observer_access --runtime "$RUNTIME"
+```
+
+The command checks the cluster identity and deployment ID, anonymous rejection and each user's identity and expiry. It rechecks the cluster and session after the file reads. A zero exit status and `status=verified` require every row below. A nonzero exit or `blocked` means the check is inconclusive or access differs from the expected state. Resolve the reported mismatch before relying on the result. Keep sessions, raw command output and authentication headers private.
+
+## Expected observations
+
+| Check | Reviewer | Peer |
+| --- | --- | --- |
+| Tree project | Only `projectViewer` with `PROJECT_LIST_REPO` | No project role or permission |
+| Five tree repositories | No role or permission | No role or permission |
+| Direct inspection of project and repository metadata | Visible | **Visible even without grants** |
+| Three reports and six task packets | All nine PFS reads and nine S3 reads denied | All nine PFS reads and nine S3 reads denied |
+| Separate receipt used to confirm both transports | Verified in `pam-d-81ee394d61` | Verified in `pam-d-336da8d4ef` |
+
+For each user the helper compares `inspect` metadata and the caller’s own `pachctl auth check project` and `pachctl auth check repo` results. It checks `evidence-a1`, `evidence-a4`, `evidence-a6`, `tasks` and `review-notes`. Neither invocation supplies another subject. The native `GetPermissions` result must match the full expected set. Extra grants block verification, including pipeline-reader administration inherited through `repoReader`.
+
+The [pinned synthetic tree](../evidence/native-tree.json) supplies the three report commits and the input and output commits for each job. The two sessions must each read and verify their own separate receipt through both interfaces. Anonymous S3 reads of those receipts must fail. The helper requires the principal-specific `REPO_READ` denial through PFS and the exact `REPO_LIST_FILE` denial in the 2.12.2 S3 gateway's error body. A generic HTTP 500, missing object, expired credential or timeout cannot prove denial.
+
+## Limits
+
+- `foreign_metadata_visible=true` records a remaining disclosure. The peer can inspect known project and repo names despite receiving no file access.
+- `mutation_permissions_absent` lists permissions absent from the two sampled sessions' native results. It covers project creation of repositories, deletion, bindings and defaults, plus repository writes, deletes, branches, bindings and pipeline-reader or writer administration. No mutation request is sent. Handler enforcement, cluster-wide rights and other resources remain untested.
+- A permission check can fail before object lookup. The probe uses previously recorded object references. Neither session can independently reconfirm that the nine tree files still exist. The positive controls use different projects where the users have broader roles.
+- This is a point-in-time native check. It does not authorize dispatch, revalidate upstream OIDC claims, test the Console policy or revoke downloaded data. Use [the authenticated Console check](native-auth.md#view-the-authenticated-six-agent-run) separately.

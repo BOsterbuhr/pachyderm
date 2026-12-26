@@ -1,0 +1,176 @@
+"""Synthetic permission and transport responses only. Never contact the pilot."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from pach_harness import observer_access as audit
+
+
+TOKENS = {"reviewer": "a" * 32, "peer": "b" * 32}
+EMPTY = "Roles: []\nPermissions: []\n"
+VIEWER = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
+VERSION = json.dumps(dict(major=2, minor=12, micro=2))
+CONTENT = b"synthetic positive control"
+
+
+class ObserverAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        native = self.root / "native"
+        native.mkdir(mode=0o700)
+        self.pin = dict(namespace="pam-e237-pilot", id="c" * 32, deployment_id="d" * 32)
+        audit.local_login._write(native / "cluster.json", self.pin)
+        for name, token in TOKENS.items():
+            config = audit.local_login._config(self.pin["deployment_id"], token)
+            audit.local_login._write(native / f"{name}-session.json", config)
+        self.cluster = self.enterContext(patch.object(audit.local_login, "PilotCluster"))
+        self.read = self.enterContext(patch.object(audit.auth, "_read", side_effect=self.pachctl))
+        self.enterContext(patch.object(audit.native_review, "_read", self.read))
+        self.receipt = self.enterContext(patch.object(audit.native_review, "_receipt",
+                                                      side_effect=self.control))
+        self.files = self.enterContext(patch.object(audit.native_access, "_download",
+                                                    side_effect=self.download))
+        self.get = self.enterContext(patch.object(audit.native_access, "_get", side_effect=self.s3))
+        self.repo = EMPTY
+        self.peer_project = EMPTY
+        self.metadata = {}
+        self.version = VERSION + VERSION
+        self.bad_pfs = self.bad_s3 = None
+        self.users = {v: "user:" + k + "@pam.local" for k, v in TOKENS.items()}
+
+    def control(self, root, project):
+        self.assertEqual(root, self.root)
+        return dict(project=project, repo="review-notes", path="/receipt.json", commit="1" * 32,
+                    sha256=hashlib.sha256(CONTENT).hexdigest())
+
+    def pachctl(self, cli, *args, token=None):
+        self.assertEqual(cli, self.root / "bin/pachctl")
+        if args == ("inspect", "cluster", "--raw"):
+            return json.dumps(self.pin)
+        if args == ("version", "--raw", "--timeout", "5s"):
+            return self.version
+        if args == ("auth", "whoami"):
+            if token is None:
+                return
+            return f'You are "{self.users[token]}"\nsession expires: 01 Jan 60 00:00 UTC\n'
+        self.assertIn(token, self.users)
+        project = dict(name=audit._PROJECT)
+        reviewer = token == TOKENS["reviewer"]
+        if args == ("inspect", "project", audit._PROJECT, "--raw"):
+            viewer = dict(roles=["projectViewer"], permissions=["PROJECT_LIST_REPO"])
+            return json.dumps(dict(project=project, auth_info=viewer if reviewer else {}))
+        if args[:2] == ("inspect", "repo"):
+            self.assertEqual(args[3:], ("--project", audit._PROJECT, "--raw"))
+            ref = dict(project=project, type="user", name=args[2])
+            return json.dumps(dict(repo=ref, auth_info=self.metadata))
+        if args == ("auth", "check", "project", audit._PROJECT):
+            return VIEWER if reviewer else self.peer_project
+        if args[:3] == ("auth", "check", "repo"):
+            self.assertIn(args[3], audit._REPOS)
+            self.assertEqual(args[4:], ("--project", audit._PROJECT))
+            return self.repo
+        if args[:2] == ("inspect", "commit"):
+            ref = dict(project=dict(name=args[4]), name="review-notes", type="user")
+            return json.dumps(dict(commit=dict(repo=ref, id="1" * 32), finished=True))
+        self.fail("Unexpected pachctl operation")
+
+    def download(self, cli, token, ref, project):
+        if project != audit._PROJECT:
+            return 0, CONTENT, b""
+        if self.bad_pfs:
+            return self.bad_pfs
+        commit, path = ref.split(":")
+        repo = commit.split("@")[0]
+        detail = audit.native_access._denial(self.users[token], dict(project=project, repo=repo), "REPO_READ")
+        error = f"couldn't download {path} from {project}/{commit}: get file: {detail}\n"
+        return 1, b"", error.encode()
+
+    def s3(self, uri, token):
+        if token is None:
+            return 403, None, (f"<Error><Resource>{uri}</Resource><Code>AccessDenied</Code>"
+                               "<Message>Access Denied</Message></Error>").encode()
+        if audit._PROJECT not in uri:
+            return 200, "1" * 32, CONTENT
+        if self.bad_s3:
+            return self.bad_s3
+        target = dict(project=audit._PROJECT, repo=uri.split(".")[2])
+        detail = audit.native_access._denial(self.users[token], target, "REPO_LIST_FILE")
+        return 500, None, (f"<Error><Resource>{uri}</Resource><Code>InternalError</Code>"
+                           f"<Message>{detail}</Message></Error>").encode()
+
+    def test_project_repo_permissions_and_all_nine_objects_for_each_user(self):
+        with patch.object(audit.native_pilot, "_admin", side_effect=AssertionError("admin used")):
+            report = audit.check(self.root)
+        self.assertEqual(report["status"], "verified")
+        self.assertTrue(report["foreign_metadata_visible"])
+        self.assertFalse(report["write_probes_performed"])
+        self.assertFalse(report["cluster_permissions_checked"])
+        self.assertIn("REPO_ADD_PIPELINE_READER", report["mutation_permissions_absent"]["repo"])
+        self.assertIn("PROJECT_SET_DEFAULTS", report["mutation_permissions_absent"]["project"])
+        reviewer, peer = report["checks"]
+        self.assertEqual(reviewer["project"], dict(roles=["projectViewer"], permissions=["PROJECT_LIST_REPO"]))
+        self.assertEqual(peer["project"], dict(roles=[], permissions=[]))
+        for row in (reviewer, peer):
+            name = row["profile"]
+            self.assertEqual(row["control"]["project"], audit.native_review.SCOPES[name][1])
+            self.assertEqual(set(row["repos"]), set(audit._REPOS))
+            self.assertEqual(len({(f["repo"], f["commit"]) for f in row["tree_reads"]}), 9)
+            self.assertTrue(all(f["pfs"] == f["s3"] == "forbidden" for f in row["tree_reads"]))
+            for value in (TOKENS[name], self.users[TOKENS[name]], CONTENT.decode()):
+                self.assertNotIn(value, json.dumps(report))
+        self.assertEqual(self.get.call_count, 22)
+        self.assertEqual(self.files.call_count, 20)
+        checks = [c for c in self.read.call_args_list if c.args[1:3] == ("auth", "check")]
+        self.assertEqual(len(checks), 12)
+
+    def test_implicit_pipeline_administration_or_unexpected_grants_block(self):
+        for self.repo in ("Roles: [repoReader]\nPermissions: [REPO_ADD_PIPELINE_READER]\n",
+                          EMPTY + "unverified", "", "Roles: []\nPermissions: [REPO_WRITE]\n"):
+            with self.assertRaisesRegex(audit.auth.Blocked, "unexpected_effective_permissions"):
+                audit.check(self.root)
+        self.repo = EMPTY
+        self.peer_project = VIEWER
+        with self.assertRaisesRegex(audit.auth.Blocked, "unexpected_effective_permissions"):
+            audit.check(self.root)
+
+    def test_missing_or_inconsistent_inspection_never_counts_as_no_grant(self):
+        for self.metadata in (None, dict(permissions=["REPO_DELETE"]), dict(roles=["repoOwner"])):
+            with self.assertRaises(audit.auth.Blocked):
+                audit.check(self.root)
+        self.files.assert_not_called()
+
+    def test_positive_control_must_read_the_pinned_receipt(self):
+        self.files.side_effect = lambda *_: (0, b"other bytes", b"")
+        with self.assertRaisesRegex(audit.auth.Blocked, "read_matrix_mismatch"):
+            audit.check(self.root)
+
+    def test_errors_and_successes_cannot_supply_tree_denial_evidence(self):
+        for self.bad_s3 in ((500, None, b"failed"), (404, None, b"missing"), (200, None, CONTENT)):
+            with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
+                audit.check(self.root)
+        self.bad_s3 = None
+        for self.bad_pfs in ((1, b"", b"permission denied"), (0, CONTENT, b"")):
+            with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
+                audit.check(self.root)
+
+    def test_swapped_user_and_version_mismatch_block(self):
+        self.users[TOKENS["reviewer"]] = "user:peer@pam.local"
+        with self.assertRaisesRegex(audit.auth.Blocked, "wrong_session_principal"):
+            audit.check(self.root)
+        self.version = VERSION
+        with self.assertRaisesRegex(audit.auth.Blocked, "version_mismatch"):
+            audit.check(self.root)
+        self.files.assert_not_called()
+
+    def test_subprocess_failure_report_excludes_private_text(self):
+        self.files.side_effect = subprocess.TimeoutExpired(TOKENS["reviewer"], 5)
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(audit.main(["--runtime", str(self.root)]), 1)
+        self.assertEqual(json.loads(stdout.getvalue()),
+                         dict(status="blocked", reason="unverified_input_or_response"))
