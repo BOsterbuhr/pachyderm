@@ -174,12 +174,13 @@ def reconcile(directory, *, ticket_key, audit_key, ticket_sha256, audit_sha256,
     code = result["response_code"]
     if (row["run"] != ticket["run"] or row["attempt"] != expected["attempt"]
             or not row["writer"] or sha256(row["writer"].encode()).hexdigest() != expected["writer"]
-            or (code is not None and (row["receipt"] not in (None, code)
-                                      or row["reply"] not in (None, code)))):
+            or (result["target_effect"] == "unknown" and code is not None
+                and (row["receipt"] not in (None, code) or row["reply"] not in (None, code)))):
         return _result("conflict")
     if result["target_effect"] in ("applied", "rejected"):
-        # False means readiness has not been established by these records.
-        grants.observe(auditor, digest, row["attempt"], Scale(), code, ready=False)
+        # The writer may be finishing a callback after the initial inspection.
+        if not grants.observe_settled(auditor, digest, row["attempt"], Scale(), code):
+            return _result("conflict")
     return result
 
 
