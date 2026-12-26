@@ -1,5 +1,7 @@
 # Cancel one OpenShell microVM and reconcile it
 
+The [live cancellation receipt](../evidence/cancellation.json) records cancellation during execution. An independent broker instance observed the orphaned VM, confirmed disposal by exact ID and refused to execute the attempt again. The interrupted guest's outcome remains unknown. This synthetic receipt is unsigned.
+
 This B21 drill starts **one synthetic attempt**. The only guest code sleeps for ten seconds and would emit JSON null. The host requests cancellation after it observes an allocated sandbox and an execution attempt. It deliberately interrupts the owner's normal disposal so a separate process must recover the orphan. No model, Pachyderm worker, Kubernetes credentials or external action is involved.
 
 ## Prepare the pilot

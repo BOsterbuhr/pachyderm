@@ -1,0 +1,21 @@
+{
+  "active_after": false,
+  "attempt_id": "bb5ebee4135865c8d289aebdd0e0f820",
+  "cancel_requested": true,
+  "candidate_id": null,
+  "cleanup": "confirmed",
+  "driver": "vm",
+  "gateway": "pam-vm",
+  "orphan_observed": true,
+  "outcome": "unknown",
+  "phase": "cancelled",
+  "phase_at_cancel": "executing",
+  "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+  "replay_blocked": true,
+  "sandbox": "pam-ae5ae660268d4f0",
+  "sandbox_id": "b599a0b9-1a72-4d79-ad06-fcaef4d1d317",
+  "schema": 1,
+  "step_sha256": "57c5d93b6e69b5ed00027b36c55982e7a47636423edead26a104e8e71b05bcda",
+  "synthetic": true,
+  "version": "0.1.10"
+}
