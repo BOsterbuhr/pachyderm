@@ -63,7 +63,7 @@ def local_server(root):
         key_file.write_text(key)
         cmd = [str(binary), "--model", str(weights), "--alias", MODEL, "--host", _HOST,
                "--port", str(port), "--api-key-file", str(key_file), "--offline", "--no-ui", "--no-slots",
-               "--parallel", "1", "--ctx-size", "8192", "--threads", "3", "--threads-batch", "3",
+               "--parallel", "1", "--ctx-size", "8192", "--threads", "2", "--threads-batch", "2",
                "--batch-size", "512", "--ubatch-size", "128", "--cache-ram", "128",
                "--device", "none", "--gpu-layers", "0", "--fit", "off", "--load-mode", "none",
                "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on",

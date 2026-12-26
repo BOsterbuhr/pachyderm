@@ -11,6 +11,7 @@ import time
 
 from . import studio_model
 from .archive import _json
+from .chat_commands import Unconfirmed
 from .studio_native import NativeError, StudioNative
 from .studio_store import StudioError, StudioStore
 
@@ -273,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.studio.request(owner, route, body)
         except PermissionError:
             return self._reply(403, {"error": "Sign in with an authorized project account."})
+        except Unconfirmed as error:
+            return self._reply(503, {"error": str(error)})
         except StudioError as error:
             return self._reply(409, {"error": str(error)})
         except (ValueError, TypeError, UnicodeError, RecursionError):

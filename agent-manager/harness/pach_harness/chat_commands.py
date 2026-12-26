@@ -27,6 +27,10 @@ _ERRORS = {
 }
 
 
+class Unconfirmed(StudioError):
+    """Preserve the original command key when delivery is uncertain."""
+
+
 def _id(value):
     return type(value) is str and _ID.fullmatch(value)
 
@@ -105,6 +109,8 @@ class Commands:
         with self.lock:
             if item is self.pending:
                 self._finish("unknown" if item.sent else "offline")
+            if item.error == "unknown":
+                raise Unconfirmed(_ERRORS[item.error])
             if item.error:
                 raise StudioError(_ERRORS[item.error])
             return item.result

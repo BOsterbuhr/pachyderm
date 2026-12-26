@@ -161,7 +161,7 @@ class ConsoleCommands(unittest.TestCase):
     def test_uncertain_delivery_expires_and_provider_errors_stay_private(self):
         self.sender.poll(self.poll)
         with patch.object(commands, "_WAIT", .15), ThreadPoolExecutor(1) as pool:
-            first = pool.submit(self.request, "/turns", NEW, code=409)
+            first = pool.submit(self.request, "/turns", NEW, code=503)
             wait_until(lambda: self.relay.pending is not None)
             self.assertIsNotNone(self.sender.poll(self.poll)["command"])
             self.assertIn("did not confirm", first.result(timeout=2)["error"])
@@ -170,7 +170,7 @@ class ConsoleCommands(unittest.TestCase):
         self.chat.accept.side_effect = OSError("private diagnostics")
         with commands.connect(self.sender, self.chat):
             wait_until(lambda: self.relay.status()["online"])
-            self.assertNotIn("private", self.request("/turns", NEW, code=409)["error"])
+            self.assertNotIn("private", self.request("/turns", NEW, code=503)["error"])
         self.chat.accept.assert_called_once()
 
     def test_untrusted_private_payload_cannot_select_a_tool_or_endpoint(self):
