@@ -27,9 +27,15 @@ class Sender:
         self.port = port
         self.key = key
 
+    def backfill(self, metadata):
+        self._send("/backfill", json.dumps(metadata).encode())
+
     def post(self, data=None):
+        self._send("/check" if data is None else "/snapshot", data or b"")
+
+    def _send(self, route, data):
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)) as conn:
-            conn.request("POST", "/check" if data is None else "/snapshot", data or b"",
+            conn.request("POST", route, data,
                          {"X-Pam-Ingress": self.key, "Content-Type": "application/json"})
             with conn.getresponse() as response:
                 if response.status != 204:

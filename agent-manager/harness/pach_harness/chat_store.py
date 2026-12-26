@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from .studio_model import ModelError
+from .chat_graph import attach_links
 from .chat_pps import PipelineError
 from .chat_sandbox import SandboxError
 from .studio_store import _open_private
@@ -389,22 +390,28 @@ class Chat:
             packet = dict(conversation_id=cid, turn_id=tid, model=self.config["model"], mode=turn["mode"],
                           prompt=turn["prompt"], nodes=turn["nodes"])
             payload = json.dumps(packet, ensure_ascii=False, sort_keys=True).encode()
-            node = _node(tid + ":pipeline", "Native pipeline", "Publish the turn and verify the PPS output.",
+            node = _node(tid + ":pipeline", "Verify pipelines", "Verify each agent’s PPS job, output and direct dependencies.",
                          [tid + ":answer"], time.time())
             turn["nodes"].append(node)
             db.execute("UPDATE turns SET status='publishing',nodes=? WHERE id=?", (json.dumps(turn["nodes"]), tid))
             db.execute("UPDATE chats SET status='publishing',updated_at=? WHERE id=?", (time.time(), cid))
             self._notify(db, tid)
 
+        def apply(native, complete=False):
+            if "agents" in native:
+                attach_links(cid, turn["nodes"], native["agents"], complete=complete)
+            elif native:
+                node["native"] = dict(native)
+
         def progress(message, native):
             with self.cv, self.db as db:
                 node["text"] += ("\n" if node["text"] else "") + message
-                node["native"] = dict(native)
+                apply(native)
                 db.execute("UPDATE turns SET nodes=? WHERE id=?", (json.dumps(turn["nodes"]), tid))
                 self._notify(db, tid)
 
         try:
-            node["native"] = self.pipeline.publish(cid, tid, payload, progress)
+            apply(self.pipeline.publish(cid, tid, payload, progress), complete=True)
             node.update(status="completed", finished_at=time.time())
         except PipelineError:
             raise
