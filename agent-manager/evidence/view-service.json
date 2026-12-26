@@ -1,0 +1,39 @@
+{
+  "denied": [
+    "unknown_certificate",
+    "foreign_native_profile",
+    "assigned_project_override",
+    "profile_override",
+    "post",
+    "revoked_cursor",
+    "revoked_search"
+  ],
+  "no_store": true,
+  "observations": [
+    {
+      "after_four": 4,
+      "capacity_hits": [
+        1,
+        2,
+        3,
+        5
+      ],
+      "events": 8,
+      "project": "pam-tree-2464ba8829"
+    },
+    {
+      "after_four": 4,
+      "capacity_hits": [
+        1,
+        2,
+        3
+      ],
+      "events": 8,
+      "project": "pam-tree-0fe9198965"
+    }
+  ],
+  "schema": 1,
+  "status": "verified",
+  "target_effect": "unknown",
+  "transport": "loopback mTLS"
+}

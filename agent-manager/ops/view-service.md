@@ -64,3 +64,13 @@ Type a term in **Search events** above the decision log. The filter combines wit
 For an authenticated API search, add a literal `q` term of up to 80 printable characters, URL-encoded as UTF-8. For example, `read_review reviewer '/events?after=4&q=capacity'` matches event 5 on the HOLD fixture. Use public terms only. The service searches the current review’s agent names and IDs, tool names, event kinds, summaries and public explanations case-insensitively. It excludes file bodies, private state and other projects. Each API search rechecks live access.
 
 Keep the same term across pages. The cursor advances over all scanned events even if the page contains zero matches. Stop when `next` equals `version`. Reset `after` to zero when changing the query.
+
+## Repeat the two-project service check
+
+From `harness` on the prepared workstation, run the command below. It creates two temporary listeners in sequence, each on an unused IPv4 loopback port. Fresh certificates and authorization files are removed when each listener stops. It reads both actual native host projects without changing their grants.
+
+```sh
+python3 -B -S -W error -m pach_harness.view_probe --runtime "$RUNTIME"
+```
+
+The [recorded result](../evidence/view-service.json) covers both HTML responses, cursor four, case-insensitive event search, no-store headers and refusal of mutation, unlisted certificates and request-supplied scopes. Removing one certificate blocks the next poll and search while the second reader still has access. The second listener assigns both certificates to HOLD. Even though both certificates pass the transport check, the native peer profile is denied the page and cursor. This check uses the local HTTP service. It does not establish what someone with a raw Pachyderm token could discover about other projects.
