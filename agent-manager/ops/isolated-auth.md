@@ -1,6 +1,6 @@
 # Verify the restricted reader in isolation
 
-The [recorded run](../evidence/isolated-auth.json) exercised two synthetic Go integration tests from [the pinned fork](https://github.com/BOsterbuhr/pachyderm/commit/d272a7043ab89b38f490ad1b5c5f6f6d30b72243). Both passed and their disposable containers were removed. These are tests of the fork's handlers. The installed 2.12.2 server still discloses project metadata and does not advertise `repoFileReader`. The [live observer check](observer-access.md) remains necessary.
+The [recorded run](../evidence/isolated-auth.json) exercised two synthetic Go integration tests from [the pinned fork](https://github.com/BOsterbuhr/pachyderm/commit/491918b86f05f4b1411e762b038ddafaf36e5d91). Both passed and their disposable containers were removed. These are tests of the fork's handlers. The installed 2.12.2 server still discloses project metadata and does not advertise `repoFileReader`. The [live observer check](observer-access.md) remains necessary.
 
 ## What ran
 
@@ -11,7 +11,17 @@ The repository's `realenv` test server connects the auth interceptor, native aut
 | `TestRestrictedFileReader` | Read the pinned bytes with the six repository permissions. Check direct and inherited grants, restore viewer access and read again. | Reject hidden and unknown projects through V2, omit inaccessible names from lists, deny reads by viewers and peers, reject commit creation and reader ACL changes. Remove membership or a direct grant without changing sessions. Revoke a session with the role still bound. |
 | `TestRestrictedS3FileReader` | Run the native S3 router on loopback. List the one authorized bucket and read two pinned versions after the head moves. A fresh session still works after its predecessor is revoked. | Reject anonymous and revoked credentials, hide the sibling bucket and forbid reads of its contents. After withdrawing the grant, listing is empty and the same token loses read access. |
 
-The S3 router translates a denied file-list permission into HTTP 500. The test requires the specific XML code, subject, resource and missing permission. An arbitrary 500 fails. An invalidated key must return HTTP 403. No S3 mutation was attempted.
+### Pipeline and spec visibility
+
+The synthetic pipeline test checks named inspection with and without details, ancestry and named history against the same project or output-repository access as discovery. A viewer and either output reader see the expected pipeline. An input-only reader cannot inspect the pipeline. Hidden and unknown names receive the same denial. The file-only role cannot list named jobs. The full repository reader sees the job reference and output commit. Neither output role alone reads the input bytes.
+
+The test also checks direct spec inspection by branch and by pinned ID, a bounded list and a subscription. A second subscription stays open while the output role is removed. An authorized owner then updates the synthetic pipeline. The existing stream returns a permission denial on the next delivery and sends no second revision. Idle subscriptions can remain open. A viewer can still read the first version by commit set after the update. That response omits the pipeline credential. The observer who lost access is denied. The test environment creates pipeline and job records without executing a worker.
+
+### Object writes and revocation
+
+The object handler returns a generic HTTP 403 `AccessDenied` for native GET, PUT and DELETE permission failures. A denied PUT and DELETE on the mutable branch each leave the PFS head and bytes unchanged. A separate writer updates and deletes the same object. The test verifies new commit IDs and replacement content, an empty deletion commit, an authorized 404 for the missing key and successful historical reads. An invalidated session still receives `InvalidAccessKeyId`.
+
+The [signed read probe](observer-access.md#qualify-generic-s3-object-denials) has a separate mode for this response format. The legacy mutation probe cannot qualify the new generic response. The test above uses disposable robots and a loopback router.
 
 ## Repeat locally
 
@@ -22,7 +32,7 @@ set -eu
 umask 077
 fork=$(cd ../pachyderm && pwd)
 scratch=$(mktemp -d)
-git -C "$fork" worktree add --detach "$scratch/source" d272a7043ab89b38f490ad1b5c5f6f6d30b72243
+git -C "$fork" worktree add --detach "$scratch/source" 491918b86f05f4b1411e762b038ddafaf36e5d91
 python3 -I -B -S ops/isolated-auth.py --checkout "$scratch/source"
 git -C "$fork" worktree remove "$scratch/source"
 ```
@@ -33,4 +43,4 @@ On failure the wrapper emits a bounded error. It checks the container ID and ran
 
 ## Remaining checks
 
-The role grants access to the repository's history. The host still needs separate workspaces and pinned handles for path and commit scope. Before deployment, verify the separately versioned fork image against the operator client, live identity-provider mapping, spec and pipeline visibility, gateway writes, rotation and recovery. A successful simulation of the handlers cannot authorize a cluster upgrade, staging or production.
+The role grants access to the repository's history. The host still needs separate workspaces and pinned handles for path and commit scope. Commit sets, branch and file APIs, multipart and copy operations, unfiltered jobs, and compatibility with the metadata flag disabled still need separate checks. Before deployment, verify the separately versioned fork image against the operator client, live identity-provider mapping, spec and pipeline visibility, gateway writes, rotation and recovery. A successful simulation of the handlers cannot authorize a cluster upgrade, staging or production.
