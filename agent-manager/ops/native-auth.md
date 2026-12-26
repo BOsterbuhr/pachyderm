@@ -125,6 +125,18 @@ python3 -B -S -m pach_harness.local_provider --runtime "$RUNTIME" configure
 
 The native login command reads one private profile per account. Login does not authorize a user to view a project. The case names and grants in this guide belong to the prepared installation. Fresh installations must provision their own cases and update the operator's scope mapping and checks.
 
+## Inspect the completed host cases
+
+Use the [host handoff](host-step.md) for new cases. For the prepared installation, run these commands from `harness` after the checks above. The two profile names select existing private workstation sessions. Never let an untrusted caller select another person's profile.
+
+```sh
+python3 -B -S -m pach_harness.native_console --runtime "$RUNTIME" --host-step --project pam-tree-2464ba8829 --name reviewer --export
+python3 -B -S -m pach_harness.native_console --runtime "$RUNTIME" --host-step --project pam-tree-0fe9198965 --name peer --after 4
+python3 -B -S -m pach_harness.host_readback --runtime "$RUNTIME" --project pam-tree-0fe9198965
+```
+
+The [400m view](../evidence/Host-HOLD-Console.html) and [600m view](../evidence/Host-PASS-Console.html) each cover a coordinator, a Capacity child and eight turns. Each assigned user held only projectViewer in the relevant project. Both readers were denied direct report reads via PFS and S3. Swapping users or temporarily removing the assigned role denied new Console reads. The grants were restored after each test. An existing offline export remains readable after revocation. [Job verification](host-readback.md) is a separate operator command that needs authority to issue and revoke a temporary reader.
+
 ## Operational limits
 
 The pinned Dex TLS certificate lasts 90 days. Plan certificate replacement before it expires. The deployment uses an immutable provider configuration and a local SQLite PVC. The public certificate is mounted in pachd by a Deployment patch outside Helm values. Verify that mount and issuer discovery after chart changes. If an upgrade removes the mount, verify the new release and provider, use the `local_provider` action `trust` only with the original provider state and absent mount, then re-establish the pachd forward. No host-wide trust store is modified.
