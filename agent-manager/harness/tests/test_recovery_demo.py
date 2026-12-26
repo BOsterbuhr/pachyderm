@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from pach_harness.dispatch_demo import save
 from pach_harness.live_pach import PachError, _encode
-from pach_harness.recovery_demo import _case, _resume_release, _revoke, run
+from pach_harness.recovery_demo import _case, _drop_release, _resume_release, _revoke, run
 
 
 class RecoveryDemoTests(unittest.TestCase):
@@ -81,6 +81,41 @@ class RecoveryDemoTests(unittest.TestCase):
             check.assert_called_with(self.binding, self.packet, self.proof)
             step.assert_called_once_with(manager, sandbox.return_value, self.binding, self.proof)
             journal.record.assert_called_once_with(self.binding, self.proof, step.return_value)
+
+    def test_rebuild_release_only_from_a_fully_verified_intent(self):
+        release = self.case / "release.json"
+        release.unlink()
+        intent = self.proof.copy()
+        delivery = intent.pop("delivery_id")
+        manager = Mock(return_value=dict(state="released", delivery_id=delivery))
+        pach = Mock(manager=manager)
+
+        def release_once(*, before_release):
+            before_release(intent)
+            self.assertEqual(_case(self.case, allow_intent=True), (self.volume, self.binding, intent))
+            pach.manager("release", {})
+
+        pach.verify_and_release.side_effect = release_once
+        _drop_release(pach, self.case)
+        self.assertIs(pach.manager, manager)
+        manager.assert_called_once_with("release", {})
+        with self.assertRaises(PachError):
+            _case(self.case)
+        # Never use a fallback to bypass a malformed release.
+        release.write_text("{}")
+        with self.assertRaises(PachError):
+            _case(self.case, allow_intent=True)
+        release.unlink()
+        module = "pach_harness.recovery_demo"
+        with patch(module + ".RegistrationPach") as client, patch(module + "._sandbox"), \
+                patch(module + ".execute") as step:
+            journal = Mock()
+            client.return_value.recover_release.return_value = self.proof
+            step.side_effect = lambda *_: self.assertEqual(_case(self.case)[2], self.proof)
+            self.assertEqual(_resume_release(self.case, manager, self.binding, intent, journal), self.proof)
+            client.return_value.recover_release.assert_called_once_with(
+                self.binding, self.packet, intent, unconfirmed=True)
+            step.assert_called_once()
 
     def test_revoke_waits_for_denial_and_checks_manager(self):
         policy = dict(schema=1, principals=[dict(role="observer", sha256="a"), dict(role="manager", sha256="b")])

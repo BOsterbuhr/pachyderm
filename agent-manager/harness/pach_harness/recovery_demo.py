@@ -90,7 +90,17 @@ def _read(case, name):
     return value
 
 
-def _case(case):
+def _durable(case, name, value):
+    # save uses exclusive creation and fsync on the file. Persist the directory entry too.
+    save(case / name, value)
+    directory = os.open(case, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _case(case, *, allow_intent=False):
     _require(not case.is_symlink() and case.is_dir() and case.stat().st_uid == os.getuid()
              and case.stat().st_mode & 0o077 == 0, "Expected a private case directory")
     volume = _read(case, "volume.json")
@@ -100,8 +110,13 @@ def _case(case):
     _require(isinstance(volume["pvc_uid"], str) and re.fullmatch(
         r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", volume["pvc_uid"]), "Invalid PVC UID")
     record = _read(case, "binding.json")
-    proof = _read(case, "release.json")
-    binding, _, _ = _verify(record.get("binding"), proof)
+    if allow_intent and not os.path.lexists(case / "release.json"):
+        from .broker_step import _verify_native
+        proof = _read(case, "intent.json")
+        binding, _ = _verify_native(record.get("binding"), proof)
+    else:
+        proof = _read(case, "release.json")
+        binding, _, _ = _verify(record.get("binding"), proof)
     packet = {k: binding[k] for k in ("schema", "project", "tenant", "attempt_id", "dispatch_id")}
     packet["task_sha256"] = _sha(TASK)
     _require(proof["project"] == case.name and
@@ -161,11 +176,19 @@ def _resume_release(case, manager, binding, proof, journal):
     pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl")
     pach.probe()
     packet = _read(case, "binding.json")["packet"]
-    verified = pach.recover_release(binding, packet, proof)
-    _require(_encode(verified) == _encode(proof), "Release did not match the stored job")
+    if "delivery_id" in proof:
+        verified = pach.recover_release(binding, packet, proof)
+        _require(_encode(verified) == _encode(proof), "Release did not match the stored job")
+    else:
+        verified = pach.recover_release(binding, packet, proof, unconfirmed=True)
+        _verify(binding, verified)
+        _require(_encode(verified) == _encode(dict(proof, delivery_id=verified["delivery_id"])),
+                 "Recovered release did not match the original intent")
+        _durable(case, "release.json", verified)
     # A concurrent claim between inspection and execute still loses at the SQL claim gate.
     execution = execute(manager, _sandbox(root), binding, verified)
     journal.record(binding, verified, execution)
+    return verified
 
 
 def _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume):
@@ -181,7 +204,7 @@ def _restore(cluster, cleanup, directory, pins, policy, clients, case, material,
         manager = clients["manager"]
         journal = CompletionJournal(case)
         if resume:
-            _resume_release(case, manager, binding, proof, journal)
+            proof = _resume_release(case, manager, binding, proof, journal)
         state = journal.reconcile(manager, binding, proof)
         _require(state["state"] == "completed", "Incomplete recovery. Hold for operator review.")
         expect_denial(clients["observer"], "inspect", binding, 403)
@@ -196,6 +219,29 @@ def _restore(cluster, cleanup, directory, pins, policy, clients, case, material,
         print("Recovered the recorded completion with fresh credentials", flush=True)
 
 
+def _drop_release(pach, case):
+    """Lose the release response before the host learns its delivery ID."""
+    class Dropped(Exception):
+        pass
+
+    manager = pach.manager
+
+    def interrupt(action, body):
+        reply = manager(action, body)
+        if action == "release":
+            raise Dropped
+        return reply
+
+    pach.manager = interrupt
+    try:
+        pach.verify_and_release(before_release=lambda intent: _durable(case, "intent.json", intent))
+    except Dropped:
+        return
+    finally:
+        pach.manager = manager
+    raise PachError("Release response loss was not exercised")
+
+
 def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release):
     from .completion_journal import CompletionJournal
     shell = None if stop_after_release else _sandbox(root)
@@ -204,19 +250,20 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, st
     pach.probe()
     ledger_id = secrets.token_hex(16)
     first = cluster.install(cleanup, directory, pins, ledger_id=ledger_id, policy=policy)
-    save(case / "volume.json", dict(ledger_id=ledger_id, pvc_uid=cluster.pvc_uid, project=case.name))
+    _durable(case, "volume.json", dict(ledger_id=ledger_id, pvc_uid=cluster.pvc_uid, project=case.name))
     print("Volume bound", flush=True)
     with cluster.forward():
         pach.provision()
         cleanup.callback(pach._cmd, "stop", "pipeline", "review-notes")
-        pach.submit(TASK, lambda binding, packet: save(
-            case / "binding.json", dict(binding=binding, packet=packet)))
+        pach.submit(TASK, lambda binding, packet: _durable(
+            case, "binding.json", dict(binding=binding, packet=packet)))
         binding = pach.dispatch
-        proof = pach.verify_and_release()
-        save(case / "release.json", proof)
         if stop_after_release:
-            print("Stopped before claim. The release needs explicit resumption.", flush=True)
+            _drop_release(pach, case)
+            print("Stopped after losing the release reply. Resume explicitly.", flush=True)
             return
+        proof = pach.verify_and_release(before_release=lambda intent: _durable(case, "intent.json", intent))
+        _durable(case, "release.json", proof)
         claim = _claim(binding, proof)
         _boundary(clients, binding, claim)
         _revoke(cluster, policy, clients, binding, pins["observer"])
@@ -264,7 +311,7 @@ def run(root, restore=None, *, resume=False, stop_after_release=False):
     project = "pam-d-" + secrets.token_hex(5) if restore is None else restore
     _require(re.fullmatch(r"pam-d-[a-f0-9]{10}", project), "Invalid recovery project")
     case = root / project
-    material = _case(case) if restore is not None else None
+    material = _case(case, allow_intent=resume) if restore is not None else None
     if resume:
         _require(not os.path.lexists(case / "execution.json"), "Existing execution. Use --restore.")
     cluster = PersistentCluster(root, project)
@@ -290,7 +337,7 @@ if __name__ == "__main__":
     mode.add_argument("--resume-released", metavar="PROJECT",
                       help="Reverify native evidence and execute a still-unclaimed synthetic release")
     mode.add_argument("--stop-after-release", action="store_true",
-                      help="End the synthetic exercise before the broker can claim the job")
+                      help="Drop the release response and stop before claiming the job")
     options = parser.parse_args()
     os.umask(0o077)
     resume = options.resume_released is not None
