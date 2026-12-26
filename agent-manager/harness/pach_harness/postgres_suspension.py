@@ -17,6 +17,19 @@ class Outstanding:
     state: str
 
 
+@dataclass(frozen=True, slots=True)
+class TreeStatus:
+    epoch_id: UUID
+    hold_id: UUID | None
+    blocked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SuspensionReport:
+    status: TreeStatus
+    outstanding: tuple[Outstanding, ...]
+
+
 def _uuid(value):
     return type(value) is UUID and value.int != 0
 
@@ -43,6 +56,22 @@ class PostgresSuspension:
         _require(row and len(row) == 2 and _uuid(row[0]) and _digest(row[1]), "denied")
         return row
 
+    @staticmethod
+    def _status(cur, run_id):
+        cur.execute("SELECT epoch_id,hold_id,blocked FROM pam.tree_status(%s::uuid)", (run_id,))
+        row = cur.fetchone()
+        _require(row and len(row) == 3 and _uuid(row[0]) and type(row[2]) is bool
+                 and (row[1] is None or (_uuid(row[1]) and row[2])), "refused")
+        return TreeStatus(*row)
+
+    def status(self, principal, run_id: UUID) -> TreeStatus:
+        """Read the epoch for a new approval, or reconcile a lost hold reply."""
+        self._manager(principal)
+        _require(_uuid(run_id))
+        with self.store._transaction() as cur:
+            self._bound(cur, run_id)
+            return self._status(cur, run_id)
+
     def open(self, principal, request_id: UUID, request_sha256: str, *, parent: UUID | None = None) -> UUID:
         """Create a root or link a fresh child permanently to its parent."""
         self._manager(principal)
@@ -58,14 +87,14 @@ class PostgresSuspension:
             return row[0]
 
     def authorize(self, principal, run_id: UUID, call_id: UUID, payload_sha256: str,
-                  approval_id: UUID) -> Delivery:
+                  approval_id: UUID, epoch_id: UUID) -> Delivery:
         """Record the verified reference and enqueue only its bound request."""
         self._manager(principal)
-        _require(all(_uuid(v) for v in (run_id, call_id, approval_id)) and _digest(payload_sha256))
+        _require(all(_uuid(v) for v in (run_id, call_id, approval_id, epoch_id)) and _digest(payload_sha256))
         with self.store._transaction() as cur:
             request_id, digest = self._bound(cur, run_id)
-            cur.execute("SELECT pam.tree_authorize(%s::uuid,%s::uuid,%s::pam.sha256,%s::uuid)",
-                        (run_id, call_id, payload_sha256, approval_id))
+            cur.execute("SELECT pam.tree_authorize(%s::uuid,%s::uuid,%s::pam.sha256,%s::uuid,%s::uuid)",
+                        (run_id, call_id, payload_sha256, approval_id, epoch_id))
             row = cur.fetchone()
             _require(row and len(row) == 1 and _uuid(row[0]), "refused")
             item = self.store._delivery(cur, row[0])
@@ -75,7 +104,7 @@ class PostgresSuspension:
                      and item.state in ("queued", "leased", "in_flight", "unknown", "confirmed"), "conflict")
             return item
 
-    def _pause(self, principal, run_id: UUID, paused: bool) -> tuple[Outstanding, ...]:
+    def _pause(self, principal, run_id: UUID, paused: bool, expected_hold: UUID | None) -> SuspensionReport:
         self._manager(principal)
         _require(_uuid(run_id))
         with self.store._transaction() as cur:
@@ -83,11 +112,11 @@ class PostgresSuspension:
             # Keep unmatched rows so a bad scope or state aborts the transition
             # instead of silently presenting an incomplete reconciliation list.
             cur.execute("""SELECT p.run_id, p.delivery_id, p.state, r.project, o.state
-                           FROM pam.tree_pause(%s::uuid,%s::boolean) AS p
+                           FROM pam.tree_pause(%s::uuid,%s::boolean,%s::uuid) AS p
                            LEFT JOIN pam.outbox o ON o.tenant_id=%s::text AND o.run_id=p.run_id
                                AND o.delivery_id=p.delivery_id
                            LEFT JOIN pam.runs r ON r.tenant_id=o.tenant_id AND r.run_id=o.run_id
-                           ORDER BY p.run_id,p.delivery_id""", (run_id, paused, self.store.tenant))
+                           ORDER BY p.run_id,p.delivery_id""", (run_id, paused, expected_hold, self.store.tenant))
             seen = set()
             held = []
             for child, delivery, state, project, current in cur.fetchall():
@@ -96,12 +125,15 @@ class PostgresSuspension:
                          and project == self.store.project, "refused")
                 seen.add(delivery)
                 held.append(Outstanding(child, delivery, state))
-            return tuple(held)
+            status = self._status(cur, run_id)
+            _require((status.hold_id is not None) == paused, "refused")
+            return SuspensionReport(status, tuple(held))
 
-    def suspend(self, principal, run_id: UUID) -> tuple[Outstanding, ...]:
-        """Revoke unused work and report unresolved attempts in this subtree."""
-        return self._pause(principal, run_id, True)
+    def suspend(self, principal, run_id: UUID) -> SuspensionReport:
+        """Return the durable hold ID and reconciliation set from the same transaction."""
+        return self._pause(principal, run_id, True, None)
 
-    def resume(self, principal, run_id: UUID) -> tuple[Outstanding, ...]:
-        """Remove only the selected hold. Never restore an old approval."""
-        return self._pause(principal, run_id, False)
+    def resume(self, principal, run_id: UUID, expected_hold: UUID) -> SuspensionReport:
+        """Remove just this hold. Other holds and spent approvals remain in force."""
+        _require(_uuid(expected_hold))
+        return self._pause(principal, run_id, False, expected_hold)
