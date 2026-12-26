@@ -2,6 +2,10 @@
 
 A first-party, local agent runtime for the Agent Manager pilot. Python 3.11+ and its standard library are enough. Run commands from this directory. No installation or network access is needed for the demo or tests.
 
+## Interactive browser chat
+
+Run `python3 -m pach_harness chat` here, or `./pam chat` from the Agent Manager root. Each conversation gets its own live graph. Choose **Team** to watch two specialist responses feed a single answer. See the [browser chat guide](../ops/chat.md) for the local Qwen prerequisite, other model endpoints, history and stop controls.
+
 ## First run • model as operator
 
 ```sh
