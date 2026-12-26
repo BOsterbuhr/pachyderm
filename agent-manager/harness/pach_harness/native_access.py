@@ -3,10 +3,13 @@
 Run python3 -B -S -m pach_harness.native_access --runtime DIR --profile PRIVATE_JSON
 from harness. Forward the same trusted pilot's pachd service to 127.0.0.1 ports
 30650 (gRPC) and 30600 (S3). The private owner-only JSON file contains deployment_id,
-principal (robot:pam-...), session_token (expires within 24 hours), own and foreign.
+principal (robot:pam-...), session_token (expires within 24 hours), own, foreign
+and optionally sibling (another evidence repo under the same project as own).
 Each object has project (pam-...), repo (evidence-a1 through evidence-a10), commit
 (undashed UUIDv4), path (/report.md) and sha256. Check the same objects under their
-owners separately. Permission checks can precede object existence checks.
+owners separately. For sibling isolation run both child identities with own and
+sibling reversed. For an ancestor use the child's object as own, omitting sibling.
+Permission checks can precede object existence checks.
 
 Only use short-lived synthetic pilot credentials. Neither plaintext connection
 authenticates the server. This check never grants dispatch authority or verifies
@@ -45,7 +48,9 @@ def _profile(path):
         raw = stream.read(4097)
         auth._require(len(raw) == info.st_size, "unsafe_profile")
     profile = auth._object(raw)
-    auth._require(profile.keys() == _FIELDS, "invalid_profile")
+    auth._require(profile.keys() == _FIELDS or
+                  (profile.keys() == _FIELDS | {"sibling"} and profile["sibling"] is not None),
+                  "invalid_profile")
     return profile
 
 
@@ -223,18 +228,24 @@ def _blocked(reason):
     return {"status": "blocked", "reason": reason, "dispatch_authorized": False}
 
 
-def check(runtime, *, deployment_id, principal, session_token, own, foreign):
-    """Sample the named robot's own and foreign read paths without changing grants."""
+def check(runtime, *, deployment_id, principal, session_token, own, foreign, sibling=None):
+    """Sample one positive and all supplied negative paths without changing grants."""
     try:
         targets = {"own": _validate(own), "foreign": _validate(foreign)}
         auth._require(targets["own"]["project"] != targets["foreign"]["project"], "project_mismatch")
+        if sibling is not None:
+            targets["sibling"] = _validate(sibling)
+            auth._require(targets["sibling"]["project"] == targets["own"]["project"]
+                          and targets["sibling"]["repo"] != targets["own"]["repo"],
+                          "sibling_mismatch")
         cli = _preflight(runtime, deployment_id, principal, session_token)
         pfs = {k: _sample(_pfs, cli, session_token, principal, v, k == "own")
                for k, v in targets.items()}
         s3 = dict.fromkeys(targets, "unverified")
         if _sample(_s3, None, principal, targets["own"]) == "anonymous_rejected":
             s3 = {k: _sample(_s3, session_token, principal, v) for k, v in targets.items()}
-        expected = {"own": "verified", "foreign": "forbidden"}
+        expected = dict.fromkeys(targets, "forbidden")
+        expected["own"] = "verified"
         result = _blocked("read_matrix_mismatch") if pfs != expected or s3 != expected else {
             "status": "verified", "dispatch_authorized": False}
         return {**result, "pfs": pfs, "s3": s3}

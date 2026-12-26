@@ -21,6 +21,7 @@ REPORT = b"synthetic test only"
 OWN = dict(project="pam-live-03", repo="evidence-a4", path="/report.md",
            commit="1" * 12 + "4" + "1" * 19, sha256=hashlib.sha256(REPORT).hexdigest())
 OTHER = dict(OWN, project="pam-live-02", commit="2" * 12 + "4" + "2" * 19)
+SIBLING = dict(OWN, repo="evidence-a6", commit="3" * 12 + "4" + "3" * 19)
 PROFILE = dict(deployment_id=DEPLOYMENT, principal=ROBOT, session_token=TOKEN, own=OWN, foreign=OTHER)
 VERSION = b'{"major":2,"minor":12,"micro":2}'
 ANON = b"error: no authentication token (try logging in)\n"
@@ -164,6 +165,43 @@ class NativeTests(unittest.TestCase):
             expected = ("get", "file", f"{obj['repo']}@{obj['commit']}:/report.md", "--project", obj["project"])
             self.assertEqual(self.cmds[5 + offset], (expected, True))
         self.assertEqual(self.http, [(uri(OWN), False), (uri(OWN), True), (uri(OTHER), True)])
+
+    def test_sibling_checked_directly_on_both_paths(self):
+        self.profile.write_text(json.dumps(PROFILE | {"sibling": SIBLING}))
+        self.files[SIBLING["commit"]] = (1, b"", pfs_error(SIBLING))
+        self.s3[uri(SIBLING)] = (500, None, xml(SIBLING))
+        result = self.invoke(success=True)
+        for channel in ("pfs", "s3"):
+            self.assertEqual(result[channel], {"own": "verified", "foreign": "forbidden",
+                                               "sibling": "forbidden"})
+        self.assertIn((("get", "file", f"evidence-a6@{SIBLING['commit']}:/report.md",
+                        "--project", OWN["project"]), True), self.cmds)
+        self.assertIn((uri(SIBLING), True), self.http)
+
+    def test_sibling_scope_must_be_a_distinct_owner_in_this_project(self):
+        for bad in (None, OWN, dict(SIBLING, project=OTHER["project"]),
+                    dict(SIBLING, repo=OWN["repo"]), dict(SIBLING, path="/another.md")):
+            self.profile.write_text(json.dumps(PROFILE | {"sibling": bad}))
+            self.invoke()
+        self.assertFalse(self.cmds)
+        self.assertFalse(self.http)
+
+    def test_sibling_exposure_or_missing_target_blocks_even_if_foreign_denied(self):
+        self.files[SIBLING["commit"]] = (1, b"", pfs_error(SIBLING))
+        self.s3[uri(SIBLING)] = (500, None, xml(SIBLING))
+        for channel, store, key, reply, outcome in (
+            ("pfs", self.files, SIBLING["commit"], (0, REPORT, b""), "verified"),
+            ("pfs", self.files, SIBLING["commit"], (1, b"", pfs_error(OTHER)), "unavailable"),
+            ("s3", self.s3, uri(SIBLING), (200, SIBLING["commit"], REPORT), "verified"),
+            ("s3", self.s3, uri(SIBLING), (404, None, xml(SIBLING, "NoSuchKey")), "not_found"),
+            ("s3", self.s3, uri(SIBLING), (500, None, xml(OTHER)), "unverified"),
+        ):
+            with self.subTest(channel=channel, outcome=outcome), patch.dict(store, {key: reply}):
+                result = access.check(self.root, **PROFILE, sibling=SIBLING)
+                self.assertEqual(result["status"], "blocked")
+                self.assertFalse(result["dispatch_authorized"])
+                self.assertEqual(result[channel]["foreign"], "forbidden")
+                self.assertEqual(result[channel]["sibling"], outcome)
 
     def test_sigv4_empty_get_vector(self):
         with patch.object(access, "datetime") as clock:
