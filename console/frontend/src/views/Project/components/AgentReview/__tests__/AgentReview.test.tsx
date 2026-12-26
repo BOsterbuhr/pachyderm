@@ -188,6 +188,104 @@ describe('project agent review', () => {
     expect(screen.getByText('No matching events')).toBeInTheDocument();
   });
 
+  it('shows public reasons only for the selected actor, independent of timeline search', async () => {
+    const delegated = 'Ask Capacity to check the available budget.';
+    const checked = 'The requested replicas exceed the recorded quota.';
+    const stop = 'Manager stopped work on Capacity.';
+    request.mockResolvedValueOnce(
+      page({
+        ...snapshot,
+        version: 4,
+        events: [
+          {...snapshot.events[0], summary: 'Capacity', detail: delegated},
+          {...snapshot.events[1], kind: 'complete', detail: checked},
+          {...extra, agent_id: 'a3', kind: 'decision', detail: stop},
+          {
+            ...extra,
+            seq: 4,
+            agent_id: 'a3',
+            tool: 'inspect_agent',
+            detail: '   ',
+          },
+        ],
+      }),
+    );
+    openReview();
+    const reasons = within(
+      await screen.findByRole('region', {name: 'Stated reasons'}),
+    );
+    expect(reasons.getByText('#1 · spawn_agent')).toBeVisible();
+    expect(reasons.getByText('Delegation')).toBeVisible();
+    expect(reasons.getByText(delegated)).toBeVisible();
+    expect(reasons.queryByText(checked)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), {
+      target: {value: 'unmatched'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: /capacity failed/i}));
+    expect(reasons.getByText('#2 · complete')).toBeVisible();
+    expect(reasons.getByText(checked)).toBeVisible();
+    expect(reasons.queryByText(delegated)).not.toBeInTheDocument();
+    expect(
+      reasons.queryByText('Insufficient capacity'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('No matching events')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', {name: /ticket cancelled/i}));
+    expect(reasons.getByText('No stated reasons recorded')).toBeVisible();
+    expect(reasons.queryByText(stop)).not.toBeInTheDocument();
+    expect(reasons.queryByText(checked)).not.toBeInTheDocument();
+  });
+
+  it('updates the selected actor’s reasons from a suffix and clears them on denial', async () => {
+    const first = 'Inspect the recorded quota.';
+    const latest = 'Confirm the two-replica shortfall.';
+    request
+      .mockResolvedValueOnce(
+        page({
+          ...snapshot,
+          events: [
+            snapshot.events[0],
+            {...snapshot.events[1], tool: 'pfs_get', detail: first},
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page(
+          {
+            ...suffix,
+            events: [
+              {...extra, agent_id: child.id, tool: 'complete', detail: latest},
+            ],
+          },
+          2,
+        ),
+      )
+      .mockResolvedValueOnce(reply(null, 403));
+    openReview();
+    fireEvent.click(
+      await screen.findByRole('button', {name: /capacity failed/i}),
+    );
+    const reasons = within(
+      screen.getByRole('region', {name: 'Stated reasons'}),
+    );
+    expect(reasons.getByText(first)).toBeVisible();
+    await refresh();
+    expect(reasons.getByText('#3 · complete')).toBeVisible();
+    expect(reasons.getByText(latest)).toBeVisible();
+    expect(reasons.getByText(first)).not.toBeVisible();
+    fireEvent.click(reasons.getByText('Earlier reasons (1)'));
+    expect(reasons.getByText('#2 · pfs_get')).toBeVisible();
+    expect(reasons.getByText(first)).toBeVisible();
+    expect(reasons.queryByText(child.task)).not.toBeInTheDocument();
+    await refresh();
+    expect(
+      screen.queryByRole('region', {name: 'Stated reasons'}),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(first)).not.toBeInTheDocument();
+    expect(screen.queryByText(latest)).not.toBeInTheDocument();
+  });
+
   it('resumes polls, retains earlier events and replaces all metadata', async () => {
     jest.useFakeTimers();
     const persist = jest.spyOn(Storage.prototype, 'setItem');
