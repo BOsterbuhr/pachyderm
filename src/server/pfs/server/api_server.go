@@ -151,31 +151,39 @@ func (a *apiServer) InspectRepoInTransaction(ctx context.Context, txnCtx *txncon
 	return a.inspectRepo(ctx, txnCtx, request.Repo, true)
 }
 
+// Check before lookup so an unknown name and an inaccessible one have the
+// same result. Internal transaction callers keep their own policy.
+func (a *apiServer) checkRepoMetadata(ctx context.Context, txnCtx *txncontext.TransactionContext, repo *pfs.Repo) error {
+	if !a.env.RestrictMetadata {
+		return nil
+	}
+	if repo == nil {
+		return status.Error(codes.InvalidArgument, "no repo specified")
+	}
+	if txnCtx.Username() == "" {
+		return status.Error(codes.PermissionDenied, "authenticated metadata access required")
+	}
+	allowed, err := a.hasProjectAccess(ctx, txnCtx, repo, func(project string) error {
+		return a.env.Auth.CheckProjectIsAuthorizedInTransaction(ctx, txnCtx,
+			&pfs.Project{Name: project}, auth.Permission_PROJECT_LIST_REPO)
+	})
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return status.Error(codes.PermissionDenied, "repo metadata access denied")
+	}
+	return nil
+}
+
 // InspectRepo implements the protobuf pfs.InspectRepo RPC
 func (a *apiServer) InspectRepo(ctx context.Context, request *pfs.InspectRepoRequest) (response *pfs.RepoInfo, retErr error) {
 	request.Repo.EnsureProject()
 	var repoInfo *pfs.RepoInfo
 	var size int64
 	if err := a.env.TxnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
-		if a.env.RestrictMetadata {
-			if request.Repo == nil {
-				return status.Error(codes.InvalidArgument, "no repo specified")
-			}
-			if txnCtx.Username() == "" {
-				return status.Error(codes.PermissionDenied, "authenticated metadata access required")
-			}
-			// Check before the lookup so an unknown name and an inaccessible one
-			// have the same result. Internal transaction callers keep their own policy.
-			allowed, err := a.hasProjectAccess(ctx, txnCtx, request.Repo, func(project string) error {
-				return a.env.Auth.CheckProjectIsAuthorizedInTransaction(ctx, txnCtx,
-					&pfs.Project{Name: project}, auth.Permission_PROJECT_LIST_REPO)
-			})
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				return status.Error(codes.PermissionDenied, "repo metadata access denied")
-			}
+		if err := a.checkRepoMetadata(ctx, txnCtx, request.Repo); err != nil {
+			return err
 		}
 		var err error
 		repoInfo, err = a.InspectRepoInTransaction(ctx, txnCtx, request)
@@ -336,10 +344,66 @@ func (a *apiServer) InspectCommitInTransaction(ctx context.Context, txnCtx *txnc
 	return c.CommitInfo, nil
 }
 
+// The implicit PPS spec grant is insufficient for public metadata access.
+// Validate all references before resolving a branch or starting a watch.
+func (a *apiServer) checkSpecCommitMetadata(ctx context.Context, repo *pfs.Repo, refs ...*pfs.Commit) error {
+	if !a.env.RestrictMetadata {
+		return nil
+	}
+	if repo == nil {
+		return status.Error(codes.InvalidArgument, "no repo specified")
+	}
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		branchRepo := ref.GetBranch().GetRepo()
+		if repo.Type != pfs.SpecRepoType && ref.AccessRepo().GetType() != pfs.SpecRepoType && branchRepo.GetType() != pfs.SpecRepoType {
+			continue
+		}
+		if !proto.Equal(ref.AccessRepo(), repo) || (branchRepo != nil && !proto.Equal(branchRepo, repo)) {
+			return status.Error(codes.PermissionDenied, "repo metadata access denied")
+		}
+	}
+	if repo.Type != pfs.SpecRepoType {
+		return nil
+	}
+	// An empty repo name would remove the repo filter in listCommit.
+	if repo.Name == "" || repo.GetProject().GetName() == "" {
+		return status.Error(codes.PermissionDenied, "repo metadata access denied")
+	}
+	return a.env.TxnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+		return a.checkRepoMetadata(ctx, txnCtx, repo)
+	})
+}
+
+// Reauthorize each result after a wait, without holding a transaction across
+// the wait or stream send. An unfiltered list can also return spec commits.
+func (a *apiServer) checkSpecCommitResult(ctx context.Context, repo *pfs.Repo, ci *pfs.CommitInfo) error {
+	if !a.env.RestrictMetadata {
+		return nil
+	}
+	commit := ci.GetCommit()
+	if commit.AccessRepo() == nil {
+		return status.Error(codes.PermissionDenied, "repo metadata access denied")
+	}
+	if repo.GetName() == "" {
+		repo = commit.AccessRepo()
+	}
+	return a.checkSpecCommitMetadata(ctx, repo, commit)
+}
+
 // InspectCommit implements the protobuf pfs.InspectCommit RPC
 func (a *apiServer) InspectCommit(ctx context.Context, request *pfs.InspectCommitRequest) (response *pfs.CommitInfo, retErr error) {
+	repo := request.GetCommit().AccessRepo()
+	if err := a.checkSpecCommitMetadata(ctx, repo, request.GetCommit()); err != nil {
+		return nil, err
+	}
 	c, err := a.waitForCommit(ctx, request.Commit, request.Wait)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.checkSpecCommitResult(ctx, repo, c.CommitInfo); err != nil {
 		return nil, err
 	}
 	return c.CommitInfo, nil
@@ -348,7 +412,14 @@ func (a *apiServer) InspectCommit(ctx context.Context, request *pfs.InspectCommi
 // ListCommit implements the protobuf pfs.ListCommit RPC
 func (a *apiServer) ListCommit(request *pfs.ListCommitRequest, respServer pfs.API_ListCommitServer) (retErr error) {
 	request.GetRepo().EnsureProject()
-	return a.listCommit(respServer.Context(), request.Repo, request.To, request.From, request.StartedTime, request.Number, request.Reverse, request.All, request.OriginKind, func(ci *pfs.CommitInfo) error {
+	ctx := respServer.Context()
+	if err := a.checkSpecCommitMetadata(ctx, request.GetRepo(), request.GetFrom(), request.GetTo()); err != nil {
+		return err
+	}
+	return a.listCommit(ctx, request.Repo, request.To, request.From, request.StartedTime, request.Number, request.Reverse, request.All, request.OriginKind, func(ci *pfs.CommitInfo) error {
+		if err := a.checkSpecCommitResult(ctx, request.Repo, ci); err != nil {
+			return err
+		}
 		return errors.EnsureStack(respServer.Send(ci))
 	})
 }
@@ -437,7 +508,16 @@ func (a *apiServer) DropCommitSet(ctx context.Context, request *pfs.DropCommitSe
 // SubscribeCommit implements the protobuf pfs.SubscribeCommit RPC
 func (a *apiServer) SubscribeCommit(request *pfs.SubscribeCommitRequest, stream pfs.API_SubscribeCommitServer) (retErr error) {
 	request.GetRepo().EnsureProject()
-	return a.subscribeCommit(stream.Context(), request.Repo, request.Branch, request.From, request.State, request.All, request.OriginKind, stream.Send)
+	ctx := stream.Context()
+	if err := a.checkSpecCommitMetadata(ctx, request.GetRepo(), request.GetFrom()); err != nil {
+		return err
+	}
+	return a.subscribeCommit(ctx, request.Repo, request.Branch, request.From, request.State, request.All, request.OriginKind, func(ci *pfs.CommitInfo) error {
+		if err := a.checkSpecCommitResult(ctx, request.Repo, ci); err != nil {
+			return err
+		}
+		return stream.Send(ci)
+	})
 }
 
 // ClearCommit deletes all data in the commit.
