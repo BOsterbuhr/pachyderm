@@ -12,6 +12,8 @@ import time
 from uuid import uuid4
 
 from .studio_model import ModelError
+from .chat_pps import PipelineError
+from .chat_sandbox import SandboxError
 from .studio_store import _open_private
 
 
@@ -24,7 +26,7 @@ class Stopped(Exception):
 
 
 _ID = re.compile(r"[a-f0-9]{32}")
-_ACTIVE = ("running", "queued")
+_ACTIVE = ("running", "queued", "publishing")
 _APPLICATION = 0x50414D43
 _FIELDS = "id,conversation_id,prompt,mode,created_at,finished_at,status,error,nodes"
 
@@ -64,7 +66,7 @@ def _finish(db, turn, status, error=""):
 class Chat:
     """One worker for the shared CPU model. Store no API keys or ephemeral endpoints."""
 
-    def __init__(self, directory, config, *, provider, remote, runner=None):
+    def __init__(self, directory, config, *, provider, remote, runner=None, pipeline=None, mirror=None, deployment=None):
         path = Path(directory).absolute()
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         s = path.lstat()
@@ -74,6 +76,11 @@ class Chat:
             from .chat_model import run_turn
             runner = run_turn
         self.runner = runner
+        self.pipeline = pipeline
+        self.mirror = mirror
+        self.sync_issue = False
+        self.sync_stop = threading.Event()
+        self.sync_worker = threading.Thread(target=self._sync, name="console-mirror", daemon=True)
         self.config = config
         self.provider = provider
         self.remote = remote
@@ -81,6 +88,7 @@ class Chat:
         self.scope = sha256(json.dumps([endpoint, config["model"]]).encode()).hexdigest()
         self.cv = threading.Condition()
         self.closing = False
+        self.stopping = None
         self.worker = threading.Thread(target=self._work, name="chat-worker", daemon=True)
         self.fd = _open_private(path / "chat.lock")
         self.db = None
@@ -89,21 +97,23 @@ class Chat:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ChatError("Chat is already using this directory. Open its terminal link or stop it first.") from None
-            file = path / "conversations.sqlite3"
+            file = path / ("native-conversations.sqlite3" if pipeline else "conversations.sqlite3")
             os.close(_open_private(file))
             self.db = sqlite3.connect(file.as_uri() + "?mode=rw", uri=True, check_same_thread=False)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA foreign_keys=ON")
-            self._initialize()
+            self._initialize(deployment)
             self.worker.start()
+            if self.mirror:
+                self.sync_worker.start()
         except BaseException:
             if self.db is not None:
                 self.db.close()
             os.close(self.fd)
             raise
 
-    def _initialize(self):
+    def _initialize(self, deployment):
         with self.db as db:
             app = db.execute("PRAGMA application_id").fetchone()[0]
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -124,8 +134,58 @@ class Chat:
                 db.execute("CREATE INDEX ready ON turns(status)")
             else:
                 _require((app, version) == (_APPLICATION, 1), "Unsupported chat database.")
-            for row in db.execute(f"SELECT {_FIELDS} FROM turns WHERE status IN ('queued','running')").fetchall():
-                _finish(db, _record(row), "failed", "Chat was interrupted. Send a new message to continue.")
+            if deployment is not None:
+                # Verify the destination before attempting recovery or delivering an old outbox.
+                db.execute("CREATE TABLE IF NOT EXISTS destination(deployment TEXT PRIMARY KEY)")
+                bound = db.execute("SELECT deployment FROM destination").fetchone()
+                if not bound and not db.execute("SELECT 1 FROM chats LIMIT 1").fetchone():
+                    db.execute("INSERT INTO destination VALUES(?)", (deployment,))
+                else:
+                    _require(bound and bound[0] == deployment,
+                             "This chat history is not bound to this pilot. Choose a new --data-dir.")
+            if self.mirror:
+                db.execute("CREATE TABLE IF NOT EXISTS chat_models(cid TEXT PRIMARY KEY, model TEXT NOT NULL)")
+                db.execute("""CREATE TABLE IF NOT EXISTS outbox(
+                    tid TEXT PRIMARY KEY, sequence INTEGER, model TEXT)""")
+            for row in db.execute(f"SELECT {_FIELDS} FROM turns WHERE status IN ('queued','running','publishing')").fetchall():
+                reason = ("Publication interrupted. Check the original job before sending another message."
+                          if row["status"] == "publishing" else "Chat was interrupted. Send a new message to continue.")
+                _finish(db, _record(row), "failed", reason)
+                self._notify(db, row["id"])
+
+    def _notify(self, db, tid):
+        # Enqueue in the same transaction as the state change. A newer snapshot supersedes old deltas.
+        if self.mirror:
+            db.execute("""INSERT OR REPLACE INTO outbox
+                          SELECT t.id,?,m.model FROM turns t JOIN chat_models m ON t.conversation_id=m.cid
+                          WHERE t.id=?""", (time.time_ns(), tid))
+
+    def _sync(self):
+        while True:
+            with self.cv:
+                row = self.db.execute("SELECT * FROM outbox ORDER BY sequence LIMIT 1").fetchone()
+                if row:
+                    turn = _record(self.db.execute(f"SELECT {_FIELDS} FROM turns WHERE id=?", (row["tid"],)).fetchone())
+                    cid = turn["conversation_id"]
+                    title = self.db.execute("SELECT title FROM chats WHERE id=?", (cid,)).fetchone()[0]
+            if not row:
+                if self.sync_stop.wait(0.2):
+                    # Drain a final snapshot if close raced this poll.
+                    with self.cv:
+                        if not self.db.execute("SELECT 1 FROM outbox").fetchone():
+                            return
+                continue
+            try:
+                data = dict(id=cid, title=title, model=row["model"], sequence=row["sequence"], turn=turn)
+                self.mirror.post(json.dumps(data, ensure_ascii=False).encode())
+                with self.cv, self.db as db:
+                    db.execute("DELETE FROM outbox WHERE tid=? AND sequence=?", (row["tid"], row["sequence"]))
+                self.sync_issue = False
+                self.sync_stop.wait(0.2)
+            except Exception:
+                self.sync_issue = True
+                if self.sync_stop.wait(2):
+                    return
 
     def close(self):
         with self.cv:
@@ -135,6 +195,10 @@ class Chat:
         with self.cv, self.db as db:
             for row in db.execute(f"SELECT {_FIELDS} FROM turns WHERE status IN ('queued','running')").fetchall():
                 _finish(db, _record(row), "cancelled")
+                self._notify(db, row["id"])
+        if self.mirror:
+            self.sync_stop.set()
+            self.sync_worker.join()
         self.db.close()
         os.close(self.fd)
 
@@ -142,7 +206,8 @@ class Chat:
         with self.cv:
             rows = self.db.execute("""SELECT id,title,updated_at,status FROM chats
                                       WHERE scope=? ORDER BY updated_at DESC""", (self.scope,))
-            return dict(model=self.config["model"], provider=self.provider, remote=self.remote,
+            return dict(model=self.config["model"], provider=self.provider, remote=self.remote, native=bool(self.pipeline),
+                        sync_issue=self.sync_issue,
                         conversations=[dict(row) for row in rows])
 
     def _chat(self, cid):
@@ -161,7 +226,7 @@ class Chat:
     def submit(self, body):
         _require(body.keys() == {"key", "conversation_id", "prompt", "mode"})
         key, cid, mode, prompt = (body[k] for k in ("key", "conversation_id", "mode", "prompt"))
-        _require(type(key) is str and _ID.fullmatch(key) and mode in ("auto", "team", "direct"))
+        _require(type(key) is str and _ID.fullmatch(key) and mode in ("auto", "team", "direct", "code"))
         _require(_text(prompt, 4000), "Enter a message of 1 to 4,000 characters.")
         _require(cid is None or type(cid) is str and _ID.fullmatch(cid))
         digest = sha256(json.dumps([self.scope, cid, prompt, mode]).encode()).hexdigest()
@@ -178,6 +243,8 @@ class Chat:
                 cid = uuid4().hex
                 title = " ".join(prompt.split())[:72]
                 db.execute("INSERT INTO chats VALUES(?,?,?,?,'queued')", (cid, self.scope, title, now))
+                if self.mirror:
+                    db.execute("INSERT INTO chat_models VALUES(?,?)", (cid, self.config["model"]))
             else:
                 _require(self._chat(cid)["status"] not in _ACTIVE, "Wait for the current answer or stop it first.")
                 db.execute("UPDATE chats SET status='queued',updated_at=? WHERE id=?", (now, cid))
@@ -189,6 +256,7 @@ class Chat:
             db.execute("""INSERT INTO turns(id,conversation_id,request_key,digest,prompt,mode,created_at,status,nodes)
                           VALUES(?,?,?,?,?,?,?,'queued',?)""",
                        (tid, cid, key, digest, prompt, mode, now, json.dumps([node])))
+            self._notify(db, tid)
             self.cv.notify()
             return self.detail(cid)
 
@@ -199,8 +267,14 @@ class Chat:
             row = db.execute(f"SELECT {_FIELDS} FROM turns WHERE conversation_id=? AND id=?",
                              (cid, body["turn_id"])).fetchone()
             _require(row, "Turn unavailable.")
-            if row["status"] in _ACTIVE:
+            _require(row["status"] != "publishing", "Publication has started. Follow the job in Console.")
+            last = json.loads(row["nodes"])[-1]
+            if last["id"].endswith(":sandbox") and last["status"] == "running":
+                # Keep the turn active until run_python has verified removal or raised an error.
+                self.stopping = row["id"]
+            elif row["status"] in _ACTIVE:
                 _finish(db, _record(row), "cancelled")
+                self._notify(db, row["id"])
             return self.detail(cid)
 
     def _take(self):
@@ -214,10 +288,12 @@ class Chat:
             db.execute("UPDATE chats SET status='running' WHERE id=?", (cid,))
             rows = db.execute("""SELECT prompt,nodes FROM turns WHERE conversation_id=? AND status='completed'
                                  ORDER BY rowid DESC LIMIT 6""", (cid,)).fetchall()
+            self._notify(db, turn["id"])
             history = []
             for old in reversed(rows):
                 history.append(dict(role="user", content=old["prompt"]))
-                history.append(dict(role="assistant", content=json.loads(old["nodes"])[-1]["text"]))
+                history.append(dict(role="assistant", content=next(n["text"] for n in json.loads(old["nodes"])
+                                                                  if n["id"].endswith(":answer"))))
             return turn, history
 
     def _work(self):
@@ -238,11 +314,11 @@ class Chat:
         last_save = 0
 
         def active():
-            return self.db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0] == "running"
+            return self.db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0] in ("running", "publishing")
 
         def check():
             with self.cv:
-                if self.closing or not active():
+                if self.closing or self.stopping == tid or not active():
                     raise Stopped()
                 if time.monotonic() >= deadline:
                     raise ModelError("Turn timed out. Try a shorter request.")
@@ -253,8 +329,10 @@ class Chat:
                 check()
                 if kind == "start":
                     # Only the harness assigns IDs. A parent must already be complete in this turn.
-                    _require(nid not in nodes and nid in ("plan", "s1", "s2", "s3", "answer"))
-                    _require(all(n["status"] == "completed" for n in nodes.values()) and "answer" not in nodes)
+                    _require(nid not in nodes and nid in ("plan", "s1", "s2", "s3", "coder", "sandbox", "answer"))
+                    # A failed program is still a completed invocation with a result to explain.
+                    _require(all(n["status"] == "completed" or (key == "sandbox" and n["status"] == "failed")
+                                 for key, n in nodes.items()) and "answer" not in nodes)
                     parents = data["parents"] or ["input"]
                     _require(all(p in nodes for p in parents) and len(set(parents)) == len(parents))
                     node = _node(tid + ":" + nid, data["label"], data["task"],
@@ -271,10 +349,13 @@ class Chat:
                             return
                     else:
                         _require(kind == "done" and node["text"].strip())
-                        node.update(status="completed", finished_at=time.time(),
+                        if nid == "sandbox":
+                            node["exit_code"] = data["exit_code"]
+                        node.update(status="failed" if node.get("exit_code") else "completed", finished_at=time.time(),
                                     input_tokens=data["input_tokens"], output_tokens=data["output_tokens"])
                 with self.db as db:
                     db.execute("UPDATE turns SET nodes=? WHERE id=?", (json.dumps(turn["nodes"]), tid))
+                    self._notify(db, tid)
                 last_save = time.monotonic()
 
         try:
@@ -282,13 +363,50 @@ class Chat:
                         config=self.config, emit=emit, check=check)
             check()
             _require("answer" in nodes and nodes["answer"]["status"] == "completed")
-            status, error = "completed", ""
+            if self.pipeline:
+                self._publish(turn, check)
+            if code := nodes.get("sandbox", {}).get("exit_code"):
+                status, error = "failed", f"Python exited with code {code}. See the sandbox output."
+            else:
+                status, error = "completed", ""
         except Stopped:
             status, error = "cancelled", ""
-        except ModelError as exc:
+        except (ModelError, SandboxError, PipelineError) as exc:
             status, error = "failed", str(exc)
         except Exception:
             status, error = "failed", "The turn failed. Check the model connection and try again."
         with self.cv, self.db as db:
+            self.stopping = None
             if active():
                 _finish(db, turn, status, error)
+                self._notify(db, tid)
+
+    def _publish(self, turn, check):
+        tid, cid = turn["id"], turn["conversation_id"]
+        # Fence cancellation and persist publication intent before any native mutation.
+        with self.cv, self.db as db:
+            check()
+            packet = dict(conversation_id=cid, turn_id=tid, model=self.config["model"], mode=turn["mode"],
+                          prompt=turn["prompt"], nodes=turn["nodes"])
+            payload = json.dumps(packet, ensure_ascii=False, sort_keys=True).encode()
+            node = _node(tid + ":pipeline", "Native pipeline", "Publish the turn and verify the PPS output.",
+                         [tid + ":answer"], time.time())
+            turn["nodes"].append(node)
+            db.execute("UPDATE turns SET status='publishing',nodes=? WHERE id=?", (json.dumps(turn["nodes"]), tid))
+            db.execute("UPDATE chats SET status='publishing',updated_at=? WHERE id=?", (time.time(), cid))
+            self._notify(db, tid)
+
+        def progress(message, native):
+            with self.cv, self.db as db:
+                node["text"] += ("\n" if node["text"] else "") + message
+                node["native"] = dict(native)
+                db.execute("UPDATE turns SET nodes=? WHERE id=?", (json.dumps(turn["nodes"]), tid))
+                self._notify(db, tid)
+
+        try:
+            node["native"] = self.pipeline.publish(cid, tid, payload, progress)
+            node.update(status="completed", finished_at=time.time())
+        except PipelineError:
+            raise
+        except Exception:
+            raise PipelineError("Publication unconfirmed. Inspect the native commit and job before retrying.") from None

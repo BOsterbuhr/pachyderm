@@ -1,5 +1,5 @@
 """Single-project Console control plane and one bounded local inference worker."""
-from contextlib import closing
+from contextlib import closing, ExitStack
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,11 +22,13 @@ _ALLOWED = re.compile(r"/(?:state|agents|agents/[a-f0-9]{32}/(?:run|delete)|runs
                       r"(?:/(?:pause|resume|cancel|approve|reject|rerun))?)")
 
 
-def authorize(token):
+def authorize(token, *, conversations=False):
     """The live Authorize RPC binds the current user's token to one exact permission."""
     if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
         return None
-    body = dict(resource=dict(type="PROJECT", name=PROJECT), permissions=["PROJECT_LIST_REPO"])
+    project = "pam-chat" if conversations else PROJECT
+    permissions = ["PROJECT_LIST_REPO", "REPO_READ"] if conversations else ["PROJECT_LIST_REPO"]
+    body = dict(resource=dict(type="PROJECT", name=project), permissions=permissions)
     try:
         with closing(http.client.HTTPConnection("pam-console-http", 1659, timeout=4)) as client:
             client.request("POST", "/api/auth_v2.API/Authorize", json.dumps(body), {
@@ -36,9 +38,9 @@ def authorize(token):
                     return None
                 result = _json(response.read(8193))
         if (result.get("authorized") is True and result.get("principal") == OWNER
-                and result.get("satisfied") == ["PROJECT_LIST_REPO"] and result.get("missing") == []):
+                and sorted(result.get("satisfied") or []) == sorted(permissions) and result.get("missing") == []):
             return OWNER
-    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+    except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException):
         pass
     return None
 
@@ -195,7 +197,8 @@ class Studio:
 class StudioHTTP(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, studio):
+    def __init__(self, port, studio, mirror=None):
+        self.mirror = mirror
         self.studio = studio
         self.workers = []
         super().__init__(("127.0.0.1", port), Handler)
@@ -226,7 +229,9 @@ class Handler(BaseHTTPRequestHandler):
             ready = all(w.is_alive() for w in self.server.workers)
             return self._reply(200 if ready else 503, {"healthy": ready})
         route = self.path.removeprefix(PREFIX)
-        if self.path == route or not _ALLOWED.fullmatch(route):
+        conversation = (self.command == "GET" and self.server.mirror is not None
+                        and re.fullmatch("/conversations(?:/([a-f0-9]{32}))?", route))
+        if self.path == route or not (conversation or _ALLOWED.fullmatch(route)):
             return self._reply(404, {"error": "Unknown endpoint."})
         try:
             if (len(self.headers.get_all("authn-token", [])) != 1
@@ -247,10 +252,12 @@ class Handler(BaseHTTPRequestHandler):
             body = _json(self.rfile.read(size)) if size else None
             if size and type(body) is not dict:
                 raise ValueError
-            owner = authorize(self.headers["authn-token"])
+            owner = (authorize(self.headers["authn-token"], conversations=True) if conversation
+                     else authorize(self.headers["authn-token"]))
             if owner != OWNER:
                 raise PermissionError
-            result = self.server.studio.request(owner, route, body)
+            result = (self.server.mirror.read(conversation[1]) if conversation
+                      else self.server.studio.request(owner, route, body))
         except PermissionError:
             return self._reply(403, {"error": "Sign in with an authorized project account."})
         except StudioError as error:
@@ -274,9 +281,15 @@ def main():
                   astra_url="https://api.openai.com/v1/chat/completions", astra_model="gpt-6.3-astra",
                   astra_key=key.read_text().strip() if key.exists() else "")
     native = StudioNative(Path("/usr/local/bin/pachctl"), Path("/native"))
-    with closing(StudioStore(data / "studio.db")) as store:
+    with closing(StudioStore(data / "studio.db")) as store, ExitStack() as stack:
+        mirror = None
+        ingress_key = Path("/chat-ingress/key")
+        if ingress_key.exists():
+            from .chat_console import ingress
+            bridge = stack.enter_context(ingress(data / "conversations.db", ingress_key.read_text().strip()))
+            mirror = bridge.mirror
         studio = Studio(store, native, config)
-        with StudioHTTP(18449, studio) as http:
+        with StudioHTTP(18449, studio, mirror) as http:
             for target in (studio.work, studio.schedules):
                 thread = threading.Thread(target=target, daemon=True)
                 http.workers.append(thread)
