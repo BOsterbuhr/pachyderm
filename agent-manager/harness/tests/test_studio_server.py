@@ -102,6 +102,27 @@ class StudioServerTests(unittest.TestCase):
         self.assertIn("access", run["error"])
         self.native.publish.assert_not_called()
 
+    def test_pause_and_changed_grant_just_before_publication(self):
+        route = self.queue(approval=False)
+        finish = self.store.finish
+        transitions = []
+
+        def interrupt(run_id, status, error=""):
+            if status == "publishing":
+                # Console access still works but the worker's exact project grant has changed.
+                transitions.append(self.post(route + "/pause")["status"])
+                self.native.permitted.return_value = False
+                transitions.append(self.post(route + "/resume")["status"])
+            return finish(run_id, status, error)
+
+        with patch.object(self.store, "finish", interrupt):
+            self.studio.execute(self.store.take())
+        self.assertEqual(transitions, ["paused", "running"])
+        self.native.publish.assert_not_called()
+        run = self.request(route)
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("access", run["error"])
+
     def test_poll_and_cancel_during_output(self):
         route = self.queue(approval=False)
         observations = []
