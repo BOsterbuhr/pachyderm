@@ -71,6 +71,32 @@ class ChatStoreTests(unittest.TestCase):
             self.assertEqual(self.calls[-1][1], [{"role": "user", "content": text},
                                                   {"role": "assistant", "content": "reply " + text}])
 
+    def test_llama_history_survives_port_and_key_rotation_and_stays_model_specific(self):
+        llama = dict(model="llama-3.1-8b-instruct", endpoint="http://127.0.0.1:3210/v1/chat/completions",
+                     local_llama=True, local_qwen=False, key="ephemeral-session-key")
+        with closing(self.chat(LOCAL)) as chat:
+            old = chat.submit(message("earlier"))["id"]
+            wait(chat, old)
+        with closing(self.chat(llama)) as chat:
+            self.assertEqual(chat.state()["conversations"], [])
+            cid = chat.submit(message("new session"))["id"]
+            wait(chat, cid)
+        db = (self.path / "conversations.sqlite3").read_bytes()
+        self.assertNotIn(llama["key"].encode(), db)
+        self.assertNotIn(llama["endpoint"].encode(), db)
+        rotated = dict(llama, endpoint="http://127.0.0.1:6543/v1/chat/completions", key="new-session-key")
+        with closing(self.chat(rotated)) as chat:
+            self.assertEqual([item["id"] for item in chat.state()["conversations"]], [cid])
+            chat.submit(message("continue", cid))
+            self.assertEqual(wait(chat, cid)["status"], "completed")
+            self.assertEqual(self.calls[-1][1][-1]["content"], "reply new session")
+        with closing(self.chat(dict(llama, local_llama=False))) as chat:
+            self.assertEqual(chat.state()["conversations"], [])
+            with self.assertRaises(ChatError):
+                chat.detail(cid)
+        with closing(self.chat(LOCAL)) as chat:
+            self.assertEqual([item["id"] for item in chat.state()["conversations"]], [old])
+
     def test_scope_pin_duplicate_lock_and_private_storage(self):
         with closing(self.chat()) as chat:
             cid = chat.submit(message("local only"))["id"]

@@ -15,6 +15,9 @@ from unittest.mock import Mock, call, patch
 from pach_harness import chat
 
 
+LLAMA = "llama-3.1-8b-instruct"
+
+
 class ShellLauncherTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -112,8 +115,68 @@ class LauncherTests(unittest.TestCase):
                     calls.append(call("service/pachyderm-proxy", 8080, "4000"))
                 self.assertEqual(forward.call_args_list, calls)
 
-    def test_no_ambient_model_key_sent_to_pilot_and_cleanup(self):
+    def test_default_and_named_llama_use_only_the_managed_endpoint_and_session_key(self):
+        endpoint = "http://127.0.0.1:19001/v1/chat/completions"
+        self.args.endpoint = None
+        for model, runtime, limit in ((None, None, None), (LLAMA, self.root, 2048)):
+            self.args.model, self.args.runtime, self.args.code_tokens = model, runtime, limit
+            with self.subTest(model=model), patch.object(chat, "_llama") as llama, \
+                    patch.object(chat, "_tunnel") as tunnel:
+                proc = object()
+                llama.return_value.__enter__.return_value = proc, endpoint, "ephemeral"
+                with ExitStack() as stack:
+                    config, _, remote, process = chat._profile(self.args, stack)
+                    self.assertIs(process, proc)
+                    self.assertFalse(remote)
+                    self.assertTrue(config["local_llama"])
+                    self.assertFalse(config["local_qwen"])
+                    self.assertEqual(config["model"], LLAMA)
+                    self.assertEqual(config["endpoint"], endpoint)
+                    self.assertEqual(config["key"], "ephemeral")
+                    self.assertNotIn("synthetic-key", str(config))
+                    self.assertEqual(config["code_tokens"], limit or 4096)
+                llama.assert_called_once_with(Path(runtime) if runtime else chat._DEFAULT_DATA.parent)
+                llama.return_value.__exit__.assert_called_once()
+                tunnel.assert_not_called()
+
+    def test_ctrl_c_leaves_managed_model_context_and_keeps_session_key_private(self):
         self.args.endpoint = self.args.model = None
+        self.args.no_open = True
+        with patch.object(chat, "_llama") as llama, \
+                patch.object(chat.ChatHTTP, "handle_request", side_effect=KeyboardInterrupt) as handle:
+            proc = Mock()
+            proc.poll.return_value = None
+            llama.return_value.__enter__.return_value = (
+                proc, "http://127.0.0.1:19001/v1/chat/completions", "private-session-key")
+            self.assertEqual(chat.serve(self.args), 0)
+            handle.assert_called_once()
+            llama.return_value.__exit__.assert_called_once()
+        self.assertNotIn("private-session-key", self.output.getvalue())
+        self.assertNotIn("synthetic-key", self.output.getvalue())
+
+    def test_missing_llama_never_falls_back_or_opens_chat(self):
+        self.args.endpoint = self.args.model = None
+        with patch.object(chat, "_llama") as llama, patch.object(chat, "_tunnel") as tunnel, \
+                patch.object(chat.webbrowser, "open_new_tab") as open_tab:
+            llama.return_value.__enter__.side_effect = chat.ChatError("Local model unavailable")
+            self.assertEqual(chat.serve(self.args), 2)
+            open_tab.assert_not_called()
+            tunnel.assert_not_called()
+        self.assertIn("Local model unavailable", self.output.getvalue())
+        self.assertNotIn("synthetic-key", self.output.getvalue())
+
+    def test_explicit_endpoint_overrides_managed_model_name(self):
+        self.args.model = LLAMA
+        with ExitStack() as stack, patch.object(chat, "_llama") as llama:
+            config, _, _, process = chat._profile(self.args, stack)
+            llama.assert_not_called()
+            self.assertIsNone(process)
+            self.assertFalse(config.get("local_llama"))
+            self.assertEqual(config["endpoint"], self.args.endpoint)
+            self.assertEqual(config["code_tokens"], 512)
+
+    def test_explicit_qwen_preserves_pilot_budget_and_cleanup_without_ambient_key(self):
+        self.args.endpoint, self.args.model = None, "qwen-local"
         with patch.object(chat, "_tunnel") as tunnel:
             tunnel.return_value.__enter__.return_value = object(), "http://127.0.0.1:9001/v1/chat/completions"
             with ExitStack() as stack:
@@ -129,10 +192,11 @@ class LauncherTests(unittest.TestCase):
             self.args.code_tokens = 4096
             self.assertEqual(chat._profile(self.args, stack)[0]["code_tokens"], 4096)
         self.args.endpoint = self.args.model = None
-        with patch.object(chat, "_tunnel") as tunnel:
+        with patch.object(chat, "_tunnel") as tunnel, patch.object(chat, "_llama") as llama:
             for value in (0, 127, 4097):
                 self.args.code_tokens = value
                 self.assertEqual(chat.serve(self.args), 2)
+            llama.assert_not_called()
             tunnel.assert_not_called()
         self.assertIn("--code-tokens", self.output.getvalue())
 
