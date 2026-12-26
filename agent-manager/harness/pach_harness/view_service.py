@@ -233,13 +233,16 @@ class ViewServer(dispatch_server.DispatchServer):
             raise PermissionError
         return project, name
 
+    def _snapshot_feed(self, project):
+        return native_console._open_feed(self._runtime, project, host_step=self._host_step)
+
     def snapshot(self, connection, token):
         """Bind the pinned Console backend and actual native user independently."""
         if not self.console_proxy or not re.fullmatch("[a-f0-9]{32}", token):
             raise PermissionError
         scope = self._observer(connection)
         project = scope[0]
-        feed, run, _ = native_console._open_feed(self._runtime, project, host_step=self._host_step)
+        feed, run, _ = self._snapshot_feed(project)
         view = feed.read(run, token)
         if (view["project"], view["tenant"], view["run_id"]) != (project, "synthetic", run):
             raise PermissionError

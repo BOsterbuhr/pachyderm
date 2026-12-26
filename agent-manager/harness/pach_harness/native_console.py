@@ -39,8 +39,18 @@ def _export(directory, version, html):
     return dest.name
 
 
+def _workstation(root):
+    local_login.PilotCluster(root, "pam-d-0000000000")
+    return root / "bin/pachctl"
+
+
 def _open_feed(root, project, *, host_step):
-    """Open a read-only case without consulting any saved operator session."""
+    """Open a read-only case after checking the local Kubernetes release."""
+    return _case_feed(root, project, host_step=host_step, client=_workstation)
+
+
+def _case_feed(root, project, *, host_step, client):
+    """A trusted launcher selects the client. Always check the live cluster and auth."""
     _require(type(host_step) is bool and native_dispatch._TREE.fullmatch(project), "invalid_profile")
     native, case = root / "native", root / project
     for directory in (root, native, case):
@@ -49,8 +59,7 @@ def _open_feed(root, project, *, host_step):
     policy = native / f"{project}-review.json"
     for path in (db, policy):
         _owned(path, stat.S_ISREG, 0o600)
-    cli = root / "bin/pachctl"
-    local_login.PilotCluster(root, "pam-d-0000000000")
+    cli = client(root)
     pin = native_pilot._private(native / "cluster.json")
     local_login._cluster(cli, pin)
     pach_auth._read(cli, "auth", "whoami")  # Anonymous calls must fail on this server.
