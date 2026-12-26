@@ -5,15 +5,20 @@ It admits runs with create_review_tree. Never accept these settings, a subject
 string or a Principal from a request. Expose only read methods to observers.
 """
 
+import argparse
 from contextlib import closing
+from dataclasses import asdict
+import json
 from pathlib import Path
 import sqlite3
+import sys
+from tempfile import TemporaryDirectory
 
 from .archive import _check_agents, _public
 from .console import render
 from .models import parse_json
 from .native_identity import Principal, _LABEL, _mapping
-from .store import _APP_ID
+from .store import Store, _APP_ID
 from .tree import AgentTree, MAX_TURNS
 
 
@@ -120,3 +125,55 @@ class ReviewFeed:
         """Export a full offline copy. Later revocation blocks only new requests."""
         view = self.read(run_id, credential, expected_version=expected_version)
         return render(view, observer=True)
+
+
+def _demo(root, after, console):
+    """One synthetic run and one in-process session, isolated from any real store."""
+    from .tree_fixture import GOAL, TreeFixture
+
+    actor = Principal("demo-observer", "synthetic", "pam-demo", "observer", "robot:demo")
+    policy, db = root / "policy.json", root / "demo.sqlite"
+    policy.write_text(json.dumps(dict(schema=1, principals=[asdict(actor)], revoked=[])))
+    with closing(Store(db)) as store:
+        tree = create_review_tree(store, GOAL, "demo", tenant=actor.tenant, project=actor.project)
+        tree.run(TreeFixture())
+
+    session = object()
+
+    def authenticate(credential, *, tenant, project, role):
+        if credential is not session or (tenant, project, role) != (actor.tenant, actor.project, actor.role):
+            raise PermissionError
+        return actor
+
+    feed = ReviewFeed(db, policy, authenticate)
+    view = feed.read(tree.run_id, session, after=after)
+    if console:
+        html = feed.console(tree.run_id, session, expected_version=view["version"])
+        with console.open("x", encoding="utf-8") as stream:
+            stream.write(html)
+    return view
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Inspect a new synthetic run with a simulated observer. No live login or cluster.",
+        allow_abbrev=False)
+    parser.add_argument("--demo", action="store_true", required=True, help="Run the offline example")
+    parser.add_argument("--after", type=int, default=0, help="Show events after this example version")
+    parser.add_argument("--console", type=Path, help="Save the complete read-only tree to a new HTML file")
+    args = parser.parse_args(argv)
+    try:
+        with TemporaryDirectory() as directory:
+            view = _demo(Path(directory), args.after, args.console)
+    except FileExistsError:
+        print("Choose a new output path for the Console.", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, sqlite3.Error):
+        print("Review unavailable. Check the event version and output path.", file=sys.stderr)
+        return 2
+    print(json.dumps(view, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

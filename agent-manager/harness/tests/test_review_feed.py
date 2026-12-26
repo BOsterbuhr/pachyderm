@@ -4,6 +4,8 @@ from contextlib import closing
 from dataclasses import asdict, replace
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
@@ -166,3 +168,36 @@ class FeedTests(unittest.TestCase):
         self.publish(revoked=[READER.subject])
         with self.assertRaises(PermissionError):
             self.feed.console(self.run, self.session)
+
+
+class DemoTests(unittest.TestCase):
+    def invoke(self, *args, expected=0):
+        command = [sys.executable, "-B", "-S", "-W", "error", "-m", "pach_harness.review_feed",
+                   "--demo", *args]
+        result = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], text=True,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        if expected:
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("Traceback", result.stderr)
+        else:
+            return json.loads(result.stdout)
+
+    def test_partial_event_response_and_pinned_full_export(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "tree.html"
+        view = self.invoke("--after", "1", "--console", str(path))
+        self.assertEqual(view["mode"], "simulation")
+        self.assertEqual(len(view["agents"]), 6)
+        self.assertEqual(view["events"][0]["seq"], 2)
+        self.assertEqual(view["events"][-1]["seq"], view["version"])
+        self.assertIn("HOLD", view["agents"][0]["result"])
+        html = path.read_text()
+        self.assertIn(view["run_id"], html)
+        self.assertIn('"seq":1,', html)
+        self.invoke("--console", str(path), expected=2)
+        self.assertEqual(path.read_text(), html)
+
+    def test_no_arbitrary_subject_checkpoint_or_future_cursor(self):
+        self.invoke("--subject", "caller", expected=2)
+        self.invoke("--db", "other.sqlite", expected=2)
+        self.invoke("--after", "999", expected=2)
