@@ -81,6 +81,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)
     chat = commands.add_parser("chat", help="open a live conversation and agent DAG in your browser")
+    chat.add_argument("--local-only", action="store_true", help="keep chats off PFS and Console")
+    chat.add_argument("--runtime", help="operator runtime directory with the pam-chat publisher")
     chat.add_argument("--port", type=int, default=0, help="browser port on 127.0.0.1 (default: automatic)")
     chat.add_argument("--no-open", action="store_true", help="print the private URL without opening a browser")
     chat.add_argument("--data-dir", help="private chat history directory (default: .runtime/chat)")
