@@ -1,9 +1,13 @@
 """Checks for release at the trusted host and the native job boundary."""
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
 
-from pach_harness.broker_step import TASK
+from pach_harness.broker_step import TASK, _verify
 from pach_harness.dispatch_pach import RegistrationPach
+from pach_harness.dispatch_store import DispatchStore
 from pach_harness.live_pach import PachError, _encode, _json
 
 if __package__:
@@ -77,6 +81,99 @@ class DispatchTests(unittest.TestCase):
                 used.recover_release(binding, packet, proof)
         with self.assertRaises(PachError):
             client.submit(TASK, lambda *args: None)
+
+    def test_recover_lost_release_reply_after_host_and_ledger_restart(self):
+        commit = self.submit(TASK)
+        binding = self.client.dispatch
+        packet = _json(self.cluster.files["tasks@" + commit][1])
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        path = directory / "dispatch.sqlite"
+        journal = directory / "native.json"
+        deliveries = []
+
+        def save(native):
+            self.assertNotIn("delivery_id", native)
+            self.assertEqual(store.inspect(binding)["state"], "reserved")
+            journal.write_bytes(_encode(native))
+            # Even nested mutations by the callback must not change the release.
+            native["output"].clear()
+
+        def manager(action, body):
+            if action == "inspect":
+                return store.inspect(body)
+            self.assertEqual(action, "release")
+            self.assertEqual(_json(journal.read_bytes())["output"], body["receipt"])
+            result = store.release(**body)
+            deliveries.append(result["delivery_id"])
+            if len(deliveries) == 1:
+                raise PachError("Lost reply")
+            return result
+
+        with closing(DispatchStore(path)) as store:
+            store.bind(binding)
+            receipt = store.register(binding)
+            self.cluster.files["review-notes@" + commit] = ("/receipt.json", _encode(receipt))
+            self.client.manager = manager
+            with self.assertRaisesRegex(PachError, "Lost reply"):
+                self.client.verify_and_release(before_release=save)
+
+        with closing(DispatchStore(path)) as store:
+            client = RegistrationPach(project=PROJECT, manager=manager, pachctl="pachctl")
+            client._cmd = self.cluster
+            native = _json(journal.read_bytes())
+            recovered = client.recover_release(binding, packet, native, unconfirmed=True)
+            self.assertEqual(deliveries, [deliveries[0], deliveries[0]])
+            self.assertEqual(recovered, dict(native, delivery_id=deliveries[0]))
+            self.assertEqual(store.inspect(binding), dict(
+                state="released", reservations=1, deliveries=1, claims=0, receipt=receipt))
+            self.assertEqual(self.cluster.commands.count(("start", "commit")), 1)
+
+    def test_journal_failure_prevents_release_and_invalid_pps_prevents_journal(self):
+        self.submit(TASK)
+        save = Mock(side_effect=OSError("Journal unavailable"))
+        with patch.dict(self.cluster.output_changes, direct_provenance=[]):
+            with self.assertRaises(PachError):
+                self.client.verify_and_release(before_release=save)
+        save.assert_not_called()
+        with self.assertRaises(OSError):
+            self.client.verify_and_release(before_release=save)
+        save.assert_called_once()
+        self.assertNotIn("release", self.history)
+
+    def test_unconfirmed_requires_exact_native_proof_and_explicit_mode(self):
+        binding, packet, proof = self.released()
+        native = dict(proof)
+        del native["delivery_id"]
+        with self.assertRaises(PachError):
+            _verify(binding, native)
+        for value, mode in ((native, False), (native, 1), (proof, True), (None, True), ({}, True),
+                            (dict(native, delivery_id=None), True), (dict(native, job="b"*32), True),
+                            (dict(native, pipeline_version=True), True), (dict(native, output={}), True)):
+            with self.subTest(value=value, mode=mode):
+                client = self.fresh_client()
+                with self.assertRaises(PachError):
+                    client.recover_release(binding, packet, value, unconfirmed=mode)
+                client.manager.assert_not_called()
+        self.assertEqual(self.cluster.commands, [])
+
+    def test_unconfirmed_refuses_reserved_or_claimed_without_releasing(self):
+        binding, packet, native = self.released()
+        del native["delivery_id"]
+        for state in (dict(self.state, state="reserved", deliveries=0),
+                      dict(self.state, state="claimed", claims=1)):
+            client = self.fresh_client(replies=[state])
+            with self.assertRaises(PachError):
+                client.recover_release(binding, packet, native, unconfirmed=True)
+            client.manager.assert_called_once_with("inspect", binding)
+        self.assertEqual(self.cluster.commands, [])
+
+    def test_unconfirmed_still_requires_a_valid_delivery_response(self):
+        binding, packet, native = self.released()
+        del native["delivery_id"]
+        for reply in (dict(state="released"), dict(self.reply, delivery_id="invalid")):
+            client = self.fresh_client(replies=[self.state, self.state, reply])
+            with self.assertRaises(PachError):
+                client.recover_release(binding, packet, native, unconfirmed=True)
 
     def test_stopped_pipeline_only_permitted_on_recovery_without_revision_drift(self):
         material = self.released()

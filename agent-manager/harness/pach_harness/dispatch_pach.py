@@ -108,7 +108,8 @@ class RegistrationPach(LivePach):
         _require(_encode(receipt) == expected, "Mismatched reservation")
         return "/receipt.json", (len(expected), _sha(expected))
 
-    def verify_and_release(self):
+    def verify_and_release(self, *, before_release=None):
+        """Persist a detached native proof, when requested, before contacting the outbox."""
         with self._lock:
             request = self.dispatch
             commit = request["input_commit"]
@@ -116,22 +117,28 @@ class RegistrationPach(LivePach):
             _require(revision == request["spec_commit"], "Revision changed")
             self._read("tasks", commit, "/task.json", self._bindings["tasks", commit])
             proof = self.wait(commit)
+            if before_release is not None:
+                before_release(_json(_encode(proof)))
             result = self.manager("release", dict(binding=request, receipt=proof["output"]))
             _require(result.get("state") == "released", "Release unconfirmed")
             return dict(proof, delivery_id=_id(result.get("delivery_id")))
 
-    def recover_release(self, binding, packet, proof):
-        """Recheck a saved release on a fresh host, without submitting or claiming work."""
-        from .broker_step import _verify
+    def recover_release(self, binding, packet, proof, *, unconfirmed=False):
+        """Recheck an existing release. Only a pre-release journal lacks the delivery ID."""
+        from .broker_step import _verify, _verify_native
 
         with self._lock:
             _require(self._spec_id is None and self._dispatch is None and self._recovery_state is None
                      and not self._bindings and not self._blocked, "Recovery requires a fresh client")
             try:
-                request, reservation, _ = _verify(binding, proof)
+                _require(type(unconfirmed) is bool, "Expected a boolean recovery mode")
+                if unconfirmed:
+                    request, reservation = _verify_native(binding, proof)
+                else:
+                    request, reservation, _ = _verify(binding, proof)
                 _require(request["project"] == self.project, "Wrong recovery project")
                 expected = _encode(proof)
-                # _verify reconstructs the canonical packet and pins its digest to TASK.
+                # _verify_native reconstructs the canonical packet and pins its digest to TASK.
                 raw = _encode(packet)
                 _require(_sha(raw) == request["packet_sha256"], "Wrong recovery packet")
                 self._recovery_state = _encode(dict(
@@ -142,7 +149,11 @@ class RegistrationPach(LivePach):
                 self._dispatch = request
                 self._bindings["tasks", request["input_commit"]] = (len(raw), request["packet_sha256"])
                 verified = self.verify_and_release()
-                _require(_encode(verified) == expected, "Release changed during recovery")
+                _verify(request, verified)
+                observed = dict(verified)
+                if unconfirmed:
+                    del observed["delivery_id"]
+                _require(_encode(observed) == expected, "Release changed during recovery")
                 self._inspect(request)
                 return verified
             finally:

@@ -19,7 +19,7 @@ print(json.dumps(dict(decision="HOLD" if shortfall else "PASS", shortfall_m=shor
 """
 
 
-def _verify(binding, proof):
+def _verify_native(binding, proof):
     """Reconstruct the original packet and the single native job's exact receipt."""
     _object(binding)
     project = _object(proof).get("project")
@@ -27,7 +27,6 @@ def _verify(binding, proof):
              "Invalid pilot project")
     commit = _id(proof.get("commit"))
     spec = _id(proof.get("spec_commit"))
-    delivery = _id(proof.get("delivery_id"))
     identity = dict(schema=1, tenant=TENANT, project=project,
                     dispatch_id=_id(binding.get("dispatch_id")),
                     attempt_id=_id(binding.get("attempt_id")))
@@ -42,8 +41,16 @@ def _verify(binding, proof):
                   pipeline="review-notes", pipeline_version=1, image=PYTHON_IMAGE,
                   data_total=1, data_processed=1, spec_commit=spec, job=commit,
                   output_commit=commit, output_path="/receipt.json", output=receipt,
-                  sha256=_sha(_encode(receipt)), delivery_id=delivery)
+                  sha256=_sha(_encode(receipt)))
     _require(_encode(proof) == _encode(native), "Unexpected registration proof")
+    return expected, reservation
+
+
+def _verify(binding, proof):
+    """A broker claim always requires a confirmed delivery in addition to native evidence."""
+    native = dict(_object(proof))
+    delivery = _id(native.pop("delivery_id", None))
+    expected, reservation = _verify_native(binding, native)
     return expected, reservation, delivery
 
 
