@@ -10,6 +10,37 @@ Use the [release lock](stack.lock.json) and [source comparison](../evidence/base
 | Source comparison | 21 paths differ. The history has 12 commits unique to the release and five unique to the checkout. Some changes were backported under distinct IDs. | Commit counts do not measure unique fixes. Compare behavior and effective manifests before substituting a fork build. |
 | Restore reader | The isolated reader used a separate Go 1.24.2 host build from the release sources. | Its file verification does not qualify the fork's binaries. |
 
+## Repeat the fork server build
+
+Two ordinary clean clones of the [development fork](https://github.com/BOsterbuhr/pachyderm/commit/5a46d3789603f3451b8f50a3bee946eea50a28cb) produced [identical Linux ARM64 binaries](../evidence/fork-build.json) on one Darwin ARM64 host with Go 1.24.2. One compiler cache was empty and one was warm. Both builds used the same downloaded modules. The three pilot nodes run Linux ARM64. Neither binary was executed or deployed. A linked Git worktree omitted the revision in this environment and was rejected. Passing the same binary twice was also rejected.
+
+From the standalone manager directory, use a local fork containing the pinned commit, Go 1.24.2 and Python 3.11 or later. Preload the modules from the pinned go.mod and go.sum before running offline. Keep output outside both source trees.
+
+```sh
+set -eu
+umask 077
+fork=$(cd ../pachyderm && pwd)
+build=$(mktemp -d)
+rev=5a46d3789603f3451b8f50a3bee946eea50a28cb
+export GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off
+for copy in first second
+do
+  git clone --no-checkout "$fork" "$build/$copy"
+  (
+    cd "$build/$copy"
+    git checkout --detach "$rev"
+    test -z "$(git status --porcelain)"
+    GOCACHE="$build/cache-$copy" go build -p 5 -mod=readonly -trimpath -buildvcs=true \
+      -o "$build/$copy-pachd" ./src/server/cmd/pachd
+    test -z "$(git status --porcelain)"
+  )
+done
+python3 -I -B -S ops/check-fork-build.py "$build/first-pachd" "$build/second-pachd" > "$build/report.json"
+diff -u evidence/fork-build.json "$build/report.json"
+```
+
+The checker verifies Go metadata and the pinned hash. The operator must still establish build provenance. Both local outputs used the default development application version `0.0.0`. They cannot satisfy the live client pin to 2.12.2. Before any pilot replacement, qualify a separately identified fork image, explicit client compatibility policy, issuer trust mount, backup and rollback in isolation. No result here establishes equivalence to the upstream release or grants deployment authority.
+
 ## Recheck the cached release
 
 Run in the standalone manager directory with Python 3.11+, Git and Go. The comparison reads the two exact Git revisions including tag v2.12.2, the cached archives and local pachctl. It does not rebuild or activate a server. The resulting JSON contains only public identifiers and file digests.

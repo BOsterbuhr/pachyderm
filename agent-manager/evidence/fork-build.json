@@ -1,0 +1,20 @@
+{
+  "comparison": "two local binaries",
+  "deployed": false,
+  "schema": 1,
+  "settings": {
+    "-trimpath": "true",
+    "CGO_ENABLED": "0",
+    "GOARCH": "arm64",
+    "GOARM64": "v8.0",
+    "GOOS": "linux",
+    "vcs": "git",
+    "vcs.modified": "false",
+    "vcs.revision": "5a46d3789603f3451b8f50a3bee946eea50a28cb"
+  },
+  "sha256": "35888fcaa5457a8c4d5fc00b927630f208ef98b1df03221985fdef1a28f6e80f",
+  "size": 145557574,
+  "status": "verified",
+  "target": "github.com/pachyderm/pachyderm/v2/src/server/cmd/pachd",
+  "toolchain": "go1.24.2"
+}
