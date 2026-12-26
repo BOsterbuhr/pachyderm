@@ -305,6 +305,73 @@ describe('project agent review', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Access denied');
   });
 
+  it('blocks repeated rollbacks after discarding a cursor and recovers at the last version', async () => {
+    const older = {...snapshot, version: 1, events: [snapshot.events[0]]};
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(page(older))
+      .mockResolvedValueOnce(page(older))
+      .mockResolvedValueOnce(page(snapshot));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    await refresh();
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+    await refresh();
+    expect(screen.getByText('Version 2')).toBeInTheDocument();
+  });
+
+  it.each([403, 503])(
+    'retains only the version check after HTTP %i and resets it for another account',
+    async (status) => {
+      const older = {...snapshot, version: 1, events: [snapshot.events[0]]};
+      request
+        .mockResolvedValueOnce(page(snapshot))
+        .mockResolvedValueOnce(reply(null, status))
+        .mockResolvedValueOnce(reply(older))
+        .mockResolvedValueOnce(page(older));
+      openReview();
+      expect(await screen.findByText(root.result)).toBeInTheDocument();
+      await refresh();
+      expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+      await refresh();
+      expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(
+        cursorHeader,
+      );
+      expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+      window.localStorage.setItem('auth-token', 'replacement');
+      await refresh();
+      expect(request.mock.calls[3][1]?.headers).not.toHaveProperty(
+        cursorHeader,
+      );
+      expect(screen.getByText('Version 1')).toBeInTheDocument();
+    },
+  );
+
+  it('keeps the original deadline when refresh is clicked during a hung request', async () => {
+    jest.useFakeTimers();
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockImplementation(() => new Promise<Response>(() => undefined));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    act(() => {
+      jest.advanceTimersByTime(10000);
+    });
+    await refresh();
+    act(() => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to load');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  });
+
   it('starts a fresh request when this tab changes accounts without a storage event', async () => {
     request
       .mockResolvedValueOnce(page(snapshot))

@@ -17,15 +17,22 @@ const useAgentReview = (projectId: string) => {
 
   useEffect(() => {
     let page: ReviewPage | undefined;
+    // Keep the last accepted version across retries without retaining any
+    // protected rows or cursor from the discarded page.
+    let floor:
+      | {run: string; version: number; isCurrent: () => boolean}
+      | undefined;
     let request: AbortController | undefined;
+    let timer: number;
     const clear = (status: Exclude<State, AgentReviewSnapshot>) => {
       page = undefined;
+      if (floor && !floor.isCurrent()) floor = undefined;
       setReview(status);
     };
-    let timer: number;
     const stop = () => {
       window.clearTimeout(timer);
       request?.abort();
+      request = undefined;
     };
     const hide = () => {
       stop();
@@ -34,7 +41,10 @@ const useAgentReview = (projectId: string) => {
 
     const load = async () => {
       if (document.hidden) return hide();
-      stop();
+      if (floor && !floor.isCurrent()) hide();
+      // Repeated clicks cannot extend the lifetime of a stale visible review.
+      if (request) return;
+      window.clearTimeout(timer);
       request = new AbortController();
       const {signal} = request;
       // A hung response cannot leave the last authorized view up indefinitely.
@@ -45,17 +55,23 @@ const useAgentReview = (projectId: string) => {
         timer = window.setTimeout(load, POLL_INTERVAL);
       }, REQUEST_TIMEOUT);
       try {
-        if (page && !page.isCurrent()) clear('loading');
         const next = await getAgentReview(projectId, signal, page);
         if (signal.aborted) return;
         if (typeof next === 'string') return clear(next);
-        if (!next.isCurrent()) return clear('denied');
+        const {run_id: run, version} = next.view;
+        if (
+          !next.isCurrent() ||
+          (floor?.run === run && version < floor.version)
+        )
+          return clear('denied');
+        floor = {run, version, isCurrent: next.isCurrent};
         page = next;
         setReview(next.view);
       } catch {
         if (!signal.aborted) clear('error');
       } finally {
         if (!signal.aborted) {
+          request = undefined;
           window.clearTimeout(timer);
           timer = window.setTimeout(load, POLL_INTERVAL);
         }
@@ -77,6 +93,7 @@ const useAgentReview = (projectId: string) => {
     window.addEventListener('storage', onStorage);
     return () => {
       refresh.current = undefined;
+      floor = undefined;
       page = undefined;
       stop();
       document.removeEventListener('visibilitychange', load);

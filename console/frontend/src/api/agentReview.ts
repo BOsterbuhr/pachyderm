@@ -140,8 +140,13 @@ export type ReviewPage = {
 
 // Bind a page to its in-memory session without putting credentials into React
 // state or keeping references to earlier pages.
-const sameSession = (token: string) => () =>
-  getHeaders()['authn-token'] === token;
+const sameSession = (token: string) => () => {
+  try {
+    return getHeaders()['authn-token'] === token;
+  } catch {
+    return false;
+  }
+};
 
 export const getAgentReview = async (
   project: string,
@@ -190,10 +195,7 @@ export const getAgentReview = async (
     view.events.length > 210 ||
     !Number.isSafeInteger(view.version) ||
     view.version < 0 ||
-    view.version > 210 ||
-    (prior &&
-      prior.view.run_id === view.run_id &&
-      view.version < prior.view.version)
+    view.version > 210
   )
     return 'denied';
 
