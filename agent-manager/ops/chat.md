@@ -8,16 +8,16 @@ From the Agent Manager root on the [prepared pilot](#prepare-the-pilot-once), ru
 
 The launcher uses `python3` if it is Python 3.11 or newer. Otherwise it checks versioned Python commands on your path, then the latest installed Python 3 in pyenv. It leaves your shell’s Python selection unchanged.
 
-This opens a private chat tab using Llama 3.1 8B Instruct on your Mac. By default, each chat keeps one native Pachyderm DAG. Each submitted message creates a new input commit that starts work on that DAG. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. For a chat without Console, PFS or PPS workers, use `./pam chat --local-only`.
+This opens [New chat in Console](http://localhost:4000/project/pam-chat/conversations?new) using Llama 3.1 8B Instruct on your Mac. The conversation list, chat composer, live graph and selected agent output share one page. By default, each chat keeps one native Pachyderm DAG. After routing, each message creates one new input commit that starts work on that DAG. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. For a chat without Console, PFS or PPS workers, use `./pam chat --local-only`.
 
 The launcher starts a private llama.cpp process on loopback with an ephemeral key, one CPU inference slot and an 8,192-token context. It stops the server when you quit. The model runs on the Mac, the sandbox runs in Docker and Pachyderm owns the pipelines. The separate saved-agent service in Console keeps its own model configuration. To reopen older Qwen chats, start `./pam chat --model qwen-local`. Both models' published conversations remain visible in Console.
 
-Keep the terminal open. If the browser does not appear, open the link printed there. Anyone on this machine with the link can read the selected model's history and submit work until the command stops. Keep it private. **Ctrl+C** closes the server and its own forwards. Closing the tab leaves them running.
+Keep the terminal open. If the browser does not appear, open the link printed there. The authorized reviewer can send and stop turns while the harness is connected. The Mac pulls requests through its existing authenticated tunnel. The Console pod has no access to the Docker socket or the Mac's model credentials. When the local process stops, the history stays readable. Relaunch the command to send more messages. **Ctrl+C** closes the server and its own forwards. Closing the tab leaves them running.
 
 ## Watch a conversation
 
-1. Choose **Run in a sandbox** or select **Code** and send “Write Python to print the sum of the squares of integers 1 through 5. Use range(1,6).” Select **Python agent** to see the generated program, then **Python sandbox** to check the exit code and actual output. Expect `55`. Check the program yourself if the model makes a mistake.
-2. Click **Console ↗** in the chat header or open [Conversations](http://localhost:4000/project/pam-chat/conversations). Keep the hostname `localhost` for Dex. Sign in as `reviewer@pam.local` with the password in the operator's private `.runtime/native/oidc/reviewer.json`. Select your chat. The visible page polls about once a second. Select a node to inspect its task and output, then **Follow latest** to resume tracking.
+1. Sign in to [Conversations](http://localhost:4000/project/pam-chat/conversations) as `reviewer@pam.local` using the password in the operator's private `.runtime/native/oidc/reviewer.json`. Keep the hostname `localhost` for Dex. Select **New chat** or continue a chat that belongs to the connected model.
+2. Select **Code** and send “Write Python to print the sum of the squares of integers 1 through 5. Use range(1,6).” Select **Python agent** to see the generated program, then **Python sandbox** to check the exit code and actual output. Expect `55`. Select **Follow latest** to resume tracking.
 3. Select an agent. Open its **output.txt** link for the exact response in its output commit or **agent.json** for the structured record. The pipeline link opens its native DAG, and **Subjobs** selects the agent’s job. **Verify pipelines** lists the results for the turn. **Project DAG** shows all native pipelines and repositories.
 4. In the same chat, choose **Team** and send “Review the program and suggest two edge cases.” Watch the Coordinator and two specialists join the DAG. Compare the Assistant’s output commits for the two messages. They share a pipeline name and have different commit IDs. The Python pipelines forward the second message without running code.
 5. Choose **Direct** and ask “Summarize your findings in one sentence.” Only the Assistant calls the model. **New chat** starts a separate DAG. The [saved agents](console-agents.md) in `pam-agents` have separate histories and approval controls.
@@ -65,7 +65,7 @@ The chat ID determines the repository and pipeline names in `pam-chat`. The firs
 
 The PPS worker runs a fixed adapter. For each active model step, the Mac starts a fresh offline Docker container that validates the messages and requests one inference over standard input and output. The host checks that request and calls the configured model. The container receives the answer as data and the host verifies the returned text. A separate disposable sandbox runs Python programs. Neither sandbox gets model keys, cluster credentials, network access or host mounts. Chat history persists in commits and the local store. Temporary files disappear with each sandbox.
 
-**Plan for cluster capacity.** Each installed role has one long-running PPS worker per chat. Autoscaling is disabled. Idle workers keep their resource requests even after the browser or launcher closes. Adding roles or starting more chats can leave workers pending on a full cluster. Reuse the chat for follow-ups and check available resources on `desktop-worker` if a turn stalls. Changing inputs can replace a worker pod while preserving the pipeline.
+**Plan for cluster capacity.** The first six live agent pipelines across `pam-chat` keep dedicated workers running between messages. Further roles keep their own persistent pipelines and use PPS autoscaling. Their pods start when inputs are ready and return to standby when idle. This leaves room for follow-up chats on the single Docker Desktop worker. Check capacity on `desktop-worker` if a turn stalls. A new input edge may replace a worker pod while preserving its pipeline.
 
 ## What Pachyderm verifies
 
@@ -126,11 +126,12 @@ From the fork root, build and load the current Console and Studio images and fol
 ## Model and storage options
 
 ```sh
-./pam chat --no-open --port 8740
+./pam chat --no-open
+./pam chat --local-only --port 8740
 ./pam chat --local-only --model my-local-model --endpoint http://127.0.0.1:8000/v1/chat/completions
 ./pam chat --model gpt-6.3-astra
 ```
 
-Run one command at a time. Custom endpoints must support Chat Completions text streams with final usage counts and the end marker. Use trusted HTTPS or literal loopback HTTP. Explicit providers receive `PAM_MODEL_API_KEY` as a bearer credential if set. Unset it for a local provider that needs no key. The built-in pilot model never receives it. The Astra shortcut requires a funded OpenAI API account and this variable. Providers receive prompts, recent context, specialist notes and excerpts of sandbox results. Charges may apply.
+Run one command at a time. The two built-in local profiles use Console for native chat. Explicit endpoints, external providers and `--local-only` use the separate private loopback browser page. Keep that private link to yourself. Anyone with it on this machine can submit work while the command runs. Custom endpoints must support Chat Completions text streams with final usage counts and the end marker. Use trusted HTTPS or literal loopback HTTP. Explicit providers receive `PAM_MODEL_API_KEY` as a bearer credential if set. Unset it for a local provider that needs no key. The built-in pilot model never receives it. The Astra shortcut requires a funded OpenAI API account and this variable. Providers receive prompts, recent context, specialist notes and excerpts of sandbox results. Charges may apply.
 
 Use `--runtime` for an alternate operator runtime. Use an absolute, owner-only `--data-dir` for alternate history. By default, plaintext history lives under the selected runtime’s `chat` directory. Native history is bound to the verified cluster and deployment. After replacing the cluster, choose a fresh `--data-dir`. Native chat uses `native-conversations.sqlite3`. `--local-only` opens `conversations.sqlite3` without uploading old chats. Each model and endpoint has its own conversation list.
