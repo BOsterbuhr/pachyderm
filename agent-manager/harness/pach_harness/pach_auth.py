@@ -108,8 +108,11 @@ def _read(cli, *args, token=None):
     if (token and result.returncode == 1 and not result.stdout and len(args) >= 4
             and args[0] == "inspect" and args[1] in ("project", "repo") and args[-1] == "--raw"):
         detail = args[1].encode() + b" metadata access denied\n"
-        if result.stderr in (b"error: " + detail,
-                             b"error: rpc error: code = PermissionDenied desc = " + detail):
+        rpc = b"rpc error: code = PermissionDenied desc = " + detail
+        # The fork's inspect project scrubs the gRPC status. Inspect repo
+        # preserves it. RunFixedArgs prints either message without a prefix.
+        bare = detail if args[1] == "project" else rpc
+        if result.stderr in (bare, b"error: " + detail, b"error: " + rpc):
             raise MetadataDenied("metadata_denied")
     _require(result.returncode == 0, "pachctl_failed")
     return result.stdout.decode()

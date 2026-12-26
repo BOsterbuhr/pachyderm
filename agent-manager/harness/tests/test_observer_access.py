@@ -13,6 +13,31 @@ from pach_harness import observer_access as audit
 
 
 class PublicDenialTests(unittest.TestCase):
+    def test_fork_inspect_wrappers_are_command_specific(self):
+        project = ("inspect", "project", "sample", "--raw")
+        repo = ("inspect", "repo", "data", "--project", "sample", "--raw")
+        detail = b"project metadata access denied\n"
+        rpc = b"rpc error: code = PermissionDenied desc = repo metadata access denied\n"
+        with patch.object(audit.auth.subprocess, "run") as run:
+            for args, denial in ((project, detail), (repo, rpc)):
+                run.return_value = subprocess.CompletedProcess([], 1, b"", denial)
+                with self.assertRaises(audit.auth.MetadataDenied):
+                    audit.auth._read("pachctl", *args, token="session")
+                for command, code, stdout, stderr, token in (
+                        (args, 1, b"", denial, None),
+                        (args, 2, b"", denial, "session"),
+                        (args, 1, b"data", denial, "session"),
+                        (args, 1, b"", b"WARNING\n" + denial, "session"),
+                        (args, 1, b"", denial + b"extra\n", "session"),
+                        (args[:-1], 1, b"", denial, "session"),
+                        (("list", *args[1:]), 1, b"", denial, "session"),
+                        (args, 1, b"", detail if args == repo else rpc, "session"),
+                        (args, 1, b"", rpc.replace(b"repo", b"project") if args == project
+                         else b"repo metadata access denied\n", "session")):
+                    run.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                    with self.assertRaisesRegex(audit.auth.Blocked, "^pachctl_failed$"):
+                        audit.auth._read("pachctl", *command, token=token)
+
     def test_only_exact_caller_resource_and_status_count(self):
         denied = b"error: project metadata access denied\n"
         with patch.object(audit.auth.subprocess, "run") as run:
