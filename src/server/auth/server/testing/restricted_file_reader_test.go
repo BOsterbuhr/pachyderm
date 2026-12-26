@@ -442,6 +442,39 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 		t.Helper()
 		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
 		defer cancel()
+		branchResult := func(info *pfs.BranchInfo, err error, want *pfs.Repo, visible bool) {
+			t.Helper()
+			if !visible {
+				if info != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+					t.Fatalf("expected explicit branch metadata denial, got %s", status.Code(err))
+				}
+				return
+			}
+			check("read branch metadata", err)
+			if info.GetBranch().GetName() != "master" || info.GetBranch().GetRepo().String() != want.String() ||
+				info.GetHead().GetRepo().String() != want.String() || info.GetHead().GetId() == "" ||
+				(want.Type == pfs.SpecRepoType && info.Head.Id != spec.Id) {
+				t.Fatal("unexpected branch or head identity")
+			}
+		}
+		// Both the ordinary output and its spec follow the same discovery
+		// rule, including missing names, input-only access and withdrawal.
+		for _, target := range []*pfs.Repo{client.NewRepo(project, repo.Name), repo} {
+			info, err := c.PfsAPIClient.InspectBranch(ctx, &pfs.InspectBranchRequest{Branch: target.NewBranch("master")})
+			branchResult(info, err, target, allowed)
+		}
+		for _, target := range []*pfs.Repo{repo, nil, {}, client.NewSystemRepo(project, "", pfs.SpecRepoType)} {
+			branches, err := c.PfsAPIClient.ListBranch(ctx, &pfs.ListBranchRequest{Repo: target})
+			check("start branch list", err)
+			info, err := branches.Recv()
+			visible := target == repo && allowed
+			branchResult(info, err, target, visible)
+			if visible {
+				if _, err := branches.Recv(); err != io.EOF {
+					t.Fatal("expected exactly one spec branch")
+				}
+			}
+		}
 		for _, id := range []string{"", spec.Id} {
 			ci, err := c.PfsAPIClient.InspectCommit(ctx, &pfs.InspectCommitRequest{Commit: repo.NewCommit("master", id)})
 			specResult(ci, err, allowed)
