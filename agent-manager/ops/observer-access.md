@@ -1,5 +1,7 @@
 # Read-only native access check for the six-agent pilot
 
+The [live sample](../evidence/observer-access.json) matched before and after a quiesced PFS capture. It contains four positive control reads, 36 denied tree reads and the full effective permission lists for two project checks and ten repository checks. No writes were attempted.
+
 Use this check to find out what the two existing Dex users can see and which mutation permissions Pachyderm reports on `pam-tree-59958b9891`. It compares native permissions with actual file reads. The command never creates credentials, changes grants, runs a pipeline or attempts a write.
 
 ## Run from the trusted workstation

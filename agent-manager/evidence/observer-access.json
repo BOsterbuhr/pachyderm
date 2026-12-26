@@ -1,0 +1,235 @@
+{
+  "checks": [
+    {
+      "control": {
+        "pfs": "verified",
+        "project": "pam-d-81ee394d61",
+        "s3": "verified"
+      },
+      "profile": "reviewer",
+      "project": {
+        "permissions": [
+          "PROJECT_LIST_REPO"
+        ],
+        "roles": [
+          "projectViewer"
+        ]
+      },
+      "repos": {
+        "evidence-a1": {
+          "permissions": [],
+          "roles": []
+        },
+        "evidence-a4": {
+          "permissions": [],
+          "roles": []
+        },
+        "evidence-a6": {
+          "permissions": [],
+          "roles": []
+        },
+        "review-notes": {
+          "permissions": [],
+          "roles": []
+        },
+        "tasks": {
+          "permissions": [],
+          "roles": []
+        }
+      },
+      "tree_reads": [
+        {
+          "commit": "f5ec408e332b470cb32ffe5e5946b597",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a4",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "00b656f2385148d0b7bedeb7f9ca2f58",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a6",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "3d2bb7936a7142229246565bedf2f8e8",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "3d2bb7936a7142229246565bedf2f8e8",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "0c7143226cc946019bcdcc42ad9a87fe",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a1",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "2351aec09b504037b89c73a4c35131e5",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "2351aec09b504037b89c73a4c35131e5",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        }
+      ]
+    },
+    {
+      "control": {
+        "pfs": "verified",
+        "project": "pam-d-336da8d4ef",
+        "s3": "verified"
+      },
+      "profile": "peer",
+      "project": {
+        "permissions": [],
+        "roles": []
+      },
+      "repos": {
+        "evidence-a1": {
+          "permissions": [],
+          "roles": []
+        },
+        "evidence-a4": {
+          "permissions": [],
+          "roles": []
+        },
+        "evidence-a6": {
+          "permissions": [],
+          "roles": []
+        },
+        "review-notes": {
+          "permissions": [],
+          "roles": []
+        },
+        "tasks": {
+          "permissions": [],
+          "roles": []
+        }
+      },
+      "tree_reads": [
+        {
+          "commit": "f5ec408e332b470cb32ffe5e5946b597",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a4",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "00b656f2385148d0b7bedeb7f9ca2f58",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a6",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "3d2bb7936a7142229246565bedf2f8e8",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "3d2bb7936a7142229246565bedf2f8e8",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "0c7143226cc946019bcdcc42ad9a87fe",
+          "path": "/report.md",
+          "pfs": "forbidden",
+          "repo": "evidence-a1",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "2351aec09b504037b89c73a4c35131e5",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "review-notes",
+          "s3": "forbidden"
+        },
+        {
+          "commit": "2351aec09b504037b89c73a4c35131e5",
+          "path": "/task.json",
+          "pfs": "forbidden",
+          "repo": "tasks",
+          "s3": "forbidden"
+        }
+      ]
+    }
+  ],
+  "cluster_permissions_checked": false,
+  "dispatch_authorized": false,
+  "foreign_metadata_visible": true,
+  "mutation_permissions_absent": {
+    "project": [
+      "PROJECT_CREATE_REPO",
+      "PROJECT_DELETE",
+      "PROJECT_MODIFY_BINDINGS",
+      "PROJECT_SET_DEFAULTS"
+    ],
+    "repo": [
+      "REPO_WRITE",
+      "REPO_DELETE",
+      "REPO_MODIFY_BINDINGS",
+      "REPO_DELETE_COMMIT",
+      "REPO_CREATE_BRANCH",
+      "REPO_DELETE_BRANCH",
+      "REPO_ADD_PIPELINE_READER",
+      "REPO_REMOVE_PIPELINE_READER",
+      "REPO_ADD_PIPELINE_WRITER"
+    ]
+  },
+  "permission_source": "GetPermissions and inspect auth_info",
+  "project": "pam-tree-59958b9891",
+  "schema": 1,
+  "status": "verified",
+  "tree_object_existence_rechecked": false,
+  "version": "2.12.2",
+  "write_probes_performed": false
+}
