@@ -18,7 +18,7 @@ from .host_adapter import HostAdapter, VERSION as TOOL_VERSION, _CALL_ID
 from .journal import Journal, _canonical
 from .native_identity import Principal
 from .store import Store
-from .tree import MAX_AGENTS, MAX_TURNS
+from .tree import AgentTree, MAX_AGENTS, MAX_TURNS
 
 _PATH = "/manager/v1/step"
 _ERRORS = {400: "invalid_request", 403: "permission_denied", 409: "conflict",
@@ -50,7 +50,7 @@ def _configuration(path):
 
 
 def _check_history(store, journal, run_id, cfg):
-    """Match the private receipts to committed turns without executing any tool."""
+    """Project the simulation into scratch memory without contacting a host or provider."""
     version, state = store.load(run_id)
     events = store.events(run_id)
     calls = journal._completed(cfg["tenant"], run_id)
@@ -58,36 +58,31 @@ def _check_history(store, journal, run_id, cfg):
     _require(len(calls) == cfg["budget"] - store.remaining(run_id))
     accepted = [row for row in calls if row["receipt"] != _canonical({"error": "tool_rejected"})]
     _require(len(accepted) == len(events) == version)
-    history = state["history"]
-    _require(sum(map(len, history.values())) == version)
-    agents = {agent["id"]: agent for agent in state["agents"]}
-    _require(agents["a1"]["task"] == state["goal"] == cfg["goal"])
-    positions = {"a1": 0}
-    for checkpoint, (row, event) in enumerate(zip(accepted, events), 1):
-        actor = row["actor"]
-        _require(actor in cfg["actors"] and actor in positions and event["seq"] == checkpoint
-                 and event["agent_id"] == actor and event["tool"] == row["tool"])
-        turn = history[actor][positions[actor]]
-        positions[actor] += 1
-        _require(turn.keys() == {"tool", "args", "reason", "result"}
-                 and turn["tool"] == row["tool"] and turn["reason"] == event["detail"])
-        request = dict(version=TOOL_VERSION, checkpoint=checkpoint - 1, project=cfg["project"],
-                       tool=turn["tool"], args=turn["args"], reason=turn["reason"])
-        receipt = dict(version=TOOL_VERSION, checkpoint=checkpoint, call_id=row["call_id"],
-                       result=turn["result"])
-        _require(sha256(_canonical(request).encode()).hexdigest() == row["args_sha256"]
-                 and _canonical(receipt) == row["receipt"])
-        if row["tool"] == "spawn_agent":
-            expected = f"a{len(positions) + 1}"
-            child = agents[expected]
-            _require(turn["result"] == {"id": expected} and child["parent_id"] == actor
-                     and child["name"] == turn["args"]["name"] and child["task"] == turn["args"]["task"])
-            positions[expected] = 0
-        elif row["tool"] == "complete":
-            _require(turn["result"] == {"status": agents[actor]["status"]})
-            if agents[actor]["status"] == "completed":
-                _require(agents[actor]["result"] == turn["args"]["result"])
-    _require(positions.keys() == history.keys() and list(positions) == [a["id"] for a in state["agents"]])
+    histories = {actor: iter(turns) for actor, turns in state["history"].items()}
+    # Only AgentTree's local simulation is supported. No adapters, credentials,
+    # external tools or writes to either admitted database belong in this check.
+    with closing(Store(":memory:")) as scratch:
+        tree = AgentTree.create(scratch, cfg["goal"], cfg["key"], budget=cfg["budget"])
+        for checkpoint, (row, event) in enumerate(zip(accepted, events), 1):
+            actor = row["actor"]
+            _require(actor in cfg["actors"] and event["seq"] == checkpoint
+                     and event["agent_id"] == actor and event["tool"] == row["tool"])
+            turn = next(histories[actor], None)
+            _require(turn and turn.keys() == {"tool", "args", "reason", "result"}
+                     and turn["tool"] == row["tool"] and turn["reason"] == event["detail"])
+            call = dict(tool=turn["tool"], args=turn["args"], reason=turn["reason"])
+            request = dict(version=TOOL_VERSION, checkpoint=checkpoint - 1, project=cfg["project"], **call)
+            _require(sha256(_canonical(request).encode()).hexdigest() == row["args_sha256"])
+            result = tree.apply(checkpoint - 1, call)
+            receipt = dict(version=TOOL_VERSION, checkpoint=checkpoint, call_id=row["call_id"], result=result)
+            _require(_canonical(receipt) == row["receipt"])
+        # Every status, handle, result and scheduling decision must be explained
+        # by the acknowledged turns. Only event timestamps differ on projection.
+        _, projected = scratch.load(tree.run_id)
+        _require(_canonical(projected) == _canonical(state))
+        for expected, actual in zip(scratch.events(tree.run_id), events, strict=True):
+            del expected["at"], actual["at"]
+            _require(_canonical(expected) == _canonical(actual))
 
 
 def _admit(cleanup, case, cfg, create):

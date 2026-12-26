@@ -115,6 +115,60 @@ class ToolServiceTests(unittest.TestCase):
         self.assertEqual((failed.returncode, failed.stdout), (1, b""))
         self.assertNotIn(str(self.case).encode(), failed.stderr)
 
+    def refuse_changed_state(self, path, value):
+        tree = self.case / "tree.db"
+        original = tree.read_bytes()
+        with closing(sqlite3.connect(tree)) as db, db:
+            db.execute("UPDATE runs SET state=json_set(state,?,json(?))", (path, json.dumps(value)))
+        self.refused_restart()
+        tree.write_bytes(original)
+
+    def test_cancelled_child_cannot_become_completed_without_receipt(self):
+        with self.server(create=True):
+            self.host().step(call_id="spawn", checkpoint=0, call=SPAWN)
+            self.host("child").step(call_id="list", checkpoint=1, call=call("list_agents"))
+            cancelled = self.host().step(call_id="cancel", checkpoint=2, call=call("cancel_agent", id="a2"))
+            self.assertEqual(cancelled["data"]["outcome"]["result"]["status"], "cancelled")
+        self.refuse_changed_state("$.agents[1].status", "completed")
+        with self.server():
+            result = self.host().step(call_id="finish", checkpoint=3, call=call("complete", result="PASS"))
+            self.assertEqual(result["data"]["outcome"]["result"], {"status": "incomplete"})
+        with self.server():
+            self.assertTrue(self.run_id)
+
+    def test_cancellation_must_cover_pending_descendants(self):
+        config = json.loads(self.config.read_bytes())
+        config["actors"]["a3"] = self.grants["peer"]["sha256"]
+        self.config.write_text(json.dumps(config))
+        with self.server(create=True):
+            self.host().step(call_id="spawn", checkpoint=0, call=SPAWN)
+            self.host("child").step(call_id="delegate", checkpoint=1,
+                                    call=call("spawn_agent", name="Reviewer", task="Check receipt"))
+            self.host("peer").step(call_id="list", checkpoint=2, call=call("list_agents"))
+            self.host().step(call_id="cancel", checkpoint=3, call=call("cancel_agent", id="a2"))
+        self.refuse_changed_state("$.agents[2].status", "running")
+        self.refuse_changed_state("$.agents[2].status", "completed")
+        with self.server():
+            viewed = self.host().step(call_id="list-all", checkpoint=4, call=call("list_agents"))
+            children = viewed["data"]["outcome"]["result"]["agents"]
+            self.assertEqual([child["status"] for child in children], ["cancelled", "cancelled"])
+
+    def test_artifact_and_job_handles_must_match_committed_turns(self):
+        with self.server(create=True):
+            self.host().step(call_id="put", checkpoint=0, call=call("pfs_put", path="note", content="HOLD"))
+        self.refuse_changed_state("$.artifacts", [])
+        with self.server():
+            self.host().step(call_id="run", checkpoint=1,
+                             call=call("pps_run", pipeline="review-notes", commit="c1"))
+        for path, value in (("$.artifacts[0].agent_id", "a2"), ("$.artifacts[0].path", "/other"),
+                            ("$.artifacts[0].digest", "a" * 64), ("$.artifacts[1].content", "altered"),
+                            ("$.jobs", []), ("$.jobs[0].output_commit", "c1")):
+            with self.subTest(path=path):
+                self.refuse_changed_state(path, value)
+        with self.server():
+            job = self.host().step(call_id="inspect", checkpoint=2, call=call("pps_inspect", job="j1"))
+            self.assertEqual(job["data"]["outcome"]["result"]["output_commit"], "c2")
+
     def test_independent_rollback_after_rejection_and_spawn_refuses_restart(self):
         with self.server(create=True):
             self.failure("tool_rejected", self.host(), "missing", 0, call("pfs_get", commit="c1"))
