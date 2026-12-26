@@ -11,6 +11,7 @@ import time
 from .broker_step import TASK, _verify, execute
 from .dispatch_demo import certificates, expect_denial, save
 from .dispatch_pach import DispatchClient, RegistrationPach, TENANT
+from .dispatch_review import project_state
 from .live_pach import PachError, _encode, _id, _json, _require, _sha
 from .live_shell import LiveOpenShell
 from .pilot import IMAGE
@@ -22,6 +23,7 @@ def _identities(directory, project):
         "manager": (TENANT, project, "manager"),
         "worker": (TENANT, project, "worker"),
         "observer": (TENANT, project, "observer"),
+        "reviewer": (TENANT, project, "observer"),
         "peer": ("peer", project, "manager"),
         "peer-worker": ("peer", project, "worker"),
         "other-project": (TENANT, project + "-b", "manager"),
@@ -55,10 +57,10 @@ def _boundary(clients, binding, claim):
     _require(manager("inspect", binding)["claims"] == 0, "Denied requests consumed a claim")
 
 
-def _revoke(cluster, policy, clients, binding, *, timeout=120):
+def _revoke(cluster, policy, clients, binding, revoked_pin, *, timeout=120):
     # ConfigMap projections are asynchronous. Only an actual 403 counts as a denial.
     cluster.update_policy(dict(schema=1, principals=[
-        p for p in policy["principals"] if p["role"] != "observer"]))
+        p for p in policy["principals"] if p["sha256"] != revoked_pin]))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -182,7 +184,7 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
         save(case / "release.json", proof)
         claim = _claim(binding, proof)
         _boundary(clients, binding, claim)
-        _revoke(cluster, policy, clients, binding)
+        _revoke(cluster, policy, clients, binding, pins["observer"])
         print("PPS release verified, cross-tenant calls and revoked observer denied", flush=True)
     second = cluster.restart(cleanup)
     _require(first != second, "Pod did not change")
@@ -198,7 +200,9 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
     third = cluster.restart(cleanup)
     _require(len({first, second, third}) == 3, "Missing independent replacement")
     with cluster.forward():
-        _require(manager("inspect", binding)["state"] == "claimed", "Claim was lost")
+        pending = project_state(clients["reviewer"], binding)
+        _require(pending["state"] == "claimed" and pending["guidance"] == "hold",
+                 "Reviewer did not hold uncertain work")
         _require(manager("claim", claim) == dict(delivery_id=proof["delivery_id"], claimed=False),
                  "Repeated a consumed claim")
         _lost_reply(journal, manager, binding, proof)
@@ -208,7 +212,11 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
                  "Duplicate completion changed outcome")
         expect_denial(manager, "complete", dict(claim, execution=dict(execution, sandbox_id="other")), 409)
         state = _completed(clients, binding, proof, execution)
-        save(case / "verified.json", dict(pods=[first, second, third], state=state))
+        review = project_state(clients["reviewer"], binding)
+        _require(review["state"] == "completed" and review["sandbox_deleted"] is True,
+                 "Missing reviewer completion")
+        save(case / "verified.json", dict(pods=[first, second, third], state=state,
+                                          pending=pending, review=review))
     print("Two replacements, one claim and one immutable result", flush=True)
 
 

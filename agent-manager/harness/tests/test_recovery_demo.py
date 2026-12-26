@@ -54,20 +54,20 @@ class RecoveryDemoTests(unittest.TestCase):
             cluster.assert_not_called()
 
     def test_revoke_waits_for_denial_and_checks_manager(self):
-        policy = dict(schema=1, principals=[dict(role="observer"), dict(role="manager")])
+        policy = dict(schema=1, principals=[dict(role="observer", sha256="a"), dict(role="manager", sha256="b")])
         cluster, manager, observer = Mock(), Mock(), Mock()
         clients = dict(manager=manager, observer=observer)
         observer.side_effect = [{}, PachError("inspect rejected (403)")]
         with patch("pach_harness.recovery_demo.time.sleep"):
-            _revoke(cluster, policy, clients, self.binding)
-        cluster.update_policy.assert_called_once_with(dict(schema=1, principals=[dict(role="manager")]))
+            _revoke(cluster, policy, clients, self.binding, "a")
+        cluster.update_policy.assert_called_once_with(dict(schema=1, principals=policy["principals"][1:]))
         manager.assert_called_once_with("inspect", self.binding)
         observer.side_effect = PachError("connection lost")
         with self.assertRaisesRegex(PachError, "connection lost"):
-            _revoke(cluster, policy, clients, self.binding)
+            _revoke(cluster, policy, clients, self.binding, "a")
         with self.assertRaisesRegex(PachError, "unconfirmed"):
-            _revoke(cluster, policy, clients, self.binding, timeout=0)
+            _revoke(cluster, policy, clients, self.binding, "a", timeout=0)
         observer.side_effect = PachError("inspect rejected (403)")
         manager.side_effect = PachError("also denied")
         with self.assertRaisesRegex(PachError, "also denied"):
-            _revoke(cluster, policy, clients, self.binding)
+            _revoke(cluster, policy, clients, self.binding, "a")
