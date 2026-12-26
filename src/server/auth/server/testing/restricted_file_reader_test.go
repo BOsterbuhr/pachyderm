@@ -24,9 +24,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// restrictedAuthEnv requires a disposable network-isolated runner and fresh
-// databases for each test process. Never use a developer's existing database.
 func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
+	t.Helper()
+	return isolatedAuthEnv(t, true)
+}
+
+// isolatedAuthEnv requires a disposable network-isolated runner and fresh
+// databases for each test process. Never use a developer's existing database.
+func isolatedAuthEnv(t *testing.T, restrictMetadata bool) *realenv.RealEnv {
 	t.Helper()
 	if os.Getenv("PAM_ISOLATED_AUTH_TEST") != "1" {
 		t.Skip("requires isolated disposable Postgres")
@@ -61,7 +66,7 @@ func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
 		c.PostgresPort, c.PGBouncerPort = 5432, 5432
 		c.PostgresUser, c.PostgresPassword = "postgres", ""
 		c.PostgresDBName, c.IdentityServerDatabase = "pamtest_"+id, "pamidentity_"+id
-		c.PFSRestrictMetadata = true
+		c.PFSRestrictMetadata = restrictMetadata
 	})
 	root := env.PachClient
 	token := uuid.NewWithoutDashes()
@@ -76,6 +81,72 @@ func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
 		t.Fatal("activate PPS auth")
 	}
 	return env
+}
+
+// Exercise legacy public reads with the flag off in a separate database.
+func TestMetadataFlagOff(t *testing.T) {
+	root := isolatedAuthEnv(t, false).PachClient
+	const project, name, path = "compat", "example", "/marker.txt"
+	check := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", step, status.Code(err))
+		}
+	}
+	check("create compatibility project", root.CreateProject(project))
+	check("create output repo", root.CreateRepo(project, name))
+	repo := client.NewSystemRepo(project, name, pfs.SpecRepoType)
+	_, err := root.PfsAPIClient.CreateRepo(root.Ctx(), &pfs.CreateRepoRequest{Repo: repo})
+	check("create spec repo", err)
+	const body = "synthetic version marker\n"
+	check("write spec version", root.PutFile(repo.NewCommit("master", ""), path, strings.NewReader(body)))
+	ready, err := root.PfsAPIClient.InspectCommit(root.Ctx(), &pfs.InspectCommitRequest{
+		Commit: repo.NewCommit("master", ""), Wait: pfs.CommitState_FINISHED,
+	})
+	check("wait for spec marker", err)
+	id := ready.GetCommit().GetId()
+	if id == "" || ready.GetError() != "" || ready.GetFinished() == nil {
+		t.Fatal("unfinished spec marker")
+	}
+	session, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: "compat", Ttl: 300})
+	check("issue compatibility session", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	peer := root.WithCtx(ctx)
+	peer.SetAuthToken(session.Token)
+	who, err := peer.WhoAmI(peer.Ctx(), &auth.WhoAmIRequest{})
+	check("verify compatibility principal", err)
+	if who.Username != "robot:compat" || who.Expiration == nil {
+		t.Fatal("unexpected compatibility principal")
+	}
+	branch, err := peer.PfsAPIClient.InspectBranch(peer.Ctx(), &pfs.InspectBranchRequest{Branch: repo.NewBranch("master")})
+	check("inspect legacy spec branch", err)
+	list, err := peer.PfsAPIClient.ListBranch(peer.Ctx(), &pfs.ListBranchRequest{Repo: repo})
+	check("start legacy branch listing", err)
+	row, err := list.Recv()
+	check("read legacy branch", err)
+	if branch.GetHead().GetId() != id || row.GetHead().GetId() != id {
+		t.Fatal("legacy branch resolved the wrong revision")
+	}
+	set, err := peer.PfsAPIClient.InspectCommitSet(peer.Ctx(), &pfs.InspectCommitSetRequest{CommitSet: client.NewCommitSet(id)})
+	check("inspect legacy commit set", err)
+	ci, err := set.Recv()
+	check("read legacy commit set", err)
+	if ci.GetCommit().GetId() != id || ci.GetCommit().AccessRepo().String() != repo.String() {
+		t.Fatal("unexpected legacy commit set")
+	}
+	sets, err := peer.PfsAPIClient.ListCommitSet(peer.Ctx(), &pfs.ListCommitSetRequest{Project: client.NewProject(project)})
+	check("start legacy commit set listing", err)
+	first, err := sets.Recv()
+	check("read legacy commit set list", err)
+	if first.GetCommitSet().GetId() != id {
+		t.Fatal("unexpected legacy commit set list")
+	}
+	var got bytes.Buffer
+	check("read legacy spec file", peer.GetFile(repo.NewCommit("master", id), path, &got))
+	if got.String() != body {
+		t.Fatal("unexpected legacy spec file bytes")
+	}
 }
 
 func TestRestrictedFileReader(t *testing.T) {
