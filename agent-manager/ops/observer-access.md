@@ -8,13 +8,13 @@ The [isolated fork tests](isolated-auth.md) exercise native permission changes, 
 
 ## Require project and repository metadata isolation
 
-The default command records the installed 2.12.2 behavior. To qualify an isolated fork build with `PFS_RESTRICT_METADATA` enabled, use the same prerequisites below and run from `harness`.
+The default command records the installed 2.12.2 behavior. The following legacy metadata-only check expects an unsuffixed 2.12.2 client and server with `PFS_RESTRICT_METADATA` enabled on the server. For the stamped fork, skip to the [paired check](#qualify-generic-s3-object-denials). Run from `harness` with the prerequisites below.
 
 ```sh
 python3 -B -S -m pach_harness.observer_access --runtime "$RUNTIME" --require-hidden-metadata
 ```
 
-The reviewer must first inspect the prepared project and all five user repositories. The peer must receive the fork's exact metadata denial for all six lookups. Project listings and all-project user repository listings must omit that sample while retaining the peer's own project and receipt repository. The scoped list must be empty. A missing object, identity failure, mixed response or unavailable service does not count as a denial. Both subjects must also pass the original effective grant checks, positive controls and file denials. Only this strict mode can emit a schema 2 success with `foreign_metadata_visible=false` for the sampled names. The probe does not qualify direct spec access, PPS, S3 bucket enumeration or other tenants.
+The reviewer must first inspect the prepared project and all five user repositories. The peer must receive the fork's exact metadata denial for all six lookups. Project listings and all-project user repository listings must omit that sample while retaining the peer's own project and receipt repository. The scoped list must be empty. A missing object, identity failure, mixed response or unavailable service does not count as a denial. Both subjects must also pass the original effective grant checks, positive controls and file denials. The metadata-only mode emits schema 2. The paired flags below emit schema 3. Both require `foreign_metadata_visible=false` for the sampled names. The probe does not qualify direct spec access, PPS, S3 bucket enumeration or other tenants.
 
 The unmodified pilot returned `foreign_metadata_visible` and exited 1 on the first peer lookup. Its role discovery also lacks [repoFileReader](child-handles.md#require-the-restricted-parent-role). The operator preflight returned `file_reader_unavailable` before provisioning. Do not use the installed release to certify either change. Test the fork in recovery isolation before considering an upgrade. Stop clients that depend on the new role and remove those bindings before restoring an older binary.
 
@@ -27,9 +27,11 @@ python3 -B -S -m pach_harness.observer_access --runtime "$RUNTIME" \
   --require-hidden-metadata --require-sanitized-s3
 ```
 
-The second flag requires the first. Schema 3 records the generic 403 response separately from the principal-specific PFS denial. A matching 403 alone cannot identify an authenticated user. The check requires a matching resource and error shape, a native permission denial on every pinned target and successful signed reads of the same control receipt before and after each user's batch. Anonymous control reads must fail. The deployment and session must still match at the end.
+The second flag requires the first. Each authenticated observer command starts in that account's own receipt project. The probe verifies the existing `projectViewer` grant and still names the target project explicitly. This avoids a startup warning when the default project is hidden. Keep the default project's grants unchanged.
 
-The original check and the metadata-only flag retain their older S3 expectations. Synthetic response tests cover the new mode. A live schema 3 result still requires an installed fork with both changes. Do not use the earlier observer mutation probe to qualify redacted write errors. Its checks expect explicit legacy permission text.
+Schema 3 records the generic 403 response separately from the principal-specific PFS denial. A matching 403 alone cannot identify an authenticated user. The check requires a matching resource and error shape, a native permission denial on every pinned target and successful signed reads of the same control receipt before and after each user's batch. Anonymous control reads must fail. The deployment and session must still match at the end.
+
+The original check and the metadata-only flag retain their older S3 expectations. Synthetic response tests cover the new mode. A live schema 3 result still requires an installed fork with both changes. Use the [matching prerelease client](baseline.md#matching-operator-client) and server build `2.12.2-pam.ac6ffec0f923` at `ac6ffec0f923fee34d77838e2ab15c5914d6c078`. On the stock server this read-only check stopped at `version_mismatch` before attempting the per-user checks. The [restricted write probe](observer-mutation.md#restricted-fork-mode) requires this read preflight.
 
 ## Run from the trusted workstation
 
