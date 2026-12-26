@@ -18,6 +18,7 @@ import (
 	pfsserver "github.com/pachyderm/pachyderm/v2/src/server/pfs"
 	taskapi "github.com/pachyderm/pachyderm/v2/src/task"
 
+	"github.com/pachyderm/pachyderm/v2/src/internal/ancestry"
 	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	col "github.com/pachyderm/pachyderm/v2/src/internal/collection"
 	"github.com/pachyderm/pachyderm/v2/src/internal/dbutil"
@@ -345,6 +346,18 @@ func (a *apiServer) InspectCommitInTransaction(ctx context.Context, txnCtx *txnc
 	return c.CommitInfo, nil
 }
 
+// pickCommitTx converts typed references to a text picker. Validate each
+// nonempty component independently before that conversion. Empty fields
+// on list filters and omitted default projects retain their normal meaning.
+func validRepoComponents(repo *pfs.Repo) bool {
+	for _, field := range []string{repo.GetProject().GetName(), repo.GetName(), repo.GetType()} {
+		if field != "" && ancestry.ValidateName(field) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // The implicit PPS spec grant is insufficient for public metadata access.
 // Validate all references before resolving a branch or starting a watch.
 func (a *apiServer) checkSpecCommitMetadata(ctx context.Context, repo *pfs.Repo, refs ...*pfs.Commit) error {
@@ -354,11 +367,17 @@ func (a *apiServer) checkSpecCommitMetadata(ctx context.Context, repo *pfs.Repo,
 	if repo == nil {
 		return status.Error(codes.InvalidArgument, "no repo specified")
 	}
+	if !validRepoComponents(repo) {
+		return status.Error(codes.InvalidArgument, "invalid repository reference")
+	}
 	for _, ref := range refs {
 		if ref == nil {
 			continue
 		}
 		branchRepo := ref.GetBranch().GetRepo()
+		if !validRepoComponents(ref.AccessRepo()) || !validRepoComponents(branchRepo) {
+			return status.Error(codes.InvalidArgument, "invalid repository reference")
+		}
 		if repo.Type != pfs.SpecRepoType && ref.AccessRepo().GetType() != pfs.SpecRepoType && branchRepo.GetType() != pfs.SpecRepoType {
 			continue
 		}

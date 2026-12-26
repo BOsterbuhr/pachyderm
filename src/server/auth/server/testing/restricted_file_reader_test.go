@@ -584,6 +584,21 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	specAccess(viewer, specRepo, true)
 	specAccess(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
 
+	// Validate the typed repository components before resolving a file
+	// or issuing a fileset handle, even for an authorized project viewer.
+	for _, invalidRepo := range []*pfs.Repo{
+		client.NewRepo(project, "bad.name"),
+		client.NewRepo("bad/project", output),
+		client.NewSystemRepo(project, output, "bad.type"),
+	} {
+		response, err := viewer.PfsAPIClient.GetFileSet(viewer.Ctx(), &pfs.GetFileSetRequest{
+			Commit: invalidRepo.NewCommit("master", spec.Id),
+		})
+		if response != nil || status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "invalid repository reference" {
+			t.Fatal("expected a bounded repository validation error")
+		}
+	}
+
 	// PPS writes an empty marker commit. A caller without visibility must
 	// receive neither a fileset capability nor even an empty successful stream.
 	specFiles := func(c *client.APIClient, repo *pfs.Repo, allowed bool) {
