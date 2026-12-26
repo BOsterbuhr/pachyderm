@@ -126,6 +126,9 @@ def _trial(connect, public, sign):
         remote = host().tree
         observations.append(remote.store.inspect(delivery).state)
         observations.append(remote.suspend(manager, root))
+        with remote.store._transaction() as cur:
+            cur.execute("SELECT clock_timestamp()")
+            observations.append(cur.fetchone()[0])
         raise TimeoutError
 
     # Drop only the sender's first commit acknowledgement after the callback.
@@ -174,4 +177,10 @@ def _trial(connect, public, sign):
     check.assertFalse(host().tree.store.search("pending"))
     check.assertFalse(other.tree.store.search("pending"))
     check.assertFalse(other.tree.store.search("held"))
+    check.assertEqual(len(sends), 1)
+
+    from scale_settlement import exercise as review
+    review(connect, host, manager, peer, delivery, proof, public, sends[0], observations[2])
+    with check.assertRaisesRegex(StoreError, "^conflict$"):
+        host(peer).authorize(peer, *fresh(foreign, peer))
     check.assertEqual(len(sends), 1)
