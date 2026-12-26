@@ -38,6 +38,9 @@ dependencies:
   cookie-parser:
     specifier: 1.4.6
     version: 1.4.6
+  cors:
+    specifier: ^2.8.5
+    version: 2.8.5
   dotenv-flow:
     specifier: 3.2.0
     version: 3.2.0
@@ -124,9 +127,6 @@ devDependencies:
   '@typescript-eslint/eslint-plugin':
     specifier: ^5.38.0
     version: 5.38.0(@typescript-eslint/parser@5.62.0)(eslint@8.24.0)(typescript@5.6.2)
-  cors:
-    specifier: ^2.8.5
-    version: 2.8.5
   eslint:
     specifier: ^8.24.0
     version: 8.24.0
@@ -2231,7 +2231,7 @@ packages:
     dependencies:
       object-assign: 4.1.1
       vary: 1.1.2
-    dev: true
+    dev: false
 
   /create-jest@29.7.0(@types/node@20.11.20)(ts-node@10.9.2):
     resolution: {integrity: sha512-Adz2bdH0Vq3F53KEMJOoftQFutWCukm6J24wbPWRO4k1kMY7gS7ds/uoJkNuV8wDCtWWnuwGcJwpWcih+zEW1Q==}
@@ -4563,7 +4563,7 @@ packages:
   /object-assign@4.1.1:
     resolution: {integrity: sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg==}
     engines: {node: '>=0.10.0'}
-    dev: true
+    dev: false
 
   /object-hash@2.2.0:
     resolution: {integrity: sha512-gScRMn0bS5fH+IuwyIFgnh9zBdo4DV+6GhygmWM9HyNJSgS0hScp1f5vjtm7oIIOiT9trXrShAkLFSc2IqKNgw==}
