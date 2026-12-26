@@ -65,6 +65,20 @@ class FixtureTests(unittest.TestCase):
                              [PROJECT + "-service"])
             self.assertEqual(sum(c.args[0] == "delete" for c in call.call_args_list), len(items))
 
+    def test_scoped_identities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for bad in ["service", "../escape", "new\nsection", "-argument"]:
+                with self.assertRaises(PachError):
+                    certificates(root, PROJECT, principals={bad: ("acme", PROJECT, "worker")})
+            self.assertEqual(list(root.iterdir()), [])
+            pins = certificates(root, PROJECT, principals={"review": ("acme", PROJECT, "observer")})
+            self.assertEqual(set(pins), {"service", "review"})
+            cert = subprocess.check_output(["openssl", "x509", "-noout", "-text",
+                                            "-in", "review/tls.crt"], cwd=root, text=True)
+            self.assertIn(f"URI:spiffe://pam.local/acme/{PROJECT}/observer", cert)
+            DispatchClient(root / "review")
+
     def test_network_failure_is_not_a_denial(self):
         def unavailable(*args):
             raise PachError("outcome unknown")

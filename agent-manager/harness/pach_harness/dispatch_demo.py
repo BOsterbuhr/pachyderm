@@ -18,8 +18,19 @@ from .live_shell import LiveOpenShell
 from .pilot import IMAGE
 
 
-def certificates(directory, project):
-    """Create separate test identities without sending a private CA to Kubernetes."""
+def certificates(directory, project, *, principals=None):
+    """Issue local test identities. The short-lived CA never goes to Kubernetes."""
+    label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    _require(label.fullmatch(project), "Invalid service name")
+    names = ["service", "worker", "manager"]
+    if principals is not None:
+        _require(isinstance(principals, dict) and principals and "service" not in principals,
+                 "Expected named clients")
+        for name, (tenant, scope, role) in principals.items():
+            _require(all(label.fullmatch(s) for s in (name, tenant, scope))
+                     and role in ("manager", "worker", "observer"), "Invalid test identity")
+        names = ["service", *principals]
+
     def openssl(*cmd):
         subprocess.run(["openssl", *cmd], cwd=directory, check=True, timeout=20,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -37,7 +48,7 @@ subjectKeyIdentifier=hash
             "-keyout", "ca.key", "-out", "ca.crt", "-days", "1", "-subj", "/CN=pam-demo-ca",
             "-config", "ca.cnf", "-extensions", "ca")
     pins = {}
-    for name in ("service", "worker", "manager"):
+    for name in names:
         dest = directory / name
         dest.mkdir()
         (dest / "ca.crt").write_bytes((directory / "ca.crt").read_bytes())
@@ -47,6 +58,9 @@ subjectKeyIdentifier=hash
         if name == "service":
             ext = ("extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,"
                    f"DNS:{project}.{SCOPE}.svc\n")
+        elif principals is not None:
+            tenant, scope, role = principals[name]
+            ext += f"subjectAltName=URI:spiffe://pam.local/{tenant}/{scope}/{role}\n"
         ext += ("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                 "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
         (directory / "usage").write_text(ext)
