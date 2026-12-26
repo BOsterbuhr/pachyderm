@@ -205,6 +205,10 @@ def run():
     import_trial(session)
     from control_postgres import exercise as control_trial
     control_trial(session)
+    from suspension_adapter import exercise as adapter_trial
+    from suspension_races import run as suspension_trial
+    adapter_trial(session)
+    suspension_trial(session, PostgresStore("alpha", "pam-suspend", lambda: session("tenant_a")))
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)

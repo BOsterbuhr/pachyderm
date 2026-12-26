@@ -70,6 +70,7 @@ admin -f core/migrations/dispatch.sql
 refuse 42P07 admin -f core/migrations/dispatch.sql
 admin -f core/migrations/dispatch_import.sql
 admin -f core/migrations/control.sql
+admin -f core/migrations/suspension.sql
 admin <<'SQL'
 CREATE ROLE import_owner LOGIN NOINHERIT IN ROLE pam_migrator;
 GRANT CONNECT ON DATABASE pam_manager TO import_owner;
@@ -84,6 +85,7 @@ INSERT INTO pam.tenants VALUES ('review','"Reviewer.Local"'::regrole);
 INSERT INTO pam.tenants VALUES ('alpha','tenant_a'::regrole), ('beta','tenant_b'::regrole);
 SQL
 expect alpha "$(db tenant_a pam_manager -f core/migrations/startup.sql)"
+db tenant_a pam_manager -f core/tests/suspension.sql
 expect beta "$(beta 'SELECT pam.startup(2)')"
 refuse 42501 db unmapped pam_manager -f core/migrations/startup.sql
 refuse 42501 db Tenant_A pam_manager -f core/migrations/startup.sql
