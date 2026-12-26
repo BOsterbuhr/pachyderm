@@ -86,7 +86,7 @@ class ContainerTests(unittest.TestCase):
         for case in runner.TESTS:
             runner.isolated(self.path, case)
         self.assertEqual(set(runner.TESTS), {"TestRestrictedFileReader", "TestRestrictedS3FileReader",
-                                            "TestMetadataFlagOff"})
+                                            "TestMetadataFlagOff", "TestRestrictedCommitSetWait"})
         self.assertEqual(len(self.runs), len(runner.TESTS))
         for field in (0, 1):
             self.assertEqual(len({run[field] for run in self.runs}), len(runner.TESTS))
