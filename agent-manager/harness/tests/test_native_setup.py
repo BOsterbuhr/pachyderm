@@ -54,7 +54,7 @@ class NativeSetupTests(unittest.TestCase):
     def _kube(self, args):
         if args == ("config", "view", "--minify", "-o", "json"):
             return json.dumps({"current-context": "docker-desktop", "clusters": [
-                dict(name="docker-desktop", cluster=dict(server=self.api))]}).encode()
+                dict(name="docker-desktop", cluster={"server": self.api, "certificate-authority-data": "DATA+OMITTED"})]}).encode()
         if args == ("get", "deployment/pachd", "-o", "json"):
             container = dict(name="pachd", image=setup._PACHD,
                              env=[dict(name=k, value=v) for k, v in self.env.items()])
@@ -220,6 +220,14 @@ class NativeSetupTests(unittest.TestCase):
                 self.invoke(1)
         self.assertFalse(self.native.exists())
         self.assertFalse(self.changes)
+        self.invoke(0)
+
+    def test_desktop_kind_uses_a_dynamic_loopback_port(self):
+        for bad in ("127.0.0.1:65536", "127.0.0.1:1023", "127.0.0.1:58012/other", "0.0.0.0:58012"):
+            self.api = "https://" + bad
+            self.invoke(1)
+        self.assertFalse(self.changes)
+        self.api = "https://127.0.0.1:58012"
         self.invoke(0)
 
     def test_failed_persistence_blocks_activation(self):

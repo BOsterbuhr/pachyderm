@@ -55,8 +55,12 @@ def _deployment(root):
     view = auth._object(kube("config", "view", "--minify", "-o", "json"))
     cluster, = view["clusters"]
     target = cluster["cluster"]
+    # Docker Desktop with the kind provisioner publishes a dynamic loopback port.
+    loopback = re.fullmatch(r"https://127\.0\.0\.1:([1-9][0-9]{3,4})", target["server"])
     _require(view["current-context"] == cluster["name"] == "docker-desktop"
-             and target["server"] in ("https://kubernetes.docker.internal:6443", "https://127.0.0.1:6443")
+             and (target["server"] == "https://kubernetes.docker.internal:6443"
+                  or (loopback and 1024 <= int(loopback[1]) <= 65535))
+             and target.get("certificate-authority-data") and not target.get("tls-server-name")
              and not target.get("proxy-url") and not target.get("insecure-skip-tls-verify"),
              "unexpected_kubernetes_target")
     deployment = auth._object(kube("get", "deployment/pachd", "-o", "json"))
