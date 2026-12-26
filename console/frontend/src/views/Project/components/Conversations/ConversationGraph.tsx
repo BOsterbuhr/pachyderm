@@ -54,7 +54,10 @@ const NativeLinks = ({
           path,
           verified,
         } = item.native;
-        const filePath = path.slice(1);
+        const files =
+          verified && path === '/agent.json'
+            ? ['output.txt', 'agent.json']
+            : [path.slice(1)];
         return (
           <div
             key={item.id}
@@ -80,16 +83,19 @@ const NativeLinks = ({
                 Job {job.slice(0, 8)} · Subjobs
               </Link>
             )}
-            {commit && verified !== false && (
-              <Link
-                to={fileBrowserRoute(
-                  {projectId, repoId: repo, commitId: commit, filePath},
-                  false,
-                )}
-              >
-                {filePath} · {commit.slice(0, 8)}
-              </Link>
-            )}
+            {commit &&
+              verified !== false &&
+              files.map((filePath) => (
+                <Link
+                  key={filePath}
+                  to={fileBrowserRoute(
+                    {projectId, repoId: repo, commitId: commit, filePath},
+                    false,
+                  )}
+                >
+                  {filePath} · {commit.slice(0, 8)}
+                </Link>
+              ))}
           </div>
         );
       })}

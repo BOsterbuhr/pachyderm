@@ -192,6 +192,9 @@ describe('conversation DAG', () => {
         native.commit +
         '/turn.json/',
     );
+    expect(
+      screen.queryByRole('link', {name: /output.txt/}),
+    ).not.toBeInTheDocument();
     const inspect = (name: RegExp) =>
       fireEvent.click(screen.getByRole('button', {name}));
     inspect(/Coder/);
@@ -218,7 +221,7 @@ describe('conversation DAG', () => {
       const button = screen.getByRole('button', {name: new RegExp(step.label)});
       expect(button).toHaveAttribute('title', pipeline);
       fireEvent.click(button);
-      expect(inspector.getAllByRole('link')).toHaveLength(3);
+      expect(inspector.getAllByRole('link')).toHaveLength(4);
       expect(inspector.getByRole('link', {name: pipeline})).toHaveAttribute(
         'href',
         '/lineage/pam-chat/pipelines/' + pipeline,
@@ -230,14 +233,22 @@ describe('conversation DAG', () => {
           '&pipelineStep=' +
           pipeline,
       );
-      expect(inspector.getByRole('link', {name: /agent.json/})).toHaveAttribute(
-        'href',
-        '/project/pam-chat/repos/' +
-          pipeline +
-          '/commit/' +
-          native.job +
-          '/agent.json/',
-      );
+      for (const file of ['output.txt', 'agent.json']) {
+        expect(
+          inspector.getByRole('link', {
+            name: file + ' · ' + native.job.slice(0, 8),
+          }),
+        ).toHaveAttribute(
+          'href',
+          '/project/pam-chat/repos/' +
+            pipeline +
+            '/commit/' +
+            native.job +
+            '/' +
+            file +
+            '/',
+        );
+      }
     }
     fireEvent.click(screen.getByRole('button', {name: /Turn 1/}));
     expect(inspector.getAllByRole('link', {name: /Subjobs/})).toHaveLength(6);
@@ -290,7 +301,7 @@ describe('conversation DAG', () => {
       await screen.findByRole('link', {name: /Subjobs/}),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole('link', {name: /agent.json/}),
+      screen.queryByRole('link', {name: /agent.json|output.txt/}),
     ).not.toBeInTheDocument();
     await act(async () => {
       jest.advanceTimersByTime(1000);
@@ -298,6 +309,7 @@ describe('conversation DAG', () => {
     expect(
       await screen.findByRole('link', {name: /agent.json/}),
     ).toBeInTheDocument();
+    expect(screen.getByRole('link', {name: /output.txt/})).toBeInTheDocument();
     expect(screen.getByText('Verified')).toBeInTheDocument();
   });
 
