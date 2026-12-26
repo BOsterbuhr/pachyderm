@@ -83,14 +83,18 @@ class AgentTree:
     def __init__(self, store: Store, run_id: str):
         self.store, self.run_id = store, run_id
 
+    @staticmethod
+    def initial(goal):
+        root = _node("a1", "Coordinator", bounded(goal, 4096))
+        return {"goal": goal, "mode": "simulation", "agents": [root],
+                "artifacts": [], "jobs": [], "history": {"a1": []},
+                "waiting": {}, "cursor": 0}
+
     @classmethod
     def create(cls, store, goal, key, profile="fixture", *, budget=MAX_TURNS):
         if type(budget) is not int or not 1 <= budget <= MAX_TURNS:
             raise ValueError(f"Shared turn budget must be between 1 and {MAX_TURNS}")
-        root = _node("a1", "Coordinator", bounded(goal, 4096))
-        initial = {"goal": goal, "mode": "simulation", "agents": [root],
-                   "artifacts": [], "jobs": [], "history": {"a1": []},
-                   "waiting": {}, "cursor": 0}
+        initial = cls.initial(goal)
         run_id = store.create(key, {"tree_v1": goal, "profile": profile}, initial,
                               turn_limit=budget)
         return cls(store, run_id)
@@ -115,9 +119,13 @@ class AgentTree:
 
     def context(self):
         version, state = self.store.load(self.run_id)
-        agent = self._next(state)
+        return version, self.turn_context(state, self.store.remaining(self.run_id))
+
+    @classmethod
+    def turn_context(cls, state, remaining):
+        agent = cls._next(state)
         if agent is None:
-            return version, None
+            return None
         ident = agent["id"]
         tools = deepcopy(TOOLS)
         if agent["depth"] >= MAX_DEPTH or len(state["agents"]) >= MAX_AGENTS:
@@ -126,13 +134,16 @@ class AgentTree:
         if any(a["status"] not in TERMINAL for a in children):
             tools.pop("complete")
         waited = state["waiting"].get(ident)
-        remaining = min(MAX_STEPS - len(state["history"][ident]), self.store.remaining(self.run_id))
-        return version, {"agent": agent, "children": children, "tools": tools,
-                         "wait_result": _find(state["agents"], waited) if waited else None,
-                         "history": state["history"][ident][-16:],
-                         "remaining": remaining}
+        remaining = min(MAX_STEPS - len(state["history"][ident]), remaining)
+        return {"agent": agent, "children": children, "tools": tools,
+                "wait_result": _find(state["agents"], waited) if waited else None,
+                "history": state["history"][ident][-16:], "remaining": remaining}
 
     def _operation(self, s, actor, tool, args):
+        return self._simulate(s, actor, tool, args)
+
+    @staticmethod
+    def _simulate(s, actor, tool, args):
         aid = actor["id"]
         visible = _visible(s, actor)
         if tool == "spawn_agent":
@@ -230,7 +241,23 @@ class AgentTree:
         current, state = self.store.load(self.run_id)
         if current != version:
             raise RuntimeError("Stale agent turn")
-        actor = self._next(state)
+
+        def operate(*args):
+            self.store.require_lease(self.run_id, version, lease)
+            return self._operation(*args)
+
+        result, event = self._transition(state, call, operate)
+        self.store.commit(self.run_id, version, state, event, lease=lease)
+        return result
+
+    @staticmethod
+    def simulate(state, call):
+        """Advance a private working copy with local operations only."""
+        return AgentTree._transition(state, call, AgentTree._simulate)
+
+    @classmethod
+    def _transition(cls, state, call, operate):
+        actor = cls._next(state)
         if not actor:
             raise ValueError("No active agent")
         aid = actor["id"]
@@ -248,14 +275,12 @@ class AgentTree:
             bounded(value, 8192)
         state["waiting"].pop(aid, None)
         actor["status"] = "running"
-        self.store.require_lease(self.run_id, version, lease)
-        result, kind, summary = self._operation(state, actor, tool, args)
+        result, kind, summary = operate(state, actor, tool, args)
         state["history"][aid].append(deepcopy(dict(call, result=result)))
         state["cursor"] = (state["agents"].index(actor) + 1) % len(state["agents"])
         event = {"agent_id": aid, "kind": kind, "summary": summary, "detail": reason,
                  "tool": tool}
-        self.store.commit(self.run_id, version, state, event, lease=lease)
-        return result
+        return result, event
 
     def fail(self, version, *, lease=None):
         if lease is None:

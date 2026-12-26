@@ -1,7 +1,7 @@
 """Host-only run control. Trusted peers supply identities and verified receipt pins.
 
-This local ledger reserves synthetic work. It never runs a tool or grants
-Pachyderm permissions. Each change serializes with suspension and publication.
+Local reservations and optional simulated turns share a transaction boundary
+with suspension and publication. Neither grants Pachyderm permissions.
 """
 
 from contextlib import closing, contextmanager
@@ -53,6 +53,32 @@ _SCHEMA = (
 )
 
 
+# Each bound root has a single local simulation. A rejected tool consumes a
+# turn but creates no checkpoint. Redelivery records never consume a turn.
+_STEPS = (
+    """CREATE TABLE step_trees (
+        tenant TEXT NOT NULL, project TEXT NOT NULL, run_id TEXT NOT NULL,
+        admission TEXT NOT NULL, checkpoint INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL, PRIMARY KEY(tenant,project,run_id),
+        FOREIGN KEY(tenant,project,run_id) REFERENCES runs)""",
+    """CREATE TABLE step_calls (
+        tenant TEXT NOT NULL, project TEXT NOT NULL, run_id TEXT NOT NULL,
+        call_id TEXT NOT NULL, actor TEXT NOT NULL, request_hash TEXT NOT NULL,
+        receipt TEXT, event TEXT, seq INTEGER, at TEXT NOT NULL,
+        CHECK ((receipt IS NULL) = (event IS NULL) AND (event IS NULL) = (seq IS NULL)),
+        PRIMARY KEY(tenant,project,run_id,call_id), UNIQUE(tenant,project,run_id,seq),
+        FOREIGN KEY(tenant,project,run_id) REFERENCES step_trees)""",
+    """CREATE TABLE step_deliveries (
+        tenant TEXT NOT NULL, project TEXT NOT NULL, run_id TEXT NOT NULL,
+        call_id TEXT NOT NULL, delivery_id TEXT PRIMARY KEY NOT NULL, at TEXT NOT NULL,
+        FOREIGN KEY(tenant,project,run_id,call_id) REFERENCES step_calls)""",
+)
+
+
+def _request_hash(goal, revision, budget, parent=None, requested=None):
+    return sha256(canonical([goal, revision, budget, parent, requested]).encode()).hexdigest()
+
+
 class ControlError(ValueError):
     """Only fixed codes are safe to expose through a transport."""
 
@@ -96,6 +122,8 @@ def _summary(db, row):
                             WHERE (a.tenant,a.project,a.run_id)=(r.tenant,r.project,r.run_id))),0)
                          FROM runs r WHERE tenant=? AND project=? AND root=?""",
                       (row["tenant"], row["project"], row["root"])).fetchone()[0]
+    used += db.execute("SELECT count(*) FROM step_calls WHERE tenant=? AND project=? AND run_id=?",
+                       (row["tenant"], row["project"], row["root"])).fetchone()[0]
     return {k: row[k] for k in ("run_id", "revision", "state", "budget")} | {
         "remaining": row["budget"] - used}
 
@@ -114,6 +142,10 @@ def _pin(db, scope, revision, tools=None):
 
 def _open_for_work(db, scope, run):
     _require(run["state"] == "active" and _summary(db, run)["remaining"] > 0, "conflict")
+    # Bound trees own all turns. A second controller cannot add a child
+    # or publish a separate completion outside the simulation.
+    _require(not db.execute("SELECT 1 FROM step_trees WHERE tenant=? AND project=? AND run_id=?",
+                            (*scope, run["root"])).fetchone(), "conflict")
     closing_attempt = db.execute("""SELECT 1 FROM attempts WHERE tenant=? AND project=?
                                    AND run_id=? AND operation='complete'""",
                                  (*scope, run["run_id"])).fetchone()
@@ -123,18 +155,19 @@ def _open_for_work(db, scope, run):
 class RunControl:
     """Use a separate local database in a private, operator-controlled directory."""
 
-    def __init__(self, path, *, clock=time.time):
+    def __init__(self, path, *, clock=time.time, existing=False):
         self.path, self.clock = Path(path), clock
         _require(self.path.is_absolute())
         parent = self.path.parent.lstat()
         _require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
                  and not parent.st_mode & 0o077)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(self.path, flags if existing else flags | os.O_CREAT, 0o600)
         try:
             self.identity = os.fstat(fd)
         finally:
             os.close(fd)
-        with self._transaction(initialize=True):
+        with self._transaction(initialize=not existing):
             pass
 
     @contextmanager
@@ -152,9 +185,13 @@ class RunControl:
                 for statement in _SCHEMA:
                     db.execute(statement)
                 db.execute(f"PRAGMA application_id={_APP}")
-                db.execute("PRAGMA user_version=1")
+                app, version = _APP, 1
+            if initialize and (app, version) == (_APP, 1):
+                for statement in _STEPS:
+                    db.execute(statement)
+                db.execute("PRAGMA user_version=2")
             else:
-                _require((app, version) == (_APP, 1), "conflict")
+                _require((app, version) == (_APP, 2), "conflict")
             yield db
 
     def register_revision(self, principal, revision, tools):
@@ -183,7 +220,7 @@ class RunControl:
         scope = _auth(principal)
         _require(_matches(key, _KEY) and _matches(revision, _PIN) and type(goal) is str
                  and goal.strip() and goal.isprintable() and len(goal.encode()) <= 500)
-        binding = sha256(canonical([goal, revision, budget, parent, requested]).encode()).hexdigest()
+        binding = _request_hash(goal, revision, budget, parent, requested)
         with self._transaction() as db:
             old = db.execute("SELECT * FROM runs WHERE tenant=? AND project=? AND request_key=?",
                              (*scope, key)).fetchone()

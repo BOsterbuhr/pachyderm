@@ -13,6 +13,7 @@ from uuid import uuid4
 from . import dispatch_server as rpc
 from .archive import _SECRET
 from .companion import _Parser, _port, _require
+from .controlled_steps import ControlledSteps
 from .envelopes import VERSION, ProtocolError, _LIMIT, decode_request, host_step
 from .host_adapter import HostAdapter, VERSION as TOOL_VERSION, _CALL_ID
 from .journal import Journal, _canonical
@@ -151,6 +152,8 @@ class ToolService(rpc.DispatchServer):
                 raise PermissionError("denied")
             return self.settings["manager"]
 
+        if isinstance(self.store, ControlledSteps):
+            return self.store.step(actor, verify, raw, delivery_id)
         adapter = HostAdapter(**self.settings, actor=actor, verify=verify)
         return host_step(adapter, raw, delivery_id=delivery_id)
 
@@ -209,16 +212,27 @@ def main(argv=None):
     parser.add_argument("--tls-dir", type=Path, required=True)
     parser.add_argument("--identity-policy", type=Path, required=True)
     parser.add_argument("--admission", type=Path, required=True)
-    parser.add_argument("--case", type=Path, required=True)
-    parser.add_argument("--create", action="store_true", help="Create a fresh case, omit on restart")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--case", type=Path, help="Standalone simulation directory")
+    source.add_argument("--control-db", type=Path, help="Existing companion database")
+    parser.add_argument("--run-id", help="Companion root ID, required with --control-db")
+    parser.add_argument("--revision", help="Companion revision pin, required with --control-db")
+    parser.add_argument("--create", action="store_true", help="Create a case or bind an unused root, omit on restart")
     args = parser.parse_args(argv)
     try:
         port = _port(args.endpoint)
-        _require(all(p.is_absolute() for p in (args.case, args.admission, args.tls_dir, args.identity_policy)))
+        _require(all(p.is_absolute() for p in (args.case or args.control_db, args.admission,
+                                               args.tls_dir, args.identity_policy)))
         config = _configuration(args.admission)
         rpc._principals(args.identity_policy)
         with ExitStack() as cleanup:
-            run_id, settings = _admit(cleanup, args.case, config, args.create)
+            if args.control_db:
+                _require(args.run_id and args.revision)
+                steps = ControlledSteps(args.control_db, args.run_id, args.revision, config, create=args.create)
+                run_id, settings = steps.run_id, dict(store=steps, manager=steps.manager)
+            else:
+                _require(args.run_id is None and args.revision is None)
+                run_id, settings = _admit(cleanup, args.case, config, args.create)
             with ToolService(port, tls_dir=args.tls_dir, identity_policy=args.identity_policy,
                              actors=config["actors"], run_id=run_id, settings=settings) as server:
                 print(json.dumps(dict(run_id=run_id)), flush=True)
