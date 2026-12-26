@@ -1,0 +1,277 @@
+"""Single-project Console control plane and one bounded local inference worker."""
+from contextlib import closing
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+
+from . import studio_model
+from .archive import _json
+from .studio_native import NativeError, StudioNative
+from .studio_store import StudioError, StudioStore
+
+PROJECT = "pam-agents"
+OWNER = "user:reviewer@pam.local"
+PREFIX = "/agent-studio/v1"
+ORIGIN = "http://localhost:4000"
+_ALLOWED = re.compile(r"/(?:state|agents|agents/[a-f0-9]{32}/(?:run|delete)|runs/[a-f0-9]{32}"
+                      r"(?:/(?:pause|resume|cancel|approve|reject|rerun))?)")
+
+
+def authorize(token):
+    """The live Authorize RPC binds the current user's token to one exact permission."""
+    if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
+        return None
+    body = dict(resource=dict(type="PROJECT", name=PROJECT), permissions=["PROJECT_LIST_REPO"])
+    try:
+        with closing(http.client.HTTPConnection("pam-console-http", 1659, timeout=4)) as client:
+            client.request("POST", "/api/auth_v2.API/Authorize", json.dumps(body), {
+                "Content-Type": "application/json", "authn-token": token})
+            with client.getresponse() as response:
+                if response.status != 200:
+                    return None
+                result = _json(response.read(8193))
+        if (result.get("authorized") is True and result.get("principal") == OWNER
+                and result.get("satisfied") == ["PROJECT_LIST_REPO"] and result.get("missing") == []):
+            return OWNER
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        pass
+    return None
+
+
+def local_ready():
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", 18450, timeout=1)) as client:
+            client.request("GET", "/health")
+            with client.getresponse() as response:
+                return response.status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Studio:
+    def __init__(self, store, native, config):
+        self.store = store
+        self.native = native
+        self.config = config
+
+    def models(self):
+        available = local_ready()
+        astra = bool(self.config.get("astra_key"))
+        return [
+            dict(id="local", name="Qwen 2.5 · 0.5B", available=available, detail=(
+                "Local CPU inference. No API fee. Best for short tasks." if available else
+                "Local model is starting or unavailable.")),
+            dict(id="astra", name="GPT-6.3 Astra", available=astra, detail=(
+                "Remote API. Sends instructions, task and selected file content. Usage charges may apply."
+                if astra else "Requires a funded API key configured by the operator.")),
+            dict(id="demo", name="Scripted demo", available=True,
+                 detail="Deterministic example without model inference or API fees.")]
+
+    def request(self, owner, route, body):
+        if owner != OWNER:
+            raise PermissionError
+        if body is None:
+            if route == "/state":
+                return dict(self.store.state(owner), models=self.models(), project=PROJECT,
+                            repos=["agent-inputs", "agent-reports"])
+            if re.fullmatch("/runs/[a-f0-9]{32}", route):
+                return self.store.detail(owner, route.rsplit("/", 1)[1])
+            raise StudioError("Unknown endpoint.")
+        if route == "/agents" and isinstance(body.get("definition"), dict):
+            if body["definition"].get("model") == "astra" and not self.config.get("astra_key"):
+                raise StudioError("Astra requires a configured API key with available credits.")
+        return self.store.mutate(owner, route, body)
+
+    def execute(self, run):
+        """A worker owns generation. A single atomic transition fences publication."""
+        rid, owner, d = run["id"], run["owner"], run["definition"]
+        store, native = self.store, self.native
+        deadline = time.monotonic() + d["timeout_s"] - run["elapsed_s"]
+        publishing = False
+
+        def check(enforce=True):
+            nonlocal deadline
+            state = store.status(rid)
+            if state == "paused":
+                start = time.monotonic()
+                while state == "paused":
+                    time.sleep(0.1)
+                    state = store.status(rid)
+                deadline += time.monotonic() - start
+            if state not in ("running", "publishing"):
+                raise Cancelled()
+            if enforce and not publishing and time.monotonic() >= deadline:
+                raise StudioError("Time budget reached. Increase the timeout or shorten the task.")
+
+        def emit(actor, kind, message, data=None):
+            while True:
+                check()
+                if store.emit(rid, actor, kind, message, data):
+                    return
+
+        def finish(status, error=""):
+            while True:
+                check(status != "failed")
+                if store.finish(rid, status, error):
+                    return
+                if store.status(rid) == "running" and status != "failed":
+                    raise StudioError("Could not finalize this result.")
+
+        def require_access():
+            if owner != OWNER or not native.permitted(owner):
+                raise StudioError("Project access could not be verified. Check the agent publisher and project grant.")
+
+        try:
+            try:
+                check()
+                require_access()
+                if run["approved"]:
+                    output = run["output"]
+                else:
+                    if d["model"] == "astra" and not self.config.get("astra_key"):
+                        raise StudioError("Astra is unavailable. Configure an API key with available credits.")
+                    context = ""
+                    if "read" in d["tools"]:
+                        emit("root", "tool", "Reading the selected PFS revision.")
+                        context = native.read(d["repo"], d["path"], emit)
+                    check()
+                    output = studio_model.generate(d, context, emit, check, config=self.config)
+                    if d["approval"]:
+                        finish("waiting_approval")
+                        return
+                if "publish" in d["tools"]:
+                    require_access()
+                    finish("publishing")
+                    publishing = True
+                    require_access()
+
+                    native.publish(rid, output, emit)
+                finish("completed")
+            except (StudioError, NativeError, studio_model.ModelError) as error:
+                finish("failed", str(error))
+            except Cancelled:
+                raise
+            except Exception:
+                # Never persist provider, subprocess, session or transport diagnostics.
+                finish("failed", "Check the original PFS commit and job before trying again."
+                       if publishing else "Run interrupted. Check the local worker.")
+        except Cancelled:
+            return
+
+    def work(self):
+        while True:
+            run = self.store.take()
+            if run:
+                self.execute(run)
+            else:
+                time.sleep(0.4)
+
+    def schedules(self):
+        while True:
+            self.store.tick()
+            time.sleep(2)
+
+
+class StudioHTTP(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port, studio):
+        self.studio = studio
+        self.workers = []
+        super().__init__(("127.0.0.1", port), Handler)
+
+    def handle_error(self, request, client_address):
+        # HTTP errors may contain untrusted headers. Close without logging them.
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 8
+
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, code, data):
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle(self):
+        if self.path == "/health" and self.command == "GET":
+            ready = all(w.is_alive() for w in self.server.workers)
+            return self._reply(200 if ready else 503, {"healthy": ready})
+        route = self.path.removeprefix(PREFIX)
+        if self.path == route or not _ALLOWED.fullmatch(route):
+            return self._reply(404, {"error": "Unknown endpoint."})
+        try:
+            if (len(self.headers.get_all("authn-token", [])) != 1
+                    or not re.fullmatch("[a-f0-9]{32}", self.headers.get("authn-token", ""))
+                    or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+                    or self.headers.get("Origin", ORIGIN) != ORIGIN):
+                raise PermissionError
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
+                raise ValueError
+            size = int(self.headers.get("Content-Length", "0"))
+            if self.command == "POST":
+                if self.headers.get("Origin") != ORIGIN:
+                    raise PermissionError
+                if self.headers.get_content_type() != "application/json" or not 0 < size <= 65536:
+                    raise ValueError
+            elif size:
+                raise ValueError
+            body = _json(self.rfile.read(size)) if size else None
+            if size and type(body) is not dict:
+                raise ValueError
+            owner = authorize(self.headers["authn-token"])
+            if owner != OWNER:
+                raise PermissionError
+            result = self.server.studio.request(owner, route, body)
+        except PermissionError:
+            return self._reply(403, {"error": "Sign in with an authorized project account."})
+        except StudioError as error:
+            return self._reply(409, {"error": str(error)})
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            return self._reply(400, {"error": "Invalid request."})
+        except Exception:
+            return self._reply(503, {"error": "Service unavailable. Refresh to check run status."})
+        self._reply(200, result)
+
+    do_GET = do_POST = _handle
+
+
+def main():
+    os.umask(0o077)
+    data = Path("/data/agents")
+    data.mkdir(exist_ok=True, mode=0o700)
+    data.chmod(0o700)
+    key = Path("/astra/api-key")
+    config = dict(local_url="http://127.0.0.1:18450/v1/chat/completions", local_model="qwen-local",
+                  astra_url="https://api.openai.com/v1/chat/completions", astra_model="gpt-6.3-astra",
+                  astra_key=key.read_text().strip() if key.exists() else "")
+    native = StudioNative(Path("/usr/local/bin/pachctl"), Path("/native"))
+    with closing(StudioStore(data / "studio.db")) as store:
+        studio = Studio(store, native, config)
+        with StudioHTTP(18449, studio) as http:
+            for target in (studio.work, studio.schedules):
+                thread = threading.Thread(target=target, daemon=True)
+                http.workers.append(thread)
+                thread.start()
+            http.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
