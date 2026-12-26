@@ -1,0 +1,229 @@
+{
+  "operations": {
+    "run": {
+      "request": {
+        "operation": "run",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-run",
+        "data": {
+          "goal": "Synthetic review",
+          "budget": 32
+        }
+      },
+      "response": {
+        "operation": "run",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-run",
+        "delivery_id": "00000000000000000000000000000001",
+        "data": {
+          "run_id": "demo-run",
+          "checkpoint": 0
+        }
+      }
+    },
+    "step": {
+      "request": {
+        "operation": "step",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-step",
+        "data": {
+          "run_id": "demo-run",
+          "checkpoint": 0,
+          "version": "pach_harness.tree.v1",
+          "call": {
+            "name": "spawn_agent",
+            "arguments": {
+              "args": {
+                "name": "Reader",
+                "task": "Read"
+              },
+              "reason": "Review the synthetic case."
+            }
+          }
+        }
+      },
+      "response": {
+        "operation": "step",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-step",
+        "delivery_id": "00000000000000000000000000000002",
+        "data": {
+          "run_id": "demo-run",
+          "checkpoint": 1,
+          "outcome": {
+            "name": "spawn_agent",
+            "result": {
+              "id": "a2"
+            }
+          }
+        }
+      }
+    },
+    "action": {
+      "request": {
+        "operation": "action",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-action",
+        "data": {
+          "run_id": "demo-run",
+          "proposal": {
+            "ticket": "CHG-1842",
+            "operation": "scale",
+            "cluster": "stage-01",
+            "namespace": "shop",
+            "deployment": "cart",
+            "uid": "U1",
+            "resource_version": "R1",
+            "previous": 3,
+            "replicas": 5
+          }
+        }
+      },
+      "response": {
+        "operation": "action",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-action",
+        "delivery_id": "00000000000000000000000000000003",
+        "data": {
+          "run_id": "demo-run",
+          "state": "pending",
+          "digest": "4ba7c4f91e0afb68777d5cd1008e30c682e69c83668b2c02442eae88b3aed113",
+          "target_effect": "unknown"
+        }
+      }
+    },
+    "artifact": {
+      "request": {
+        "operation": "artifact",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-artifact",
+        "data": {
+          "run_id": "demo-run",
+          "commit": "c1"
+        }
+      },
+      "response": {
+        "operation": "artifact",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-artifact",
+        "delivery_id": "00000000000000000000000000000004",
+        "data": {
+          "run_id": "demo-run",
+          "artifact": {
+            "id": "c1",
+            "agent_id": "a2",
+            "path": "/report.md",
+            "digest": "aacf94b7be62f4948e03aa845eeab5649eed97292900c2b9d9c934fc852d23e4"
+          }
+        }
+      }
+    },
+    "export": {
+      "request": {
+        "operation": "export",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-export",
+        "data": {
+          "run_id": "demo-run"
+        }
+      },
+      "response": {
+        "operation": "export",
+        "version": "pach_harness.manager.v1",
+        "call_id": "call-export",
+        "delivery_id": "00000000000000000000000000000005",
+        "data": {
+          "run_id": "demo-run",
+          "integrity": "signed",
+          "completeness": "complete",
+          "gaps": [],
+          "target_effect": "unknown"
+        }
+      }
+    }
+  },
+  "errors": {
+    "400": {
+      "operation": "step",
+      "version": "pach_harness.manager.v1",
+      "call_id": "call-step",
+      "delivery_id": "00000000000000000000000000000190",
+      "code": "invalid_request"
+    },
+    "403": {
+      "operation": "step",
+      "version": "pach_harness.manager.v1",
+      "call_id": "call-step",
+      "delivery_id": "00000000000000000000000000000193",
+      "code": "permission_denied"
+    },
+    "409": {
+      "operation": "step",
+      "version": "pach_harness.manager.v1",
+      "call_id": "call-step",
+      "delivery_id": "00000000000000000000000000000199",
+      "code": "conflict"
+    },
+    "422": {
+      "operation": "step",
+      "version": "pach_harness.manager.v1",
+      "call_id": "call-step",
+      "delivery_id": "000000000000000000000000000001a6",
+      "code": "tool_rejected"
+    },
+    "503": {
+      "operation": "step",
+      "version": "pach_harness.manager.v1",
+      "call_id": "call-step",
+      "delivery_id": "000000000000000000000000000001f7",
+      "code": "outcome_unknown"
+    }
+  },
+  "host_v1": {
+    "request": {
+      "name": "spawn_agent",
+      "arguments": {
+        "args": {
+          "name": "Reader",
+          "task": "Read"
+        },
+        "reason": "Review the synthetic case."
+      }
+    },
+    "headers": {
+      "version": "pach_harness.tree.v1",
+      "checkpoint": 0,
+      "call_id": "call-step"
+    },
+    "response": {
+      "version": "pach_harness.tree.v1",
+      "checkpoint": 1,
+      "call_id": "call-step",
+      "result": {
+        "id": "a2"
+      }
+    }
+  },
+  "legacy_event": {
+    "seq": 1,
+    "at": "2025-02-01T00:00:00+00:00",
+    "agent_id": "a1",
+    "kind": "spawn",
+    "summary": "Delegated to Reader",
+    "detail": "Review the synthetic case.",
+    "tool": "spawn_agent"
+  },
+  "event": {
+    "run_id": "demo-run",
+    "version": "pach_harness.manager.v1",
+    "event": {
+      "seq": 1,
+      "at": "2025-02-01T00:00:00+00:00",
+      "agent_id": "a1",
+      "kind": "spawn",
+      "summary": "Delegated to Reader",
+      "detail": "Review the synthetic case.",
+      "tool": "spawn_agent"
+    }
+  }
+}
