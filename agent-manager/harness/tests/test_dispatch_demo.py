@@ -65,6 +65,20 @@ class FixtureTests(unittest.TestCase):
                              [PROJECT + "-service"])
             self.assertEqual(sum(c.args[0] == "delete" for c in call.call_args_list), len(items))
 
+    def test_longer_lifetime_only_for_isolated_console(self):
+        project = "pam-tree-0123456789"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for role in ("worker", "manager"):
+                with self.assertRaises(PachError):
+                    certificates(root, project, console_proxy=True,
+                                 principals={"proxy": ("synthetic", project, role)})
+            certificates(root, project, console_proxy=True,
+                         principals={"proxy": ("synthetic", project, "observer")})
+            for cert in ("ca.crt", "service/tls.crt", "proxy/tls.crt"):
+                subprocess.run(["openssl", "x509", "-checkend", "2419200", "-noout", "-in", cert],
+                               cwd=root, check=True, capture_output=True)
+
     def test_scoped_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

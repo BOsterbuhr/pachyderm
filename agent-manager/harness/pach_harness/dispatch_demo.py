@@ -18,10 +18,15 @@ from .live_shell import LiveOpenShell
 from .pilot import IMAGE
 
 
-def certificates(directory, project, *, principals=None):
+def certificates(directory, project, *, principals=None, console_proxy=False):
     """Issue local test identities. The short-lived CA never goes to Kubernetes."""
     label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     _require(label.fullmatch(project), "Invalid service name")
+    _require(type(console_proxy) is bool and (not console_proxy or (
+        re.fullmatch(r"pam-tree-[0-9a-f]{10}", project)
+        and principals == {"proxy": ("synthetic", project, "observer")})),
+        "Expected dedicated Console observer")
+    days = "30" if console_proxy else "1"
     names = ["service", "worker", "manager"]
     if principals is not None:
         _require(isinstance(principals, dict) and principals and "service" not in principals,
@@ -45,7 +50,7 @@ keyUsage=critical,keyCertSign,cRLSign
 subjectKeyIdentifier=hash
 """)
     openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-x509", "-nodes",
-            "-keyout", "ca.key", "-out", "ca.crt", "-days", "1", "-subj", "/CN=pam-demo-ca",
+            "-keyout", "ca.key", "-out", "ca.crt", "-days", days, "-subj", "/CN=pam-demo-ca",
             "-config", "ca.cnf", "-extensions", "ca")
     pins = {}
     for name in names:
@@ -65,7 +70,7 @@ subjectKeyIdentifier=hash
                 "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
         (directory / "usage").write_text(ext)
         openssl("x509", "-req", "-in", "request.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
-                "-CAcreateserial", "-days", "1", "-extfile", "usage", "-out", f"{name}/tls.crt")
+                "-CAcreateserial", "-days", days, "-extfile", "usage", "-out", f"{name}/tls.crt")
         pins[name] = _sha(ssl.PEM_cert_to_DER_cert((dest / "tls.crt").read_text()))
     return pins
 
