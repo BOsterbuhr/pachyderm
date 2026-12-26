@@ -10,7 +10,7 @@ Run commands from `agent-manager/harness` with Python 3.11 or later. Set `RUNTIM
 
 - Confirm that `$RUNTIME/os10/bin/openshell` and the gateway and VM driver are version 0.1.10. The pilot uses `$RUNTIME/home` for the local mTLS registration named `pam-vm`, workspace `default`.
 - Confirm that `$RUNTIME/bin/pachctl` and pachd are version 2.12.2. Verify the cluster, namespace and forwarded service independently. The pilot always connects to `grpc://127.0.0.1:30650`. A matching version cannot identify a cluster.
-- **Pachyderm authentication is disabled** in [pilot-values.yaml](pilot-values.yaml). Anyone with network access to pachd, including other pods, can bypass the host's checks. Keep the forward on loopback. Use synthetic data only.
+- Use the [native authentication guide](native-auth.md) for the prepared installation. A private operator provisioner creates a fresh project and a temporary writer. Keep local forwards on loopback. No session belongs in the VM payload.
 - The worker hostname must match the node holding the local storage. The examples use `desktop-worker`. Keep the same node for both commands. The [pilot](../harness/pach_harness/pilot.py) pins the guest Python image and the BusyBox transform by digest.
 
 ## Start a new case
@@ -20,10 +20,10 @@ This step creates a private case directory, a Pachyderm project, repositories, c
 ```sh
 umask 077
 : "${RUNTIME:?Set RUNTIME to the existing absolute runtime path}"
-PROJECT="pam-$(python3 -B -c 'import secrets; print(secrets.token_hex(6))')"
+PROJECT="pam-tree-$(python3 -B -c 'import secrets; print(secrets.token_hex(5))')"
 CASE="$RUNTIME/$PROJECT"
 printf 'Project %s\n' "$PROJECT"
-python3 -B -m pach_harness.pilot \
+python3 -B -S -m pach_harness.pilot --native \
   --runtime "$RUNTIME" --project "$PROJECT" --node desktop-worker
 ```
 
@@ -33,25 +33,17 @@ Open `$CASE/Pachyderm-Live-Console.html` locally and compare with `$CASE/snapsho
 
 The host binds the active agent. Reads cover its own work and descendants. Siblings cannot read each other's evidence. Each writer can publish only its own `evidence-aN` report at `/report.md` and request processing of its own commit. The host reads back the bytes, computes counts and a digest, and publishes a packet to `tasks`. PPS copies `/task.json` to the output. A successful job establishes packet transport and lineage. The fixture makes the quota decision.
 
-## Read back the commits independently
+## Read back the commits in a fresh process
 
-After the pilot exits, keep pachd reachable. Run this separate, read-only process with the **original** project name. It needs the case directory and the port forward. It does not need the gateway or a running pilot.
+Use the same absolute runtime and project. The VM gateway can be stopped. Run this command with the Pachyderm forward open.
 
 ```sh
-python3 -B -m pach_harness.reconcile \
-  --runtime "$RUNTIME" --project "$PROJECT" --node desktop-worker
+python3 -B -S -m pach_harness.native_dispatch --runtime "$RUNTIME" --readback --tree "$PROJECT"
 ```
 
-Compare the JSON with `snapshot.json` before accepting the case.
+Expect three reports, three jobs, `matched` and `session_revoked`. The command checks a complete live snapshot, then compares its run ID, spec revision, agent ownership, commit IDs and digests with records reverified against Pachyderm. It creates and revokes a temporary reader. It never publishes another report, authorizes a dispatch or changes the journal. Incomplete cases stay on hold. Do not rerun the pilot to replace missing results.
 
-| Readback field | Expected match |
-| --- | --- |
-| `run_id`, `project` | The same run and project as the snapshot |
-| `spec_commit` | The spec commit in all three jobs |
-| `verified_reports` | The three `source_commit` values in `jobs` |
-| `verified_jobs` | The three job IDs in `jobs` |
-
-The observer checks recorded commits, hashes, task ownership, pipeline revision, job results and output provenance. Its scope is `recorded bindings only`. An interrupted run can leave a valid subset. Missing IDs still require investigation even if the command exits successfully. Readback never publishes, finishes an open commit, changes the call journal or authorizes a retry.
+On normal exit, the host stops the new pipeline and checks the paused state before removing grants and revoking the writer. After a hard process exit, check the job, pipeline, session, grants and sandbox inventory independently. A partial directory is not proof of cleanup.
 
 ## Sign and verify offline
 

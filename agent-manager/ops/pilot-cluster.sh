@@ -7,7 +7,7 @@ ns=pam-e237-pilot
 pilotctl() {
   "$root/bin/kubectl" --kubeconfig "$root/kube/config" --context docker-desktop --namespace "$ns" "$@"
 }
-bound_dispatch() {
+bound_worker() {
   # dispatch_demo.save writes one canonical object before publishing the packet.
   # Never print its contents or trust a path derived from an arbitrary RC.
   python3 -I -B -S - "$root" "$1" <<'PY'
@@ -16,11 +16,12 @@ from pathlib import Path
 import re
 import sys
 
-match = re.fullmatch(r"replicationcontroller/(pam-d-[0-9a-f]{10})-review-notes-v1", sys.argv[2])
+match = re.fullmatch(r"replicationcontroller/(pam-(?:d|tree)-[0-9a-f]{10})-review-notes-v1", sys.argv[2])
 if not match:
     sys.exit(1)
 project = match.group(1)
-path = Path(sys.argv[1]) / project / "binding.json"
+tree = project.startswith("pam-tree-")
+path = Path(sys.argv[1]) / project / ("native-tree.json" if tree else "binding.json")
 try:
     if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
         sys.exit(1)
@@ -28,6 +29,8 @@ try:
     record = json.loads(raw)
     canonical = json.dumps(record, ensure_ascii=False, allow_nan=False,
                            sort_keys=True, separators=(",", ":")).encode()
+    if tree:
+        sys.exit(0 if raw == canonical and record == dict(project=project, schema=1) else 1)
     if (raw != canonical or not isinstance(record, dict) or set(record) != {"binding", "packet"}
             or not isinstance(record["binding"], dict) or record["binding"].get("project") != project
             or not isinstance(record["packet"], dict) or record["packet"].get("project", project) != project):
@@ -52,8 +55,8 @@ case "$action" in
       case "$worker" in
         replicationcontroller/pam-live-0[123]-review-notes-v1|replicationcontroller/pam-proof02-review-notes-v1)
           to_scale="$to_scale $worker" ;;
-        replicationcontroller/pam-d-*-review-notes-v1)
-          bound_dispatch "$worker" || { echo "Unrecognized dispatch. Inspect it before pausing." >&2; exit 1; }
+        replicationcontroller/pam-d-*-review-notes-v1|replicationcontroller/pam-tree-*-review-notes-v1)
+          bound_worker "$worker" || { echo "Unrecognized dispatch. Inspect it before pausing." >&2; exit 1; }
           counts=$(pilotctl get "$worker" -o 'jsonpath={.spec.replicas}{":"}{.status.replicas}')
           [ "$counts" = "0:0" ] || { echo "Dispatch not confirmed stopped. Inspect it before pausing." >&2; exit 1; }
           ;;

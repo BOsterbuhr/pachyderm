@@ -1,6 +1,7 @@
 """One synthetic case, a fresh project, one isolated OpenShell execution per turn."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -158,7 +159,9 @@ class PilotTree(AgentTree):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--native", action="store_true", required=True, help="Use a temporary writer on a fresh pilot tree")
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--node", default="desktop-worker")
@@ -166,19 +169,33 @@ def main():
     root = args.runtime.resolve(strict=True)
     shell = LiveOpenShell(cli=str(root / "os10/bin/openshell"), home=str(root / "home"),
                           gateway="pam-vm", driver="vm", image=IMAGE)
-    pach = LivePach("grpc://127.0.0.1:30650", project=args.project, image=TRANSFORM,
-                    node=args.node, pachctl=str(root / "bin/pachctl"))
+    from . import native_dispatch
+    if not native_dispatch._TREE.fullmatch(args.project) or args.node != "desktop-worker":
+        parser.error("Expected pam-tree- followed by ten lowercase hex digits on desktop-worker")
     shell.probe()
-    pach.probe()
-    directory = root / pach.project
-    directory.mkdir(mode=0o700)
+    with ExitStack() as cleanup:
+        directory = root / args.project
+        directory.mkdir(mode=0o700)
+        (directory / "native-tree.json").write_bytes(_encode(dict(project=args.project, schema=1)))
+        credentials = cleanup.enter_context(native_dispatch.session(
+            root, args.project, provision=True, reports=True))
+        pach = LivePach("grpc://127.0.0.1:30650", project=args.project, image=TRANSFORM,
+                        node=args.node, pachctl=str(root / "bin/pachctl"), credentials=credentials)
+        pach.probe()
+        _execute(directory, shell, pach)
+
+
+def _execute(directory, shell, pach):
     with closing(Store(directory / "tree.db")) as store, closing(Journal(directory / "calls.db")) as journal:
         tree = PilotTree.start(store, journal, shell, pach)
         from .reconcile import save_binding
         pach.before_upload = lambda *params: save_binding(
             directory, tree.run_id, tree.turn, tree.owner, *params)
-        journal.invoke("pilot", tree.run_id, "host", "init", "provision", {"project": pach.project},
-                       lambda: pach.provision() or {"project": pach.project})
+        def provision():
+            pach.provision(existing_project=True)
+            return {"project": pach.project}
+
+        journal.invoke("pilot", tree.run_id, "host", "init", "provision", {"project": pach.project}, provision)
         try:
             while tree.step():
                 print(tree.turn, tree.owner, tree.snapshot()["events"][-1]["tool"], flush=True)

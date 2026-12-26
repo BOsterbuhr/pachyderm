@@ -19,14 +19,14 @@ from .dispatch_pach import SCOPE
 from .pach_auth import Blocked, _require
 
 
-def _private(path):
+def _private(path, *, limit=4096):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         meta = os.fstat(fd)
         _require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
                  and not meta.st_mode & 0o077 and meta.st_nlink == 1
-                 and 0 < meta.st_size <= 4096, "unsafe_operator_file")
-        raw = stream.read(4097)
+                 and 0 < meta.st_size <= limit, "unsafe_operator_file")
+        raw = stream.read(limit + 1)
         _require(len(raw) == meta.st_size, "operator_file_changed")
         return auth._object(raw)
 

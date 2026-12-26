@@ -259,7 +259,8 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, st
     print("Volume bound", flush=True)
     with cluster.forward():
         pach.provision(existing_project=credentials is not None)
-        cleanup.callback(pach._cmd, "stop", "pipeline", "review-notes")
+        if credentials is None:
+            cleanup.callback(pach._cmd, "stop", "pipeline", "review-notes")
         pach.submit(TASK, lambda binding, packet: _durable(
             case, "binding.json", dict(binding=binding, packet=packet)))
         binding = pach.dispatch
@@ -317,6 +318,7 @@ def run(root, restore=None, *, resume=False, stop_after_release=False, native=Fa
              and root.stat().st_mode & 0o077 == 0, "Expected private runtime directory")
     _require((not resume or restore is not None) and (not stop_after_release or restore is None),
              "Invalid recovery mode")
+    _require(native is (restore is None or resume), "Use --native for new or resumed work only")
     project = "pam-d-" + secrets.token_hex(5) if restore is None else restore
     _require(re.fullmatch(r"pam-d-[a-f0-9]{10}", project), "Invalid recovery project")
     case = root / project

@@ -1,5 +1,7 @@
 # Run one brokered capacity check
 
+**Historical, disposable setup only.** The prepared cluster now requires [native authentication](native-auth.md). Use [the authenticated recovery exercise](recovery.md) instead of the legacy command below. Never disable authentication to repeat this example.
+
 The [dispatch demo](../harness/pach_harness/dispatch_demo.py) uses a real PPS worker to register one synthetic task. The host verifies the worker's receipt, claims one delivery and runs a fixed calculation in a fresh OpenShell microVM. **Expect HOLD with a 100m CPU shortfall.** No model or staging service is contacted.
 
 This exercise writes to Kubernetes and Pachyderm. Only the capacity check is read-only. The [six-agent tree](integration.md) is a separate exercise that copies packets through PPS. Its projects, readback command and archive format do not apply here.

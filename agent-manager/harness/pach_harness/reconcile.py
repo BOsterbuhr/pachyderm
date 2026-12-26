@@ -48,10 +48,11 @@ class Observer(LivePach):
         _require(not data and self._allowed(args), "Observer operation denied")
         return super()._cmd(*args)
 
-    def reconcile(self, directory):
+    def reconcile(self, directory, *, include_bindings=False):
         self.probe()
         self._spec_id = self._revision(allow_stopped=True)
         reports, jobs, seen = {}, [], set()
+        verified = {}
         paths = sorted(directory.glob("binding-*.json"))
         _require(paths, "No recorded bindings")
         run_id = None
@@ -89,9 +90,11 @@ class Observer(LivePach):
                 _, raw = self._read(repo, commit, "/report.md", binding)
                 report = raw.decode()
                 reports[commit] = dict(row, lines=len(report.splitlines()), words=len(report.split()))
+            verified[commit] = (repo, actor, row["sha256"])
         # A prefix can be valid after a crash. Only the signed tree can attest its event coverage.
         return dict(run_id=run_id, project=self.project, spec_commit=self._spec_id,
-                    verified_reports=list(reports), verified_jobs=jobs, scope="recorded bindings only")
+                    verified_reports=list(reports), verified_jobs=jobs, scope="recorded bindings only",
+                    **({"verified_bindings": verified} if include_bindings else {}))
 
 
 class _Parser(argparse.ArgumentParser):

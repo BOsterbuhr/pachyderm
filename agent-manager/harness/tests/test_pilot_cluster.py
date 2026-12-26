@@ -74,6 +74,18 @@ class PilotClusterTests(unittest.TestCase):
             self.assertTrue(all(call.startswith("get ") for call in calls), calls)
         return calls
 
+    def test_native_tree_requires_a_matching_marker_and_stopped_worker(self):
+        project = "pam-tree-a000000000"
+        worker = controller(project)
+        marker = self.root / project / "native-tree.json"
+        marker.parent.mkdir()
+        self.pause(worker)
+        marker.write_bytes(_encode(dict(schema=1, project=PROJECT)))
+        self.pause(worker)
+        marker.write_bytes(_encode(dict(schema=1, project=project)))
+        self.pause(worker, counts="1:1")
+        self.pause(worker, ok=True)
+
     def test_stopped_dispatches_are_checked_but_only_legacy_workers_are_scaled(self):
         self.bind(PROJECT)
         self.bind(SECOND)
