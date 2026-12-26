@@ -14,6 +14,8 @@ from .chat_pps import PipelineError, _ID, _PATH, _check, _identity, _json, _obje
 _LAYERS = (("coordinator",), tuple(sorted(r.lower() for r in _ROLES)),
            ("python",), ("sandbox",), ("assistant",))
 _ROLES_ALL = {role for layer in _LAYERS for role in layer}
+_RESIDENT_LIMIT = 6
+_LIVE_OUTPUT = re.compile(r"([a-z]+)-[a-f0-9]{8}-[a-f0-9]{12}")
 _TERMINAL = {"JOB_SUCCESS", "JOB_FAILURE", "JOB_KILLED", "JOB_UNRUNNABLE"}
 
 
@@ -33,9 +35,17 @@ def _layout(cid, roles):
     return specs, ancestors
 
 
+def _standby(worker):
+    """Keep identical data and transform contracts when PPS scales a role to zero."""
+    return dict(worker, autoscaling=True,
+                resourceRequests=dict(worker["resourceRequests"], cpu=0.008, memory="64Mi"),
+                sidecarResourceRequests=dict(worker["sidecarResourceRequests"], cpu=0.008, memory="64Mi"))
+
+
 def _normalized(raw):
     # PPS may preserve an explicit false from the JSON merge patch.
     value = _json(raw)
+    _check(type(value.get("autoscaling", False)) is bool)
     if value.get("autoscaling") is False:
         del value["autoscaling"]
     return value
@@ -58,11 +68,16 @@ class Persistent:
 
     def _inventory(self, cid, description):
         names = {live_name(cid, r): r for r in _ROLES_ALL | {"in"}}
-        existing = set()
+        existing, live = set(), set()
         for row in _objects(self.p._call("list", "repo", "--raw")):
             ref = row.get("repo")
             _check(type(ref) is dict and type(ref.get("name")) is str)
             name = ref["name"]
+            # Conservatively count all live agent outputs across this project.
+            # Root inputs, legacy pipelines and v2's 10-digit suffix do not count.
+            match = _LIVE_OUTPUT.fullmatch(name)
+            if match and match[1] in _ROLES_ALL and ref == _repo(name):
+                live.add(name)
             if name in names:
                 role = names[name]
                 grants = row.get("auth_info")
@@ -72,7 +87,7 @@ class Persistent:
                        "Conversation repository ownership or identity changed.")
                 existing.add(role)
         _check(not existing or "in" in existing, "Missing conversation input repository.")
-        return existing
+        return existing, max(0, _RESIDENT_LIMIT - len(live))
 
     def _check_history(self, repo, tid):
         """Never repeat a message, even after a lost reply or a graph change."""
@@ -86,23 +101,28 @@ class Persistent:
             _check(match[1] != tid, "This turn was already submitted. Inspect its original commit.")
             seen.add(match[1])
 
-    def _pin(self, expected, *, idle=False):
+    def _inspect(self, expected, *, idle=False):
         name = expected["pipeline"]["name"]
         info = _json(self.p._call("inspect", "pipeline", name, "--raw"))
         version = info.get("version")
         _check(info.get("pipeline") == expected["pipeline"] and type(version) is str
                and re.fullmatch("[1-9][0-9]{0,19}", version)
-               and info.get("type") == "PIPELINE_TYPE_TRANSFORM" and not info.get("stopped")
-               and _normalized(info.get("effective_spec_json")) == expected,
+               and info.get("type") == "PIPELINE_TYPE_TRANSFORM" and not info.get("stopped"),
                "Conversation pipeline is stopped or its definition has changed.")
         if idle:
             _check(info.get("last_job_state") is None or info["last_job_state"] in _TERMINAL,
                    "A previous conversation job is still running.")
-        return version, _identity(info.get("spec_commit"), name, "spec")
+        pin = version, _identity(info.get("spec_commit"), name, "spec")
+        return pin, _normalized(info.get("effective_spec_json"))
+
+    def _pin(self, expected):
+        pin, actual = self._inspect(expected)
+        _check(actual == expected, "Conversation pipeline definition changed.")
+        return pin
 
     def _prepare(self, cid, tid, repo, active, check):
         description = f"Harness conversation {cid} graph {repo}"
-        existing = self._inventory(cid, description)
+        existing, slots = self._inventory(cid, description)
         create_input = "in" not in existing
         if not create_input:
             self._check_history(repo, tid)
@@ -111,8 +131,19 @@ class Persistent:
         # Validate the entire installed graph before touching any pipeline. An
         # expansion may change only edges and their trusted adapter input count.
         previous, _ = _layout(cid, existing)
-        self.pins = {role: self._pin(old, idle=True) for role, old in previous.items()}
         self.specs, self.ancestors = _layout(cid, existing | active)
+        # New roles take available resident slots in deterministic layer order.
+        # Existing roles retain their exact profile, even across edge changes.
+        new = [role for role in self.specs if role not in existing]
+        for role in new[slots:]:
+            self.specs[role] = _standby(self.specs[role])
+        for role, old in previous.items():
+            pin, installed = self._inspect(old, idle=True)
+            if installed.get("autoscaling") is True:
+                previous[role] = _standby(old)
+                self.specs[role] = _standby(self.specs[role])
+            _check(installed == previous[role], "Conversation pipeline definition changed.")
+            self.pins[role] = pin
         changes = []
         for role, desired in self.specs.items():
             if previous.get(role) == desired:
@@ -120,8 +151,8 @@ class Persistent:
             check()
             action = "update" if role in previous else "create"
             command = (action, "pipeline", "--file", "-")
-            # Explicit false prevents a true project default from scaling to zero.
-            data = _encoded(dict(desired, autoscaling=False))
+            # Always override project defaults, including for resident workers.
+            data = _encoded({"autoscaling": False, **desired})
             preview = self.p._call(*command, "--dry-run", "--raw", data=data)
             # CreatePipelineV2 echoes the operation flag in the dry-run protobuf,
             # but stores just the effective user definition for InspectPipeline.

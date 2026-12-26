@@ -35,7 +35,8 @@ class LivePachctl(Pachctl):
     def dispatch(self, verb, resource, *args, data):
         if resource == "pipeline" and "--dry-run" in args:
             preview = json.loads(data)
-            assert preview.pop("autoscaling") is False
+            if preview["autoscaling"] is False:
+                del preview["autoscaling"]
             if verb == "update":
                 preview["update"] = True
             return raw(preview)
@@ -64,7 +65,7 @@ class LivePachctl(Pachctl):
                 return json.loads(self.files[key + ":/turn.json"])
             info = self.pipelines[name]
             spec = json.loads(info["effective_spec_json"])
-            assert spec["autoscaling"] is False
+            assert type(spec["autoscaling"]) is bool
             role = spec["transform"]["cmd"][-2]
             sources = inputs(spec)
             packets = [run(p["repo"]) for p in sources]
@@ -127,6 +128,7 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(self.cli.updates, [live_name(CID, "assistant")] * 2)
         self.assertEqual(fourth.pins["assistant"][0], "3")
         self.assertEqual(fourth.pins, third.pins)
+        self.assertFalse(any(s.get("autoscaling") for s in fourth.specs.values()))
         self.assertEqual(len(self.cli.waited), 6)
         self.assertEqual([p["repo"] for p in inputs(third.specs["python"])],
                          [live_name(CID, r) for r in ["analyst", "reviewer"]])
@@ -140,6 +142,41 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(self.cli.updates[-1], live_name(CID, "python"))
         self.assertEqual(len(inputs(result.specs["python"])), 3)
         self.assertEqual(result.pins["assistant"][0], "2")
+        self.assertEqual([r for r, s in result.specs.items() if s.get("autoscaling")], ["writer"])
+        self.assertEqual(self.submit("e" * 32, ["assistant"]).pins, result.pins)
+
+    def test_remaining_resident_slots_are_project_wide_and_deterministic(self):
+        other = "f" * 32
+        for role in [*TEAM, "in"]:
+            self.cli.register(live_name(other, role), "")
+        for name in ("run-" + other[:16], "analyst-ffffffff-0123456789", "other-ffffffff-0123456789ab"):
+            self.cli.register(name, "")
+        first = self.submit(TID, TEAM)
+        residents = [r for r, s in first.specs.items() if not s.get("autoscaling")]
+        self.assertEqual(residents, ["coordinator", "analyst"])
+        second = self.submit(NEXT, CODE)
+        self.assertEqual(self.cli.updates, [live_name(CID, "assistant")])
+        for role, worker in second.specs.items():
+            standby = role not in residents
+            self.assertIs(worker.get("autoscaling", False), standby)
+            for key in ("resourceRequests", "sidecarResourceRequests"):
+                self.assertEqual(worker[key]["cpu"], 0.008 if standby else 0.015)
+                self.assertEqual(worker[key]["memory"], "64Mi" if standby else "128Mi")
+        self.assertEqual(self.submit("d" * 32, ["assistant"]).pins, second.pins)
+
+    def test_full_resident_pool_accepts_only_exact_standby_spec(self):
+        for role in [*TEAM, "python", "sandbox"]:
+            self.cli.register(live_name("f" * 32, role), "")
+        self.assertTrue(self.submit(TID, ["assistant"]).specs["assistant"]["autoscaling"])
+        pipeline = self.cli.pipelines[live_name(CID, "assistant")]
+        for field, change in [("transform", {"cmd": ["different"]}),
+                              ("sidecarResourceRequests", {"memory": "128Mi"})]:
+            modified = json.loads(pipeline["effective_spec_json"])
+            modified[field].update(change)
+            with patch.dict(pipeline, effective_spec_json=json.dumps(modified)), self.assertRaises(PipelineError):
+                self.submit(NEXT, TEAM)
+        self.assertEqual(self.cli.writes.count(("start", "commit")), 1)
+        self.assertEqual(self.cli.updates, [])
 
     def test_bad_update_defaults_leave_existing_graph_untouched(self):
         self.submit(TID, ["assistant"])
