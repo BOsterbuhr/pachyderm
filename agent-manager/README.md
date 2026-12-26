@@ -4,6 +4,22 @@
 
 This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShell 0.1.10 on Apple silicon. The harness builds separately from the Pachyderm binaries. Run these commands from the standalone repository root or from the agent-manager directory in the Pachyderm fork. The integration uses real services and a scripted decision source. A separate model-compatible demo in [harness](harness/README.md) uses simulated services. No model API key, payment or remote deployment is needed to inspect the recorded run.
 
+## Native authentication on the pilot
+
+[Start the prepared installation](ops/native-auth.md) to use the local Dex issuer and Pachyderm authentication. The private operator configuration and both synthetic user profiles stay under the ignored `.runtime/native` directory on this host. Do not copy it into Git or a sandbox.
+
+| Live check | Observed result |
+| --- | --- |
+| Identity after restart | Anonymous requests failed. Both saved sessions worked after all pilot workloads restarted. Each account signed in again through Dex. |
+| Repository isolation | Four temporary robot readers could read their pinned report through PFS and S3. Both interfaces denied foreign and sibling reads. Removing the grant blocked the same file before each session was revoked. |
+| Human review | Two users could read their own pinned receipts and separate 22-event test trees. Foreign files, foreign trees and revoked review access were denied. Project and repository metadata remained visible through native inspection. |
+| Six-agent workflow | One scoped robot ran a scripted 26-turn tree with 26 distinct deleted microVMs. A fresh reader verified the three reports and three jobs after the pipeline stopped. |
+| Dispatch | Two native cases each consumed one delivery and recorded one deleted VM. One survived pod replacements and a full pause. The other recovered a lost release response. |
+
+The [native observations](evidence/native-auth.json) and [native tree](evidence/native-tree.json) are unsigned synthetic samples. The [original signed snapshot](evidence/signed) predates native authentication. The Console at the top of this page displays that original run. The reviewer test uses a separate fixture with real sessions and file reads.
+
+**Release remains on hold.** The native `repoReader` role includes pipeline-reader administration. The application limits observer operations, but raw credentials cannot guarantee a read-only interface. The same-node ingress and egress test covers one temporary pod pair. The OpenShell microVM driver ran on the Mac. The Kubernetes sandbox controller and CRD remain absent. No external action or customer data was used.
+
 ## Authenticated worker dispatch
 
 The [dispatch exercise](ops/dispatch.md) runs a separate synthetic capacity check. A PPS worker authenticates with a temporary certificate and registers a task against the pinned input and pipeline revision. The manager checks the worker's output against the stored receipt and direct provenance before releasing a SQL delivery. The broker checks both IDs before consuming the claim and starting the isolated task.
@@ -22,7 +38,7 @@ The [dispatch exercise](ops/dispatch.md) runs a separate synthetic capacity chec
 
 Fresh credentials recovered all three results. The first two also matched after all pilot pods were scaled to zero and brought back up with the VM gateway off. The ledger fences older writers on the same SQLite file. This does not cover node or volume loss. The private host journal is required to reconcile a consumed claim. Missing results stay on hold.
 
-**Authentication boundary.** The live dispatch API enforced a pinned certificate, URI, tenant, project and role. A synthetic peer shared the project name, dispatch ID and attempt ID with a separate input. It registered but never received a delivery. Cross-tenant operations and a revoked observer returned HTTP 403. This peer had no native Pachyderm account. The native preflight returned `auth_inactive`. [Release remains on hold](planning/isolation-gates.md) pending authenticated PFS, S3 and project checks.
+The original dispatch exercise used per-call certificate, URI, tenant, project and role checks. Cross-tenant operations and revoked observer reads returned HTTP 403. Native checks were added in a later run. See the [release criteria](planning/isolation-gates.md).
 
 ## Original six-agent pilot
 
@@ -33,11 +49,11 @@ Fresh credentials recovered all three results. The first two also matched after 
 | Latest run | Project `pam-live-03`, 26 decisions and tool operations, 36 journaled calls including provisioning, no unresolved calls. |
 | Restart check | After pausing and resuming the Kubernetes workloads, a new Python process read the three reports and three results by ID. The readback matched byte for byte. |
 | Regression checks | 192 tests passed on each of Python 3.11.10, 3.12.10, 3.13.5 and 3.14.2. Helm template validation covered 24 namespaced resources. |
-| Current status | The dedicated local release is paused. Its PVCs and node data remain. Both gateways and the port forward are stopped. |
+| Scope | The results in this table cover the original three trees. The authenticated checks above were run separately. |
 
 OpenShell runs the packaged planner once per turn with scoped JSON input. The host validates a single requested tool, selects the actor, enforces subtree access and performs the operation. Agents receive no cluster credentials. Decisions interleave on one scheduler. A receipt links each event to its sandbox. The human reviewer sees a public purpose and recorded result.
 
-The host counts words and lines and hashes the source file. The fixed PPS transform copies that packet to its output. Verification checks the expected job, full packet, spec revision, datum counts, direct provenance and file digest. This proves transport and lineage. An authenticated worker registrar, broker delivery, remote model execution and deployment confirmation are still open. The first tree used the BusyBox 1.36.1 tag. The next two pinned the observed image digest. Docker Desktop's kernel could not meet the sandbox isolation requirement, so the successful runs used the OpenShell microVM driver.
+The host counts words and lines and hashes the source file. The fixed PPS transform copies that packet to its output. Verification checks the expected job, full packet, spec revision, datum counts, direct provenance and file digest. This proves transport and lineage. The separate dispatch exercise covers worker registration and broker delivery. Remote model execution and deployment confirmation remain open. The first tree used the BusyBox 1.36.1 tag. The next two pinned the observed image digest. Docker Desktop's kernel could not meet the sandbox isolation requirement, so the successful runs used the OpenShell microVM driver.
 
 ## Verify the evidence offline
 
@@ -54,31 +70,19 @@ The expected archive result has verified integrity, complete recorded coverage, 
 
 ## Resume the prepared local installation
 
-Git excludes private `.runtime` state, including local links to an existing installation. On a fresh clone, follow the environment setup below. Run the following commands from the agent-manager directory in separate terminals. This setup is for a dedicated Docker Desktop cluster using **synthetic data only**. Pachyderm authentication is disabled. Other pods with network access could reach it. Keep it paused when idle.
+This dedicated Docker Desktop pilot uses synthetic data. Follow [native authentication](ops/native-auth.md) for the two loopback forwards, account checks and readback. Use [the integrated runbook](ops/integration.md) for a new authenticated tree and [dispatch recovery](ops/recovery.md) for a separate single-task exercise.
 
-```sh
-export RUNTIME="$PWD/.runtime"
-sh ops/pilot-cluster.sh "$RUNTIME" resume
-sh ops/pilot-cluster.sh "$RUNTIME" forward
-```
-
-To check the recorded commits, use a second terminal. No gateway is needed for this read-only operation.
-
-```sh
-export RUNTIME="$PWD/.runtime"
-cd harness
-python3 -B -m pach_harness.reconcile --runtime "$RUNTIME" --project pam-live-03
-```
-
-To run another synthetic tree, start the microVM gateway in a dedicated terminal and leave it running.
+Only execution needs a microVM gateway. From the repository root start it in one terminal, then register it in another.
 
 ```sh
 sh ops/start-vm.sh "$PWD/.runtime"
 ```
 
-From another terminal run `export RUNTIME="$PWD/.runtime"` and `sh ops/start-vm.sh "$RUNTIME" register`. Follow the [integrated runbook](ops/integration.md) with a fresh project. The new run writes only within its project and private runtime. Keep the project name. Never retry an unconfirmed submission under a new ID. Reconcile it first.
+```sh
+sh ops/start-vm.sh "$PWD/.runtime" register
+```
 
-After checking that no run is active, stop the two foreground processes with Ctrl+C. Run `sh ops/pilot-cluster.sh "$PWD/.runtime" pause` and inspect `status`. The helper recognizes the original test controllers and refuses to scale unknown workers. Review any extra pipelines before pausing. No namespace, PVC or node directory is deleted.
+Keep the original project name and investigate an unconfirmed operation before attempting more work. When idle, stop the foreground processes and use the [pause procedure](ops/native-auth.md#pause-when-idle). Pausing retains the PVCs, node data and private runtime.
 
 ## Prepare a fresh environment
 
@@ -99,13 +103,13 @@ kubectl --context docker-desktop get nodes
 chart="$RUNTIME/downloads/pachyderm-2.12.2.tgz"
 python3 -B ops/verify-chart.py "$chart"
 helm install pam-e237-pilot "$chart" --kube-context docker-desktop --namespace pam-e237-pilot --create-namespace -f ops/pilot-values.yaml --wait --timeout 6m
-sh ops/pilot-cluster.sh "$RUNTIME" forward
+sh ops/pilot-cluster.sh "$RUNTIME" forward-auth
 ```
 
-Use the gateway commands above, then the [integrated runbook](ops/integration.md). The VM driver needs a short private state path in the temporary directory. A new VM installation generates local mTLS certificates and writes its own configuration. The macOS prerequisite script was checked with cached release archives. The live cluster was installed with the same chart and values. The full clean-machine setup remains unqualified.
+The chart alone starts without native authentication. Follow [fresh activation](ops/native-auth.md#fresh-disposable-installation-only) on the isolated instance before using the gateway commands above and [integrated runbook](ops/integration.md). The VM driver needs a short private state path in the temporary directory. A new VM installation generates local mTLS certificates and writes its own configuration. The macOS prerequisite script was checked with cached release archives. The live cluster was installed with the same chart and values. The full clean-machine setup remains unqualified.
 
-## What the next build needs
+## Engineering status
 
-[The 41-ticket tracker](planning/backlog.csv) retains original owners, prerequisites and acceptance criteria. [Team handoff](planning/team.md) groups the next work by specialty. Two tickets (B18 and B19) meet their functional checks on the synthetic pilot. Fourteen have partial live evidence, fourteen have offline implementation or test evidence, six remain queued and five are blocked by prerequisites. Pilot verification does not qualify this build for production.
+[The 41-ticket tracker](planning/backlog.csv) retains the owners, prerequisites, observed results and acceptance checks. The [team handoff](planning/team.md) groups the work by specialty. Run the [release check](ops/production-decision.md) for current counts and outstanding evidence. Only B18 and B19 meet their scoped synthetic pilot checks.
 
-Next, qualify native identity and direct access denials, cancellation and orphan reconciliation. Test distributed ownership and backup rollback separately. Keep target writes disabled. Connect an approved live model only after those boundaries are tested. Evaluate both a passing quota and a shortfall.
+The next live gates cover independent data restoration, identity and mutation controls, sandbox isolation and cancellation. An approved model must exercise both quota outcomes. The [human comparison](planning/blind-review.md) still needs reviewers. The [staging gateway](ops/stage-gateway.md) is a simulation. Neither staging nor production is authorized.

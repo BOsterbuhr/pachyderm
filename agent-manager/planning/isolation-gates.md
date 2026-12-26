@@ -1,11 +1,6 @@
 # B29 dispatch isolation and recovery
 
-**Hold release.** This is a proposed test matrix for synthetic
-dispatch only. At `1e93f07`, the [recovery exercise](../harness/pach_harness/recovery_demo.py)
-uses mutual TLS at the dispatch service. Native authentication on the local
-Pachyderm 2.12.2 server is disabled. The peer gets a synthetic input ID and
-stops at registration. Live recovery, native tenant isolation, model
-execution and target effects remain unqualified.
+**Hold release.** The [local pilot observations](../evidence/native-auth.json) now include mutual TLS for dispatch, native authentication, two Dex accounts, four scoped robot readers and two recovered dispatches. The [six-agent tree](../evidence/native-tree.json) ran with a scripted planner. These are synthetic, unsigned observations. Metadata remained visible to foreign users. Direct mutation denial, independent recovery, real model execution and target effects remain unqualified.
 
 ## Test sequence
 
@@ -47,7 +42,7 @@ cannot establish source provenance. Require the read-only Console first.
 ## Release stops
 
 Delivery withholds [B22 and B29](backlog.csv) on any missed check.
-The [native preflight](../harness/pach_harness/pach_auth.py) samples grants.
+The [direct issuer checks](../ops/native-auth.md) exercise the selected Dex provider. The older embedded connector preflight checks a different configuration.
 Require active native auth, verified issuer and audience, mapped principals,
 direct foreign and sibling PFS and S3 denials, and revoked observer and
 mutation denials before model testing. B22 requires a real model and an

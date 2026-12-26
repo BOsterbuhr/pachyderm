@@ -1,5 +1,7 @@
 # Local Pachyderm transport
 
+The standalone example below predates native authentication. For the prepared cluster use [native authentication](native-auth.md) and the [integrated workflow](integration.md). Keep authentication enabled.
+
 The Python host owns all CLI access. Give a model or sandbox only typed tool calls and opaque handles. Never mount the CLI, pilot configuration, PFS, S3 credentials or a Kubernetes context in an agent. This pilot accepts synthetic data on a dedicated disposable cluster. The local chart disables authentication. Anyone who can reach pachd can bypass the host's authorization checks.
 
 ## Check the endpoint

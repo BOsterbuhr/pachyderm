@@ -90,3 +90,28 @@ sh ops/pilot-cluster.sh "$RUNTIME" status
 ## Fresh disposable installation only
 
 **Do not reactivate this installation.** For a separate, uninitialized disposable pilot, the operator command from `harness` is `python3 -B -S -m pach_harness.native_setup --runtime "$RUNTIME" --activate`. It changes cluster authentication. Activation precedes the `local_provider` install and configure phases. Provider installation rolls pachd to install Dex trust, so re-establish its forward before configuration. A new cluster needs its own projects, grants and private records.
+
+For a fresh install, use `umask 077` before creating the runtime. The runtime, bin and kube directories and the two executables must have mode 700. The dedicated kubeconfig must have mode 600. Verify that the two binaries are regular files. The setup check accepts the Docker Desktop hostname on port 6443 or the local kind API on a nonprivileged loopback port. It requires the kubeconfig CA and matches the pachd deployment ID. Keep the default project empty and retain the exact pinned pilot release.
+
+Use a trusted host with OpenSSL and `htpasswd` available. With the pachd forward established, run the following once from `harness` on the fresh pilot.
+
+```sh
+python3 -B -S -m pach_harness.native_setup --runtime "$RUNTIME" --activate
+python3 -B -S -m pach_harness.local_provider --runtime "$RUNTIME" install
+```
+
+If activation or installation stops partway, preserve the private recovery files and inspect the existing state before taking further action. Never repeat activation to recover credentials. The bootstrap command was tested with fixtures. The prepared pilot was activated directly through pachctl before the helper was implemented.
+
+After the pachd rollout, re-establish `forward-auth` and start `forward-oidc` from the repository root in their own terminals. Configure the direct issuer from `harness` with the following command.
+
+```sh
+python3 -B -S -m pach_harness.local_provider --runtime "$RUNTIME" configure
+```
+
+The native login command reads one private profile per account. Login does not authorize a user to view a project. The case names and grants in this guide belong to the prepared installation. Fresh installations must provision their own cases and update the operator's scope mapping and checks.
+
+## Operational limits
+
+The pinned Dex TLS certificate lasts 90 days. Plan certificate replacement before it expires. The deployment uses an immutable provider configuration and a local SQLite PVC. The public certificate is mounted in pachd by a Deployment patch outside Helm values. Verify that mount and issuer discovery after chart changes. If an upgrade removes the mount, verify the new release and provider, use the `local_provider` action `trust` only with the original provider state and absent mount, then re-establish the pachd forward. No host-wide trust store is modified.
+
+This pilot assumes exclusive control of the loopback forwards. The S3 signature carries a sensitive session identifier. Anonymous denial checks cannot authenticate a plaintext listener. Never use these credentials against a shared host or arbitrary endpoint. The native `repoReader` role includes pipeline-reader administration. A production read-only Console must keep native credentials behind its service boundary.

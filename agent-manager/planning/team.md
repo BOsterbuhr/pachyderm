@@ -60,10 +60,32 @@ The table identifies the agent responsible for each assignment and the additiona
 | documentation_engineer | — | B06 and B19. Document run, restore, resume, hold and pause operations. |
 | reviewer | architect | Read-only review. Identified an argument disclosure and a missing release receipt after response loss. |
 
+## Native pilot assignments
+
+Profiles shared work in waves under the four-session limit. Each writer committed their own changes with a ticket and agent trailer. The lead handled the operator credentials, live operations, integration, evidence and publication. Architecture and independent code review were read-only.
+
+| Assignment | Additional profiles | Deliverable |
+| --- | --- | --- |
+| architect | — | Trace authority and ownership across worker, host and storage boundaries. |
+| identity_engineer | protocol_engineer, routing_engineer | Check issuer, audience, principal mapping and revocation. Complete direct local Dex login. |
+| pachd_engineer | backend_engineer, python_engineer | Bind the robot transport to its deployment and project. Guard first activation and persist recovery material before changing the cluster. |
+| pfs_engineer | pps_engineer, data_access_engineer | Verify pinned commits and native denials over PFS and S3. Add the [independent restore verifier](../ops/restore.md). |
+| state_engineer | storage_engineer, agent_control_engineer, recovery_engineer | Fence leases, enforce a shared budget and cancel turns. Exercise [stale and mixed backups](../ops/restore-check.md). |
+| openshell_engineer | worker_engineer, pjs_engineer, harness_engineer | Account for each sandbox attempt, including cancellation, unknown results and disposal. |
+| console_engineer | cli_engineer, metadata_engineer, observability_engineer | Pin observer identity and scope on reads. Resume versioned changes and export HTML. |
+| kubernetes_engineer | release_engineer, infrastructure_engineer | Measure network policy, inventory exposure and [report release prerequisites](../ops/production-decision.md). |
+| integrations_engineer | python_engineer, protocol_engineer | Exercise the host bridge and a [second runtime](../ops/second-runtime.md) with two quota outcomes. |
+| qa_engineer | evidence_engineer, action_engineer | Add qualification controls for cancellation, restart, denial, failed PPS and late replies. Compare [hypothetical policy changes](../ops/policy-compare.md) offline. |
+| action_engineer | — | Verify a [simulated conditional scale request](../ops/stage-gateway.md) without network access. |
+| metadata_engineer | identity_engineer | Rebuild the [tenant revision index](../ops/impact.md) and route local withdrawal notices. |
+| product_delivery | product_market, product_platform, product_assurance, product_design, product_challenge | Prepare the [20-case comparison](blind-review.md). Separate human results from synthetic examples. |
+| documentation_engineer | — | Document [native access](../ops/native-auth.md), cleanup and recovery procedures. |
+| reviewer | — | Check failure handling and recheck explicit denial evidence, worker cleanup, S3 preflight, execution mode and snapshot digests. |
+
 ## Next gate
 
-1. B06 pins one retained SQLite ledger on one node. Test distributed ownership and stale-volume recovery separately. B07 still requires an authenticated Pachyderm environment. Deny foreign projects, sibling PFS and S3 access and revoked observers through direct API paths.
-2. B18 now has a separate registration transform and a cluster-only endpoint with pinned mutual TLS. Keep the original copy pilot as a regression control. Exercise rotation and revocation with authenticated project principals.
-3. B19 now checks the receipt and native provenance before creating one SQL delivery. The B21 step claims the precise reservation and delivery in one transaction. The retained ledger survived replacement. Test cancellation and orphan reconciliation. A missing sandbox result after a consumed claim must remain on hold.
-4. For B21–B22, connect one host-approved model. Vary quota without announcing the expected result. Require valid delegation, pinning, reviewer access and an unaffected ordinary pipeline. Keep the higher-risk gateway off.
-5. For M06, time twenty blinded source-identification cases against the existing logs. Track correctness and false confirmations before evaluating the proposed 50 percent reduction in median time. No user study has run.
+1. Exercise the [restore procedure](../ops/restore.md) in a separately isolated deployment. Restarting a retained PVC does not establish an independent backup. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before a claim. The successful run mounted only the issuer certificate in pachd.
+2. Verify the issuer lifecycle, metadata visibility and mutation boundary. Preserve the trust mount through upgrades. Keep user and robot credentials outside the model. Existing `repoReader` permissions include pipeline-reader administration.
+3. Exercise live cancellation and orphan reconciliation. The direct macOS microVM driver and the same-node network policy test cover different boundaries. Qualify controller isolation and an unaffected ordinary pipeline before model testing.
+4. Use an approved model for the shortfall and sufficient quota cases. Distinguish a genuine pass from a scripted decision. Remain read-only through B22.
+5. Collect the blinded human results and qualify the full matrix before considering a staging canary. Keep all external writes disabled. Production requires independent evidence and a separate decision.
