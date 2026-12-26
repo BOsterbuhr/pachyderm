@@ -162,9 +162,9 @@ def _completed(clients, binding, proof, execution):
     return state
 
 
-def _sandbox(root):
+def _sandbox(root, attempt_id=None):
     shell = LiveOpenShell(cli=str(root / "os10/bin/openshell"), home=str(root / "home"),
-                          gateway="pam-vm", driver="vm", image=IMAGE)
+                          gateway="pam-vm", driver="vm", image=IMAGE, attempt_id=attempt_id)
     shell.probe()
     return shell
 
@@ -187,7 +187,7 @@ def _resume_release(case, manager, binding, proof, journal, credentials=None):
                  "Recovered release did not match the original intent")
         _durable(case, "release.json", verified)
     # A concurrent claim between inspection and execute still loses at the SQL claim gate.
-    execution = execute(manager, _sandbox(root), binding, verified)
+    execution = execute(manager, _sandbox(root, binding["attempt_id"]), binding, verified)
     journal.record(binding, verified, execution)
     return verified
 
@@ -247,7 +247,8 @@ def _drop_release(pach, case):
 def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release,
               credentials=None):
     from .completion_journal import CompletionJournal
-    shell = None if stop_after_release else _sandbox(root)
+    if not stop_after_release:
+        _sandbox(root)  # Verify the gateway before creating a project pipeline.
     manager = clients["manager"]
     pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl",
                             credentials=credentials)
@@ -279,7 +280,11 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, st
         _require(pach.verify_and_release() == proof, "Release changed after restart")
         _require(clients["worker"]("register", binding) == proof["output"], "Reservation changed")
         _require(manager("inspect", binding)["claims"] == 0, "Unexpected claim")
+        shell = _sandbox(root, binding["attempt_id"])
         execution = execute(manager, shell, binding, proof)
+        status = shell.status()
+        _require(status["cleanup"] == "confirmed" and status["outcome"] == "succeeded"
+                 and status["sandbox_id"] == execution["sandbox_id"], "Unconfirmed sandbox record")
         journal = CompletionJournal(case)
         journal.record(binding, proof, execution)
         print("Recorded disposed sandbox result before completion", flush=True)

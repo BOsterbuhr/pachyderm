@@ -79,6 +79,7 @@ class RecoveryDemoTests(unittest.TestCase):
             check.return_value = self.proof
             _resume_release(self.case, manager, self.binding, self.proof, journal)
             check.assert_called_with(self.binding, self.packet, self.proof)
+            sandbox.assert_called_once_with(self.root, self.binding["attempt_id"])
             step.assert_called_once_with(manager, sandbox.return_value, self.binding, self.proof)
             journal.record.assert_called_once_with(self.binding, self.proof, step.return_value)
 
