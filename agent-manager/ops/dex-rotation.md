@@ -4,7 +4,7 @@ The [operator runner](../core/tests/dex_rotation.py) creates a fresh Dex issuer 
 
 ## Operator result
 
-The operator's isolated run returned `verified` for RS256 with a 12-second signing interval and 30-second tokens. The subject remained stable across rotation. The new key verified a fresh token, the old key failed on that token, and the first key disappeared from the issuer's published keys. The verifier rejected both the retired key lookup and the expired first token. This observation covers one temporary issuer and verifier.
+The [isolated run](../evidence/dex-rotation.json) returned `verified` for RS256 with a 12-second signing interval and 30-second tokens. The subject remained stable across rotation. The new key verified a fresh token, the old key failed on that token, and the first key disappeared from the issuer's published keys. The verifier rejected both the retired key lookup and the expired first token. This observation covers one temporary issuer and verifier.
 
 ## Prepare
 

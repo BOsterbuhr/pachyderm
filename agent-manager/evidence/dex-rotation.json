@@ -1,0 +1,15 @@
+{
+  "expired_token_denied": true,
+  "issuer": "isolated-dex",
+  "network": "loopback-only",
+  "new_key_verified": true,
+  "old_key_absent": true,
+  "retired_lookup_denied": true,
+  "schema": 1,
+  "signature": "RS256",
+  "signing_seconds": 12,
+  "status": "verified",
+  "subject_stable": true,
+  "token_seconds": 30,
+  "wrong_key_denied": true
+}
