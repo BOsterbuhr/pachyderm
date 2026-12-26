@@ -33,7 +33,84 @@ def _cursor(view, count):
     return f"v1.{count}.{digest}"
 
 
-def _exercise(port, sessions, revoke, *, require_resume=False):
+def _browser_polls(view, resume, deny, receive, send):
+    # Simulate a shorter first page from the closed fixture. Every follow-up
+    # comes from the authenticated handler. The browser has no session or port.
+    current = _cursor(view, 26)
+    prefix = _cursor(view, 12)
+    for index, cursor in enumerate(("", prefix, current, current), start=1):
+        if receive() != {"poll": index, "cursor": cursor}:
+            raise RuntimeError("unexpected browser request")
+        headers = {"Cache-Control": "private, no-store"}
+        if index == 1:
+            payload = dict(view, events=view["events"][:12], version=12)
+            headers.update({CURSOR: prefix, AFTER: "0"})
+        elif index in (2, 3):
+            offset = 12 if index == 2 else 26
+            payload = resume(cursor, offset)
+            headers.update({CURSOR: current, AFTER: str(offset)})
+        else:
+            deny(cursor)
+            payload = None
+        reply = (dict(status=200, headers=headers, json=payload) if payload is not None
+                 else dict(status=403, headers=headers, body=""))
+        send(reply)
+
+
+def _browser(frontend, view, resume, deny):
+    program = Path(__file__).resolve().with_name("review-resume.cjs")
+    with TemporaryDirectory() as tmp:
+        env = {k: os.environ[k] for k in ("PATH", "NODE_PATH") if k in os.environ}
+        env.update(HOME=tmp, TMPDIR=tmp)
+        module = subprocess.check_output([shutil.which("node"), str(program), str(frontend)],
+                                         cwd=tmp, env=env, timeout=30, stderr=subprocess.DEVNULL, text=True)
+        library = Path(module).resolve(strict=True)
+        if (library.name != "playwright-core"
+                or json.loads((library / "package.json").read_text())["version"] != "1.56.1"):
+            raise RuntimeError("expected playwright-core 1.56.1")
+        # Bind only test code and dependencies. No project checkout, sessions,
+        # service socket, TLS material, user profile or network in Chromium.
+        command = [shutil.which("docker"), "--context", "desktop-linux", "run", "--pull=never",
+                   "--rm", "-i", "--network=none",
+                   "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt",
+                   "no-new-privileges", "--user", "pwuser", "-e", "HOME=/tmp", "-w", "/test",
+                   "-v", f"{library}:/test/node_modules/playwright-core:ro",
+                   "-v", f"{program}:/test/review-resume.cjs:ro",
+                   "-v", f"{tmp}/review.js:/test/review.js:ro",
+                   "mcr.microsoft.com/playwright:v1.56.1-noble", "node", "review-resume.cjs"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:
+            try:
+                def receive():
+                    if not select.select([proc.stdout], [], [], 35)[0]:
+                        raise RuntimeError("browser timeout")
+                    line = proc.stdout.readline(512)
+                    for phase in ("build", "launch", "initial", "selection", "suffix", "unchanged",
+                                  "details", "revocation", "denial", "clearing", "network"):
+                        if line == f"failed-{phase}\n".encode():
+                            print("Browser check failed during " + phase, file=sys.stderr)
+                            raise RuntimeError("browser verification failed")
+                    return line
+
+                def send(reply):
+                    proc.stdin.write(json.dumps(reply).encode() + b"\n")
+                    proc.stdin.flush()
+
+                _browser_polls(view, resume, deny, lambda: json.loads(receive()), send)
+                if receive() != b"verified\n":
+                    raise RuntimeError("missing browser result")
+                proc.stdin.close()
+                if proc.wait(timeout=8):
+                    raise RuntimeError("browser did not exit cleanly")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def _exercise(port, sessions, revoke, *, require_resume=False, frontend=None):
+    if frontend is not None and not require_resume:
+        raise ValueError("browser requires resume checks")
+
     def get(name, expected, cursor=None):
         headers = {"authn-token": sessions[name]} if name else {}
         if cursor is not None:
@@ -74,6 +151,7 @@ def _exercise(port, sessions, revoke, *, require_resume=False):
             rebuilt = dict(delta, events=view["events"][:start] + delta["events"])
             if json.dumps(rebuilt, sort_keys=True) != json.dumps(view, sort_keys=True):
                 raise RuntimeError("Console resume changed the review")
+            return delta
 
         resume(current, 26)
         prefix = _cursor(view, 12)
@@ -84,13 +162,20 @@ def _exercise(port, sessions, revoke, *, require_resume=False):
         get(None, 403, current)
         get("peer", 403, current)
 
-    revoke()
-    if require_resume:
-        get("reviewer", 403, current)
+    if frontend is not None:
+        def deny(cursor):
+            revoke()
+            get("reviewer", 403, cursor)
+
+        _browser(frontend, view, resume, deny)
+    else:
+        revoke()
+        if require_resume:
+            get("reviewer", 403, current)
     get("reviewer", 403)
 
 
-def probe(runtime, backend, *, require_resume=False):
+def probe(runtime, backend, *, require_resume=False, frontend=None):
     # The backend only receives its own ephemeral certificate, plus one
     # short-lived native user session on each authenticated request.
     pin = native_pilot._private(runtime / "native/cluster.json")
@@ -126,7 +211,9 @@ def probe(runtime, backend, *, require_resume=False):
                         def revoke():
                             policy.write_text('{"schema":1,"principals":[]}')
 
-                        _exercise(port, sessions, revoke, require_resume=require_resume)
+                        _exercise(port, sessions, revoke, require_resume=require_resume, frontend=frontend)
+                        if frontend is not None:
+                            print("Chromium verified selection, search, ordered replay and removal after denial")
                         if require_resume:
                             print("Console resume verified, empty replay, prefix replay, reset and denials")
                         print("Console proxy verified, six agents, 26 events, three jobs, six files")
@@ -148,11 +235,16 @@ if __name__ == "__main__":
     parser.add_argument("--backend", type=Path, required=True, help="Trusted local console/backend checkout")
     parser.add_argument("--require-resume", action="store_true",
                         help="Require verified cursor replay, reset and denial behavior")
+    parser.add_argument("--browser-frontend", type=Path,
+                        help="Exercise a trusted local console/frontend with Chromium and --require-resume")
     os.umask(0o077)
     args = parser.parse_args()
+    if args.browser_frontend and not args.require_resume:
+        parser.error("--browser-frontend requires --require-resume")
     try:
         probe(args.runtime.resolve(strict=True), args.backend.resolve(strict=True),
-              require_resume=args.require_resume)
+              require_resume=args.require_resume,
+              frontend=args.browser_frontend.resolve(strict=True) if args.browser_frontend else None)
     except Exception:
         # Do not surface backend output, credentials, references or response data.
         raise SystemExit("Console proxy verification failed") from None

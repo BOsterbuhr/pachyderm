@@ -61,6 +61,31 @@ class ConsoleProxyTests(unittest.TestCase):
         revoke.assert_called_once_with()
         return requests
 
+    def test_browser_bridge_reconstructs_and_then_denies(self):
+        cursors = ("", self.prefix, self.current, self.current)
+        messages = iter(dict(poll=i, cursor=c) for i, c in enumerate(cursors, 1))
+        sent = []
+        deny = Mock()
+        resume = Mock(side_effect=lambda cursor, start: dict(self.view, events=self.view["events"][start:]))
+        proxy._browser_polls(self.view, resume, deny, lambda: next(messages), sent.append)
+        self.assertEqual([x["status"] for x in sent], [200, 200, 200, 403])
+        self.assertEqual([x["headers"][proxy.AFTER] for x in sent[:-1]], ["0", "12", "26"])
+        self.assertEqual([x["headers"][proxy.CURSOR] for x in sent[:-1]], list(cursors[1:]))
+        self.assertEqual([len(x["json"]["events"]) for x in sent[:-1]], [12, 14, 0])
+        self.assertEqual(sent[0]["json"]["events"] + sent[1]["json"]["events"], self.view["events"])
+        self.assertEqual(sent[-1], dict(status=403, headers={"Cache-Control": "private, no-store"}, body=""))
+        self.assertEqual(resume.call_count, 2)
+        deny.assert_called_once_with(self.current)
+
+    def test_browser_must_return_exact_prefix_before_backend_read(self):
+        calls = Mock()
+        messages = iter([dict(poll=1, cursor=""), dict(poll=2, cursor=self.current)])
+        with self.assertRaisesRegex(RuntimeError, "unexpected browser request"):
+            proxy._browser_polls(self.view, calls, calls, lambda: next(messages), lambda reply: None)
+        calls.assert_not_called()
+        with self.assertRaises(ValueError):
+            proxy._exercise(1, self.sessions, calls, frontend=Path("."))
+
     def test_default_legacy_and_opt_in(self):
         requests = self.exercise(legacy=True, require_resume=False)
         self.assertEqual(len(requests), 4)
