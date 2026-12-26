@@ -15,7 +15,8 @@ _AUDITOR = "shop_auditor"
 _TENANT = "tenant_shop"
 _OBSERVE = """SELECT pam.scale_observe(
     %s::uuid,%s::uuid,%s::text,%s::pam.sha256,%s::pam.sha256,%s::pam.sha256,%s::pam.sha256,
-    %s::uuid,%s::integer,%s::timestamptz,%s::timestamptz,%s::timestamptz)"""
+    %s::uuid,%s::integer,%s::timestamptz,%s::timestamptz,%s::timestamptz,
+    %s::uuid,%s::uuid,%s::uuid,%s::bigint,%s::bigint)"""
 _OUTCOME = """SELECT outcome,response,ticket_pin,audit_pin,event_id
               FROM pam.scale_outcome(%s::uuid)"""
 _HISTORY = """SELECT seq,state,fence,recorded_at FROM pam.events
@@ -111,12 +112,25 @@ def _invalid_inputs(connect, observation, begun):
     reject(11, observation[11] + timedelta(days=1))
     reject(9, "-infinity")
     reject(11, "infinity")
+    # The signed call, approval and epoch must match the historical binding.
+    for index in (12, 13, 14):
+        reject(index, uuid4())
+    start_second = int(begun.timestamp())
+    expires = observation[16]
+    reject(15, start_second + 1)
+    reject(15, expires - 301)
+    reject(15, expires)
+    reject(15, -1)
+    reject(16, start_second)
+    reject(16, expires - 1)
+    reject(16, expires + 1)
 
 
 def _race(connect, observation):
     delivery = observation[0]
     other_code = 409 if observation[8] == 200 else 200
-    alternate = (*observation[:6], _other(observation[6]), uuid4(), other_code, *observation[9:])
+    window, approval = observation[9:12], observation[12:]
+    alternate = (*observation[:6], _other(observation[6]), uuid4(), other_code, *window, *approval)
     ready = Future()
 
     def observe(cur, args):
@@ -147,9 +161,10 @@ def _race(connect, observation):
 
 def exercise(connect, observation):
     """Run before the host persists the first independently verified observation."""
-    _check(type(observation) is tuple and len(observation) == 12
-           and all(type(observation[i]) is UUID for i in (0, 1, 7))
-           and all(type(t) is datetime and t.utcoffset() is not None for t in observation[9:])
+    _check(type(observation) is tuple and len(observation) == 17
+           and all(type(observation[i]) is UUID for i in (0, 1, 7, 12, 13, 14))
+           and all(type(t) is datetime and t.utcoffset() is not None for t in observation[9:12])
+           and all(type(value) is int for value in observation[15:])
            and type(observation[8]) is int and observation[8] in _RESULTS, "invalid observation fixture")
     delivery = observation[0]
     before = _read(connect, _TENANT, _HISTORY, delivery)
@@ -161,7 +176,8 @@ def exercise(connect, observation):
     _invalid_inputs(connect, observation, begun)
     # Equality at the start and response boundaries is valid. This synthetic
     # rate limit, like the alternate racing observation, is a SQL-only fixture.
-    boundary = (*observation[:6], _other(observation[6]), uuid4(), 429, begun, begun, observation[11])
+    boundary = (*observation[:6], _other(observation[6]), uuid4(), 429,
+                begun, begun, observation[11], *observation[12:])
     _check(_read(connect, _AUDITOR, _OBSERVE, *boundary) == [("rejected",)], "invalid boundary result")
     _race(connect, observation)
     _check(_read(connect, _TENANT, _OUTCOME, delivery) == _UNKNOWN, "tentative outcome persisted")
