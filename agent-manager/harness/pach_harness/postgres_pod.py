@@ -88,6 +88,8 @@ def _configure(spec, project, ledger_id):
          dict(name="driver", mountPath="/driver")]
     spec["volumes"] = [v for v in spec["volumes"] if v["name"] != "data"] + [
         dict(name="data", emptyDir=dict(sizeLimit="256Mi")),
+        # The pinned Bash stages heredocs on disk even for small peer maps.
+        dict(name="pg-tmp", emptyDir=dict(medium="Memory", sizeLimit="8Mi")),
         dict(name="socket", emptyDir=dict(medium="Memory", sizeLimit="1Mi")),
         dict(name="driver", emptyDir=dict(sizeLimit="64Mi")),
         dict(name="policy", configMap=dict(name=project + "-policy")),
@@ -99,6 +101,7 @@ def _configure(spec, project, ledger_id):
         resources=dict(requests=dict(cpu="50m", memory="64Mi"), limits=dict(memory="256Mi")),
         volumeMounts=[dict(name="socket", mountPath="/socket"),
                       dict(name="data", mountPath="/data"),
+                      dict(name="pg-tmp", mountPath="/tmp"),
                       dict(name="migrations", mountPath="/migrations", readOnly=True)],
         readinessProbe={"exec": {"command": ["/usr/lib/postgresql/13/bin/pg_isready", "-q",
                                              "-h", "/socket", "-U", "bootstrap", "-d", "pam_manager"]},

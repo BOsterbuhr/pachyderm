@@ -87,7 +87,10 @@ class PostgresPodTests(unittest.TestCase):
         self.assertEqual(dispatch["securityContext"]["runAsUser"], 65534)
         self.assertEqual(database["securityContext"]["runAsUser"], 1000)
         self.assertIn("@sha256:", database["image"])
-        self.assertEqual({v["name"] for v in database["volumeMounts"]}, {"data", "socket", "migrations"})
+        pg_mounts = {v["name"]: v for v in database["volumeMounts"]}
+        self.assertEqual(set(pg_mounts), {"data", "socket", "migrations", "pg-tmp"})
+        self.assertEqual(pg_mounts["pg-tmp"], dict(name="pg-tmp", mountPath="/tmp"))
+        self.assertEqual(volumes["pg-tmp"]["emptyDir"], dict(medium="Memory", sizeLimit="8Mi"))
         mounts = {v["name"]: v for v in dispatch["volumeMounts"]}
         self.assertEqual(set(mounts), {"socket", "driver", "tls", "policy", "code"})
         self.assertTrue(mounts["socket"]["readOnly"])
