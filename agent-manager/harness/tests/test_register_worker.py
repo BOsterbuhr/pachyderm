@@ -21,7 +21,8 @@ HOST = "registrar.pam-pilot.svc.cluster.local"
 ENV = {
     "PAM_ENDPOINT": f"https://{HOST}:8443", "PAM_TENANT": "tenant-1", "PAM_PROJECT": "pam-demo",
     "PACH_OUTPUT_COMMIT_ID": "1" * 32, "tasks_COMMIT": "1" * 32,
-    "PAM_SPEC_COMMIT": "f" * 32,  # Only the mounted spec ID is authoritative.
+    "PPS_PROJECT_NAME": "pam-demo", "PPS_PIPELINE_NAME": "review-notes",
+    "PPS_SPEC_COMMIT": "4" * 32,
     "HTTPS_PROXY": "http://untrusted.invalid", "PACH_TOKEN": "synthetic",
 }
 TASK = {
@@ -51,8 +52,6 @@ class RegisterWorkerTests(unittest.TestCase):
         self.task, self.mount, self.out = root / "task.json", root / "pam", root / "out"
         self.mount.mkdir()
         self.out.mkdir()
-        self.spec = self.mount / "spec_commit"
-        self.spec.write_bytes(b"4" * 32 + b"\n")
         self.task.write_bytes(canonical(TASK))
         self.enterContext(patch.multiple(worker, _TASK=self.task, _MOUNT=self.mount, _OUT=self.out))
         self.enterContext(patch.dict(os.environ, ENV, clear=True))
@@ -116,18 +115,27 @@ class RegisterWorkerTests(unittest.TestCase):
     def test_invalid_trusted_inputs_never_connect(self):
         for key, value in (
             ("PACH_OUTPUT_COMMIT_ID", "X" * 32), ("tasks_COMMIT", "2" * 32),
+            ("PPS_PROJECT_NAME", "foreign"), ("PPS_PIPELINE_NAME", "other"),
+            ("PPS_SPEC_COMMIT", "4" * 31), ("PPS_SPEC_COMMIT", "F" * 32),
+            ("PPS_SPEC_COMMIT", "4" * 32 + "\n"),
             ("PAM_PROJECT", "x" * 64), ("PAM_TENANT", "-tenant"),
         ):
             with self.subTest(key=key), patch.dict(os.environ, {key: value}):
                 self.task.write_bytes(canonical({**TASK, key[4:].lower(): value})
                                       if key.startswith("PAM_") else canonical(TASK))
                 self.check_result(False)
-        self.task.write_bytes(canonical(TASK))
-        for bad in (b"4" * 31, b"F" * 32, b"4" * 32 + b"\n\n"):
-            self.spec.write_bytes(bad)
+        with patch.dict(os.environ, tasks_COMMIT="X" * 32, PACH_OUTPUT_COMMIT_ID="X" * 32):
+            self.task.write_bytes(canonical(TASK))
             self.check_result(False)
-        self.spec.unlink()
-        self.check_result(False)
+        self.connect.assert_not_called()
+
+    def test_missing_native_context_never_uses_fallback(self):
+        (self.mount / "spec_commit").write_bytes(b"4" * 32)
+        for key in ("PPS_SPEC_COMMIT", "PPS_PROJECT_NAME", "PPS_PIPELINE_NAME",
+                    "tasks_COMMIT", "PACH_OUTPUT_COMMIT_ID"):
+            with self.subTest(key=key), patch.dict(os.environ, PAM_SPEC_COMMIT="4" * 32):
+                del os.environ[key]
+                self.check_result(False)
         self.connect.assert_not_called()
 
     def test_only_cluster_https_endpoints(self):
@@ -171,7 +179,8 @@ class RegisterWorkerTests(unittest.TestCase):
         self.conn.request.assert_called_once()
         self.conn.close.assert_called_once()
         self.conn.getresponse.side_effect = None
-        self.spec.write_bytes(b"4" * 32)
+        # Changing a legacy secret between deliveries cannot change the binding.
+        (self.mount / "spec_commit").write_bytes(b"9" * 32)
         self.check_result(True)
         self.assertEqual(self.conn.request.call_count, 2)
         self.assertEqual(self.conn.request.call_args_list[0], self.conn.request.call_args_list[1])

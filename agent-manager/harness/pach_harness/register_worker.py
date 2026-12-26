@@ -24,13 +24,6 @@ def _require(ok):
         raise ValueError("Invalid registration")
 
 
-def _read(path, limit):
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    _require(len(data) <= limit)
-    return data
-
-
 def _hex(value, size=32):
     _require(isinstance(value, str) and re.fullmatch(rf"[a-f0-9]{{{size}}}", value))
     return value
@@ -55,11 +48,17 @@ def _decode(raw):
 def _binding():
     tenant, project = os.environ["PAM_TENANT"], os.environ["PAM_PROJECT"]
     _require(re.fullmatch(_LABEL, tenant) and re.fullmatch(_LABEL, project))
+    # PPS pins the worker to a pipeline revision. A secret mount can change
+    # independently of that revision while a datum is being retried.
+    _require(os.environ["PPS_PROJECT_NAME"] == project)
+    _require(os.environ["PPS_PIPELINE_NAME"] == "review-notes")
+    spec = _hex(os.environ["PPS_SPEC_COMMIT"])
     # The single tasks input drives this commit set. Reject other triggers.
-    commit = _hex(os.environ["PACH_OUTPUT_COMMIT_ID"])
-    _require(os.environ.get("tasks_COMMIT", commit) == commit)
-    spec = _read(_MOUNT / "spec_commit", 33).decode("ascii").removesuffix("\n")
-    raw = _read(_TASK, _LIMIT)
+    commit = _hex(os.environ["tasks_COMMIT"])
+    _require(os.environ["PACH_OUTPUT_COMMIT_ID"] == commit)
+    with _TASK.open("rb") as stream:
+        raw = stream.read(_LIMIT + 1)
+    _require(len(raw) <= _LIMIT)
     packet = _decode(raw)
     _require(set(packet) == {"schema", "tenant", "project", "dispatch_id", "attempt_id", "task_sha256"})
     _require(packet["tenant"] == tenant and packet["project"] == project and raw == _encode(packet))
@@ -67,7 +66,7 @@ def _binding():
     return {
         "schema": 1, "tenant": tenant, "project": project,
         "dispatch_id": _hex(packet["dispatch_id"]), "attempt_id": _hex(packet["attempt_id"]),
-        "input_commit": commit, "spec_commit": _hex(spec),
+        "input_commit": commit, "spec_commit": spec,
         "packet_sha256": hashlib.sha256(raw).hexdigest(),
     }
 
