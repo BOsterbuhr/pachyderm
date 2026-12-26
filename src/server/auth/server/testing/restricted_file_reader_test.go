@@ -1,0 +1,200 @@
+package testing_test
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pachyderm/pachyderm/v2/src/auth"
+	"github.com/pachyderm/pachyderm/v2/src/internal/client"
+	"github.com/pachyderm/pachyderm/v2/src/internal/pachconfig"
+	"github.com/pachyderm/pachyderm/v2/src/internal/pctx"
+	"github.com/pachyderm/pachyderm/v2/src/internal/testpachd/realenv"
+	"github.com/pachyderm/pachyderm/v2/src/internal/uuid"
+	"github.com/pachyderm/pachyderm/v2/src/pfs"
+	"github.com/pachyderm/pachyderm/v2/src/pps"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// restrictedAuthEnv requires a disposable network-isolated runner and fresh
+// databases for each test process. Never use a developer's existing database.
+func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
+	t.Helper()
+	if os.Getenv("PAM_ISOLATED_AUTH_TEST") != "1" {
+		t.Skip("requires isolated disposable Postgres")
+	}
+	// Keep realenv's diagnostic log in the private test directory.
+	t.Setenv("TMPDIR", t.TempDir())
+	env := realenv.NewRealEnv(pctx.TestContext(t), t, func(c *pachconfig.Configuration) {
+		c.PostgresHost, c.PGBouncerHost = "127.0.0.1", "127.0.0.1"
+		c.PostgresPort, c.PGBouncerPort = 5432, 5432
+		c.PostgresUser, c.PostgresPassword = "postgres", ""
+		c.PostgresDBName, c.IdentityServerDatabase = "pamtest", "pamidentity"
+		c.PFSRestrictMetadata = true
+	})
+	root := env.PachClient
+	token := uuid.NewWithoutDashes()
+	if _, err := env.AuthServer.Activate(root.Ctx(), &auth.ActivateRequest{RootToken: token}); err != nil {
+		t.Fatal("activate auth")
+	}
+	root.SetAuthToken(token)
+	if _, err := root.PfsAPIClient.ActivateAuth(root.Ctx(), &pfs.ActivateAuthRequest{}); err != nil {
+		t.Fatal("activate PFS auth")
+	}
+	if _, err := root.PpsAPIClient.ActivateAuth(root.Ctx(), &pps.ActivateAuthRequest{}); err != nil {
+		t.Fatal("activate PPS auth")
+	}
+	return env
+}
+
+func TestRestrictedFileReader(t *testing.T) {
+	root := restrictedAuthEnv(t).PachClient
+	const project, repo, path = "pam-identity", "evidence-a4", "/report.md"
+	const body = "Inventory: the example project has 400m free.\n"
+	pr := &auth.Resource{Type: auth.ResourceType_PROJECT, Name: project}
+	rr := client.NewRepo(project, repo).AuthResource()
+	check := func(op string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", op, status.Code(err))
+		}
+	}
+	robot := func(name string) *client.APIClient {
+		t.Helper()
+		resp, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: name, Ttl: 300})
+		check("issue short-lived robot session", err)
+		c := root.WithCtx(context.Background())
+		c.SetAuthToken(resp.Token)
+		who, err := c.WhoAmI(c.Ctx(), &auth.WhoAmIRequest{})
+		check("authenticate robot", err)
+		if who.Username != auth.RobotPrefix+name || who.Expiration == nil {
+			t.Fatal("unexpected robot identity or lifetime")
+		}
+		return c
+	}
+	grant := func(name string, resource *auth.Resource, roles ...string) {
+		t.Helper()
+		_, err := root.ModifyRoleBinding(root.Ctx(), &auth.ModifyRoleBindingRequest{
+			Principal: auth.RobotPrefix + name, Resource: resource, Roles: roles,
+		})
+		check("change scoped role", err)
+	}
+	check("create project", root.CreateProject(project))
+	check("create repo", root.CreateRepo(project, repo))
+	commit, err := root.StartCommit(project, repo, "master")
+	check("start commit", err)
+	check("put report", root.PutFile(commit, path, strings.NewReader(body)))
+	check("finish commit", root.FinishCommit(project, repo, "master", commit.Id))
+	info, err := root.WaitCommit(project, repo, "master", commit.Id)
+	check("wait commit", err)
+	if info.Commit.Id != commit.Id || info.Finished == nil || info.Error != "" {
+		t.Fatal("report commit not successfully finished")
+	}
+
+	peer, viewer, reader := robot("peer"), robot("viewer"), robot("reader")
+	grant("viewer", pr, auth.ProjectViewerRole)
+	grant("reader", rr, auth.RepoFileReaderRole)
+	// Inspect via the generated stubs so a missing resource or transport
+	// error cannot be mistaken for an authorization denial.
+	metadata := func(c *client.APIClient, projectVisible, repoVisible bool) {
+		t.Helper()
+		inspect := func(kind string, visible bool, err error) {
+			t.Helper()
+			if visible {
+				check("inspect "+kind, err)
+				return
+			}
+			if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != kind+" metadata access denied" {
+				t.Fatalf("expected explicit %s metadata denial, got %s", kind, status.Code(err))
+			}
+		}
+		_, err := c.PfsAPIClient.InspectProject(c.Ctx(), &pfs.InspectProjectRequest{Project: client.NewProject(project)})
+		inspect("project", projectVisible, err)
+		_, err = c.PfsAPIClient.InspectRepo(c.Ctx(), &pfs.InspectRepoRequest{Repo: client.NewRepo(project, repo)})
+		inspect("repo", repoVisible, err)
+		projects, err := c.ListProject()
+		check("list projects", err)
+		if slices.ContainsFunc(projects, func(i *pfs.ProjectInfo) bool { return i.Project.Name == project }) != projectVisible {
+			t.Fatal("project inventory disagrees with inspection")
+		}
+		for _, filter := range [][]*pfs.Project{nil, {client.NewProject(project)}} {
+			repos, err := c.ListProjectRepo(&pfs.ListRepoRequest{Type: pfs.UserRepoType, Projects: filter})
+			check("list repos", err)
+			if slices.ContainsFunc(repos, func(i *pfs.RepoInfo) bool { return i.Repo.Project.Name == project && i.Repo.Name == repo }) != repoVisible {
+				t.Fatal("repo inventory disagrees with inspection")
+			}
+		}
+	}
+	metadata(peer, false, false)
+	metadata(viewer, true, true)
+	metadata(reader, false, true)
+	perms, err := reader.GetPermissions(reader.Ctx(), &auth.GetPermissionsRequest{Resource: rr})
+	check("reader permissions", err)
+	want := []auth.Permission{
+		auth.Permission_REPO_READ,
+		auth.Permission_REPO_INSPECT_COMMIT,
+		auth.Permission_REPO_LIST_COMMIT,
+		auth.Permission_REPO_LIST_BRANCH,
+		auth.Permission_REPO_LIST_FILE,
+		auth.Permission_REPO_INSPECT_FILE,
+	}
+	slices.Sort(want)
+	slices.Sort(perms.Permissions)
+	if !slices.Equal(perms.Roles, []string{auth.RepoFileReaderRole}) || !slices.Equal(perms.Permissions, want) {
+		t.Fatal("unexpected file-reader grant")
+	}
+	read := func(c *client.APIClient, allowed bool) {
+		t.Helper()
+		var got bytes.Buffer
+		err := c.GetFile(commit, path, &got)
+		if allowed {
+			check("read pinned file", err)
+			if got.String() != body {
+				t.Fatal("wrong pinned bytes")
+			}
+		} else if !auth.IsErrNotAuthorized(err) || got.Len() != 0 {
+			t.Fatal("expected explicit file denial without bytes")
+		}
+	}
+	read(peer, false)
+	read(viewer, false)
+	read(reader, true)
+	for _, c := range []*client.APIClient{peer, viewer, reader} {
+		if _, err := c.StartCommit(project, repo, "master"); !auth.IsErrNotAuthorized(err) {
+			t.Fatal("expected commit creation denial")
+		}
+	}
+	if err := reader.ModifyRepoRoleBinding(reader.Ctx(), project, repo, auth.RobotPrefix+"peer", []string{auth.RepoFileReaderRole}); !auth.IsErrNotAuthorized(err) {
+		t.Fatal("expected grant modification denial")
+	}
+	read(peer, false)
+	// Withdrawing a role should leave the same live session usable after restoration.
+	grant("viewer", pr)
+	metadata(viewer, false, false)
+	grant("viewer", pr, auth.ProjectViewerRole)
+	metadata(viewer, true, true)
+	read(viewer, false)
+	grant("reader", rr)
+	metadata(reader, false, false)
+	read(reader, false)
+	grant("reader", rr, auth.RepoFileReaderRole)
+	read(reader, true)
+	// Revoke the credential while its role is still valid.
+	revoked, err := root.RevokeAuthToken(root.Ctx(), &auth.RevokeAuthTokenRequest{Token: reader.AuthToken()})
+	check("revoke reader", err)
+	if revoked.Number != 1 {
+		t.Fatal("unexpected revoked token count")
+	}
+	if _, err := reader.WhoAmI(reader.Ctx(), &auth.WhoAmIRequest{}); !auth.IsErrBadToken(err) {
+		t.Fatal("revoked identity accepted or unavailable")
+	}
+	var got bytes.Buffer
+	if err := reader.GetFile(commit, path, &got); !auth.IsErrBadToken(err) || got.Len() != 0 {
+		t.Fatal("revoked file access not denied")
+	}
+	read(root, true)
+}

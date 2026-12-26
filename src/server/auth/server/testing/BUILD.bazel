@@ -93,6 +93,25 @@ go_test(
     ],
 )
 
+go_test(
+    name = "restricted_file_reader_test",
+    size = "small",
+    srcs = ["restricted_file_reader_test.go"],
+    pure = "on",
+    deps = [
+        "//src/auth",
+        "//src/internal/client",
+        "//src/internal/pachconfig",
+        "//src/internal/pctx",
+        "//src/internal/testpachd/realenv",
+        "//src/internal/uuid",
+        "//src/pfs",
+        "//src/pps",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
 go_library(
     name = "testing",
     srcs = ["common.go"],
