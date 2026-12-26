@@ -27,20 +27,23 @@ class ReadbackTests(unittest.TestCase):
         self.args = ["--runtime", str(host.root), "--project", host.project]
 
     def finish(self, *, free=400, calls=None):
+        verdict = "PASS" if free == 600 else "HOLD"
         result, _ = self.host.drive(calls or [
             fixture.call("spawn_agent", name="Capacity", task="Check quota"),
-            fixture.call("complete", result="Checked."),
-            fixture.call("pfs_put", path="/report.md", content="Synthetic report"),
+            fixture.call("complete", result=verdict),
+            fixture.call("pfs_put", path="/report.md", content=verdict + ". Synthetic report"),
             fixture.call("pps_run", pipeline="review-notes", commit="c1"),
             fixture.call("pps_inspect", job="j1"),
             fixture.call("pfs_get", commit="c2"),
-            fixture.call("complete", result="No deployment.")], free=free)
+            fixture.call("complete", result=verdict + ". No deployment.")], free=free)
         self.assertEqual(result["status"], "completed")
         self.host.principals.clear()
         self.host.read.reset_mock()
         self.host.stop.reset_mock()
         self.cluster.commands.clear()
         self.pipeline = dict(stopped=True, state="PIPELINE_PAUSED")
+        self.times = dict(started="2026-01-01T00:00:00.123456001Z",
+                          finished="2026-01-01T00:00:00.123456002Z")
         original = LivePach._cmd.side_effect
 
         def transport(*args, **kwargs):
@@ -49,6 +52,10 @@ class ReadbackTests(unittest.TestCase):
             raw = original(*args, **kwargs)
             if args[:2] == ("inspect", "pipeline"):
                 return _encode(json.loads(raw) | self.pipeline)
+            if args[:2] == ("wait", "job"):
+                job = json.loads(raw)
+                del job["finished"]  # The base cluster fixture uses a placeholder.
+                return _encode(job | self.times)
             return raw
 
         LivePach._cmd.side_effect = transport
@@ -79,6 +86,8 @@ class ReadbackTests(unittest.TestCase):
                                         {"evidence-a1", "tasks", "review-notes"})
         self.assertEqual(result, dict(status="verified", project=self.host.project, reports=1,
                                       jobs=1, spec_commit=native.SPEC, pipeline_version=1,
+                                      job_times=[dict(job=self.job, job_started_utc=self.times["started"],
+                                                      job_finished_utc=self.times["finished"])],
                                       stopped=True, matched=True, session_revoked=True,
                                       target_effect="unknown"))
         self.assertEqual(self.cluster.commands.count(("get", "file")), 3)
@@ -92,18 +101,20 @@ class ReadbackTests(unittest.TestCase):
     def test_two_writers_allow_parent_read_and_deny_reversed_access(self):
         call = fixture.call
         self.finish(calls=[
-            call("spawn_agent", name="First", task="Check"), call("complete", result="Done"),
+            call("spawn_agent", name="Capacity", task="Check"), call("complete", result="HOLD"),
             call("spawn_agent", name="Second", task="Check"), call("complete", result="Done"),
             call("spawn_agent", name="Third", task="Report"),
             call("pfs_put", path="/report.md", content="Child report"),
-            call("pfs_put", path="/report.md", content="Parent report"),
+            call("pfs_put", path="/report.md", content="HOLD. Parent report"),
             call("pfs_get", commit="c1"), call("list_agents"),
             call("pps_run", pipeline="review-notes", commit="c1"),
             call("pfs_get", commit="c3"), call("complete", result="Done"),
             call("pps_run", pipeline="review-notes", commit="c2"),
-            call("pps_inspect", job="j1"), call("complete", result="Checked")])
+            call("pps_inspect", job="j1"), call("complete", result="HOLD. Checked")])
         result = self.cli(True)
         self.assertEqual((result["reports"], result["jobs"]), (2, 2))
+        jobs = json.loads((self.case / "snapshot.json").read_bytes())["jobs"]
+        self.assertEqual([row["job"] for row in result["job_times"]], [j["id"] for j in jobs])
         with closing(sqlite3.connect(self.case / "tree.db")) as db, db:
             state = json.loads(db.execute("SELECT state FROM runs").fetchone()[0])
             read = next(c for c in state["history"]["a4"] if c["tool"] == "pfs_get")
@@ -144,6 +155,20 @@ class ReadbackTests(unittest.TestCase):
         with patch.dict(self.cluster.output_changes, direct_provenance=[]):
             self.cli()
         self.host.stop.assert_not_called()
+
+    def test_missing_malformed_non_utc_or_nonpositive_job_interval_holds(self):
+        self.finish()
+        begin, end = self.times["started"], self.times["finished"]
+        for bad in (dict(started=begin), dict(finished=end), dict(started=end, finished=begin),
+                    dict(started=begin, finished=begin), dict(started=True, finished=end),
+                    dict(started=begin[:-1], finished=end),
+                    dict(started="2025-12-31T20:00:00-03:00", finished=end),
+                    dict(started="2025-02-30T00:00:00Z", finished=end),
+                    dict(started=begin, finished="2026-01-01T00:00:01.1234567890Z")):
+            with self.subTest(bad=bad), patch.dict(self.times, bad, clear=True):
+                self.cli()
+        self.times.update(started="2025-12-31T23:59:59+00:00", finished="2026-01-01T00:00:00Z")
+        self.assertEqual(self.cli(True)["job_times"][0]["job_started_utc"], self.times["started"])
 
     def test_incomplete_case_and_untrusted_pins_never_open_reader(self):
         self.finish()

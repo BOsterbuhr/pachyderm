@@ -19,6 +19,10 @@ Exit code 0 and `status=verified` mean every recorded report has one matching jo
 
 For each report, the reader verifies the exact bytes and digest, the input packet derived from those bytes, the successful job and its one processed datum, and the output bytes and direct provenance. It checks project, repository, commit and path, the pinned transform and effective specification, version 1 and paused pipeline state. Verification uses the recorded IDs even when a branch has advanced.
 
+The `job_times` array lists one entry per verified job in case order. Each entry contains `job`, `job_started_utc` and `job_finished_utc` from the same native PPS response used to validate the job. The original UTC strings retain up to nine fractional digits. Missing, invalid or non-UTC times and a finish at or before the start put the case on hold.
+
+For the [ordinary pipeline comparison](coexist.md), match the control's during sample to a verified review job on the same deployment. Compare the timestamp values in UTC, preserving fractional precision. The later start must precede the earlier finish to establish overlap. Readback alone does not establish overlap.
+
 Exit code 1 and `status=hold` mean verification or cleanup was unconfirmed. Check for an active writer, missing records, changed deployment or pipeline, missing or foreign output, or an outstanding reader grant. Preserve the original case and investigate. Do not rerun the job or recreate missing files to clear a hold.
 
 The result covers recorded lineage on this deployment. It relies on the original private records and does not establish independent custody, the accuracy of the quota decision or an external deployment effect. The command always leaves the target effect unknown.

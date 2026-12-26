@@ -1,5 +1,6 @@
 """Verify a completed host-step case against the stopped native pilot."""
 from contextlib import closing, contextmanager
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -161,7 +162,19 @@ def _inventory(directory, case, snapshot, history):
     return bindings.values()
 
 
+def _utc_order(value):
+    """Validate the UTC calendar and compare all nine possible protobuf fractional digits."""
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+                         r"(?:\.([0-9]{1,9}))?(?:Z|\+00:00)", value) if type(value) is str else None
+    _require(match, "Expected a UTC job timestamp")
+    return datetime.fromisoformat(match[1]), (match[2] or "").ljust(9, "0")
+
+
 class _StoppedObserver(Observer):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.job_times = []
+
     def _cmd(self, *args, data=b""):
         raw = super()._cmd(*args, data=data)
         if args[:2] == ("inspect", "pipeline"):
@@ -169,6 +182,13 @@ class _StoppedObserver(Observer):
             info = pach_auth._object(raw)
             _require(info.get("stopped") is True and info.get("state") == "PIPELINE_PAUSED",
                      "Pipeline stop unconfirmed")
+        elif args[:2] == ("wait", "job"):
+            # LivePach.wait verifies the identity, outcome and provenance of this same response.
+            info = pach_auth._object(raw)
+            started, finished = info.get("started"), info.get("finished")
+            _require(_utc_order(started) < _utc_order(finished), "Invalid job interval")
+            self.job_times.append(dict(job=_id(info["job"]["id"]), job_started_utc=started,
+                                       job_finished_utc=finished))
         return raw
 
 
@@ -202,13 +222,15 @@ def readback(root, project):
                      and observed["verified_bindings"] == {
                          r["commit"]: (r["repo"], r["actor"], r["sha256"]) for r in rows}
                      and observed["verified_reports"] == [r["commit"] for r in rows if r["repo"] != "tasks"]
-                     and observed["verified_jobs"] == [j["id"] for j in snapshot["jobs"]],
+                     and observed["verified_jobs"] == [j["id"] for j in snapshot["jobs"]]
+                     == [row["job"] for row in reader.job_times],
                      "Native readback mismatch")
     finally:
         os.close(fd)
     return dict(status="verified", project=project, reports=len(observed["verified_reports"]),
                 jobs=len(observed["verified_jobs"]), spec_commit=case["spec"], pipeline_version=1,
-                stopped=True, matched=True, session_revoked=True, target_effect="unknown")
+                job_times=reader.job_times, stopped=True, matched=True, session_revoked=True,
+                target_effect="unknown")
 
 
 def main(argv=None):
