@@ -96,7 +96,10 @@ go_test(
 go_test(
     name = "restricted_file_reader_test",
     size = "small",
-    srcs = ["restricted_file_reader_test.go"],
+    srcs = [
+        "restricted_file_reader_test.go",
+        "restricted_s3_reader_test.go",
+    ],
     pure = "on",
     deps = [
         "//src/auth",
@@ -107,6 +110,8 @@ go_test(
         "//src/internal/uuid",
         "//src/pfs",
         "//src/pps",
+        "//src/server/pfs/s3",
+        "@com_github_minio_minio_go_v7//pkg/signer",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
     ],
