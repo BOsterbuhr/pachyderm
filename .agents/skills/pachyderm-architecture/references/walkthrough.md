@@ -1,6 +1,6 @@
 # One image commit, two jobs
 
-Verified at `e237475e9910a2d6299d7d2c3d6fc3b9a8f28f0b`.
+Verified at `6e34b9a2320cd8e4d98d6bc55d6629bb6c9511f3`.
 
 Pachyderm records which versions of data and pipeline specifications produced an
 output. PFS (Pachyderm File System) owns versions and their dependency graph.
@@ -47,7 +47,7 @@ transforms with automatic propagation and unchanged specs.
    downstream commits and pins their direct upstream versions. The edges output's
    parent is the previous edges output. Its inputs include the new images commit
    and the applicable edges spec.
-2. In that same metadata transaction, [PPS creates jobs](../../../../src/server/pps/server/api_server.go#L3409)
+2. In that same metadata transaction, [PPS creates jobs](../../../../src/server/pps/server/api_server.go#L3455)
    for edges and montage. Each uses `C` within its own pipeline. The ID by itself
    identifies a set. Keep the project and pipeline to select one job. The jobs
    can already exist while the images commit is empty and open.
@@ -63,6 +63,17 @@ transforms with automatic propagation and unchanged specs.
    and normal skipping, edges can reuse the successful bay datum. The changed root
    input means montage must recompute. Compare [datum identity and hash](../../../../src/server/worker/common/common.go#L40)
    and the [skip condition](../../../../src/server/worker/pipeline/transform/worker.go#L176).
+
+## Check what the reviewer can see
+
+An operator and a reviewer can see different results for the same commit set.
+With restricted metadata enabled, [named pipeline reads](../../../../src/server/pps/server/api_server.go#L2831)
+require project visibility or read access to the output repo. Listing jobs for
+a [specific pipeline](../../../../src/server/pps/server/api_server.go#L783)
+also requires `PIPELINE_LIST_JOB`. In the [isolated role test](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L265),
+an output file reader sees the pipeline and its spec commit but cannot list its
+jobs. Check the caller's permissions before interpreting a missing job as a
+failure of propagation.
 
 ## Test the explanation
 
