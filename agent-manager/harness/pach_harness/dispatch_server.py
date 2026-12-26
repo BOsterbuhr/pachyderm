@@ -221,13 +221,26 @@ class _Handler(BaseHTTPRequestHandler):
 def main():
     from .dispatch_store import DispatchStore
 
-    if "PAM_IDENTITY_POLICY" in os.environ:
-        settings = dict(identity_policy=os.environ["PAM_IDENTITY_POLICY"])
+    policy = os.environ.get("PAM_IDENTITY_POLICY")
+    if policy is not None:
+        if not Path(policy).is_absolute():
+            raise ValueError("An absolute policy path is required")
+        settings = dict(identity_policy=policy)
     else:
         settings = dict(tenant=os.environ["PAM_TENANT"], project=os.environ["PAM_PROJECT"],
                         worker_sha256=os.environ["PAM_WORKER_SHA256"],
                         manager_sha256=os.environ["PAM_MANAGER_SHA256"])
-    store = DispatchStore("/data/dispatch.sqlite")
+    ledger_id = os.environ.get("PAM_LEDGER_ID")
+    initialize = os.environ.get("PAM_LEDGER_INIT")
+    ledger = {}
+    if policy is not None or ledger_id is not None or initialize is not None:
+        if not _matches(_ID, ledger_id) or initialize not in ("0", "1"):
+            raise ValueError("A ledger ID and explicit initialization flag are required")
+        ledger = dict(ledger_id=ledger_id, initialize=initialize == "1")
+    if policy is not None:
+        # Do not consume a one-time ledger initialization on a bad policy mount.
+        _principals(Path(policy))
+    store = DispatchStore("/data/dispatch.sqlite", **ledger)
     try:
         with DispatchServer(("0.0.0.0", 8443), store, **settings) as server:
             server.serve_forever()

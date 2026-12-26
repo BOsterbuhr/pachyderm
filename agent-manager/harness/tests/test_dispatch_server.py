@@ -30,6 +30,47 @@ SETTINGS = dict(tenant="pilot", project="pam-test", worker_sha256="1" * 64, mana
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_main_pins_ledger_and_starts_without_legacy_environment(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "policy.json"
+        path.write_text(json.dumps(dict(schema=1, principals=[])))
+        for flag in ("0", "1"):
+            env = dict(PAM_IDENTITY_POLICY=str(path), PAM_LEDGER_ID="a" * 32, PAM_LEDGER_INIT=flag)
+            store = Mock()
+            with (self.subTest(flag=flag), patch.dict(os.environ, env, clear=True),
+                  patch.object(rpc, "DispatchServer") as server,
+                  patch("pach_harness.dispatch_store.DispatchStore", store)):
+                rpc.main()
+                store.assert_called_once_with("/data/dispatch.sqlite", ledger_id="a" * 32,
+                                              initialize=flag == "1")
+                server.assert_called_once_with(("0.0.0.0", 8443), store.return_value,
+                                               identity_policy=str(path))
+                store.return_value.close.assert_called_once_with()
+
+    def test_main_refuses_missing_or_malformed_ledger_and_policy_before_initializing(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "policy.json"
+        path.write_text(json.dumps(dict(schema=1, principals=[])))
+        env = dict(PAM_IDENTITY_POLICY=str(path), PAM_LEDGER_ID="a" * 32, PAM_LEDGER_INIT="1")
+        with patch("pach_harness.dispatch_store.DispatchStore") as store:
+            for key, wrong in {"PAM_IDENTITY_POLICY": (None, "", "relative"),
+                               "PAM_LEDGER_ID": (None, "", "a" * 31, "A" * 32, "a" * 33),
+                               "PAM_LEDGER_INIT": (None, "", "true", "01", "2")}.items():
+                for value in wrong:
+                    invalid = dict(env)
+                    if value is None:
+                        del invalid[key]
+                    else:
+                        invalid[key] = value
+                    with (self.subTest(key=key, value=value), patch.dict(os.environ, invalid, clear=True),
+                          self.assertRaises((KeyError, ValueError))):
+                        rpc.main()
+            path.write_text("")
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+                rpc.main()
+            path.unlink()
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(FileNotFoundError):
+                rpc.main()
+            store.assert_not_called()
+
     def test_policy_requires_an_absolute_path_and_no_legacy_configuration(self):
         for options in ({"identity_policy": "policy.json"}, {"identity_policy": ""},
                         dict(SETTINGS, identity_policy="/policy.json")):
