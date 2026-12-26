@@ -1,0 +1,58 @@
+# Open a certificate-bound local review
+
+Use the [prepared native pilot](native-auth.md) and the trusted workstation only. Verify the Docker Desktop context, release and loopback gRPC forward. The operator owns the private runtime, both synthetic sessions and the per-project observer policies. The service uses the existing native identity and grant checks. It never needs a root session, issues a native grant or exports a file. The listener is separate from the deployed Pachyderm Console.
+
+## Prepare disposable identities
+
+From the repository root, set `RUNTIME` to the absolute private pilot directory and run the following in a trusted shell. The example binds one certificate to the reviewer on the published HOLD project and one to the peer on PASS. It also creates an unlisted certificate for a denial test. Each client has exactly one scope. Do not reuse this CA or its keys for other services.
+
+```sh
+umask 077
+cd harness
+export D="$(mktemp -d)"
+python3 -B -S - <<'PY'
+import json, os
+from pathlib import Path
+from pach_harness.dispatch_demo import certificates
+
+directory = Path(os.environ["D"])
+hold, passed = "pam-tree-2464ba8829", "pam-tree-0fe9198965"
+clients = {name: ("synthetic", project, "observer") for name, project in
+           (("reviewer", hold), ("peer", passed), ("unlisted", hold))}
+pins = certificates(directory, hold, principals=clients)
+entries = [dict(sha256=pins[name], tenant=tenant, project=project, role=role)
+           for name, (tenant, project, role) in clients.items() if name != "unlisted"]
+(directory / "identity.json").write_text(json.dumps(dict(schema=1, principals=entries)))
+PY
+```
+
+Keep the directory at mode 700 and the policy at 600. The service uses `$D/service` for its TLS endpoint. It pins the SHA-256 of each named client certificate’s DER bytes to the corresponding host profile. Every approved client needs the single URI `spiffe://pam.local/synthetic/PROJECT/observer` matching its policy entry. The certificates expire after one day. Never pass the operator profiles or the CA signing key to a browser.
+
+## Run the service
+
+```sh
+python3 -B -S -m pach_harness.view_service --runtime "$RUNTIME" \
+  --tls-dir "$D/service" --identity-policy "$D/identity.json" \
+  --reviewer-cert "$D/reviewer/tls.crt" --peer-cert "$D/peer/tls.crt" \
+  --host-step --port 18448
+```
+
+For a single reviewer, omit both the peer policy entry and `--peer-cert`. For the earlier six-agent project, issue a fresh matching reviewer certificate and use its approved tree policy without `--host-step`. Use the peer certificate with the HOLD project only when testing the native foreign-user denial. Generate its URI and policy entry for HOLD together.
+
+A dedicated local browser profile with the disposable CA and the assigned client certificate and key can open [the local Console](https://127.0.0.1:18448/). Use a modern browser with JavaScript and timed fetch support. The page checks access every 15 seconds while visible and again when returning to a hidden tab. A failed check clears the review. A changed run or version triggers a reload. A viewer who already received the data could still retain a copy.
+
+From a second trusted shell with the same private `D`, test without importing keys into a browser.
+
+```sh
+read_review() {
+  curl --silent --show-error --noproxy '*' --cacert "$D/$1/ca.crt" \
+    --cert "$D/$1/tls.crt" --key "$D/$1/tls.key" "https://127.0.0.1:18448$2"
+}
+read_review reviewer '/events?after=4'
+read_review peer '/events?after=8'
+read_review unlisted '/events'
+```
+
+Expect four events, an empty page at the current version and a generic 403 denial respectively. The endpoint returns at most 32 events and 1 MiB. Start at `/events` and use `next` as the next `after` until it equals `version`. Responses contain event metadata and public text. File bodies, credentials, policy records and runtime diagnostics stay on the workstation. All responses disable caching. Only GET is supported.
+
+Every request reloads the certificate policy and the local native session. Native grant, profile, policy and checkpoint failures each deny the request, including an unchanged cursor. To revoke a certificate, atomically replace the private policy without its entry. Recheck the same cursor and expect 403. Restart with a fresh approved mapping to change a profile or project. Stop with Ctrl-C, remove temporary browser credentials and securely dispose of the private test directory.

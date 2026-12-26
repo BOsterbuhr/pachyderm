@@ -39,7 +39,8 @@ def _export(directory, version, html):
     return dest.name
 
 
-def inspect(root, project, name, *, after=0, export=False, host_step=False):
+def _reader(root, project, name, *, host_step):
+    """Open a fresh private observer session for a single trusted host read."""
     _require(type(host_step) is bool and native_dispatch._TREE.fullmatch(project)
              and name in ("reviewer", "peer"), "invalid_profile")
     native, case = root / "native", root / project
@@ -59,13 +60,18 @@ def inspect(root, project, name, *, after=0, export=False, host_step=False):
         (run,), = conn.execute("SELECT run_id FROM runs LIMIT 2").fetchall()
     reviewer = NativeReviewer(cli, pin, policy, host_step=host_step)
     feed = ReviewFeed(db, policy, reviewer, pilot_project=project, host_step=host_step)
+    return feed, run, token
+
+
+def inspect(root, project, name, *, after=0, export=False, host_step=False):
+    feed, run, token = _reader(root, project, name, host_step=host_step)
     view = feed.read(run, token, after=after)
     result = dict(project=project, version=view["version"], events=len(view["events"]),
                   agents=len(view["agents"]), jobs=len(view["jobs"]), files=len(view["artifacts"]))
     if export:
         html = feed.console(run, token, expected_version=view["version"])
         _require(html and token not in html, "unsafe_view")
-        result["console"] = _export(case, view["version"], html)
+        result["console"] = _export(root / project, view["version"], html)
     return result
 
 
