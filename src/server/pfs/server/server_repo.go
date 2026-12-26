@@ -324,7 +324,7 @@ func (a *apiServer) listRepoInTransaction(ctx context.Context, txnCtx *txncontex
 	if includeAuth {
 		if _, err := txnCtx.WhoAmI(); err == nil {
 			authActive = true
-		} else if !errors.Is(err, auth.ErrNotActivated) {
+		} else if a.env.RestrictMetadata || !errors.Is(err, auth.ErrNotActivated) {
 			return nil, errors.Wrap(err, "check if auth is active")
 		}
 	}
@@ -335,7 +335,7 @@ func (a *apiServer) listRepoInTransaction(ctx context.Context, txnCtx *txncontex
 	var repos []*pfs.RepoInfo
 	if err := pfsdb.ForEachRepo(ctx, txnCtx.SqlTx, filter, page, func(repo pfsdb.Repo) error {
 		if authActive {
-			hasAccess, err := a.hasProjectAccess(ctx, txnCtx, repo.RepoInfo, checkProjectAccess)
+			hasAccess, err := a.hasProjectAccess(ctx, txnCtx, repo.RepoInfo.Repo, checkProjectAccess)
 			if err != nil {
 				return errors.Wrap(err, "checking project access")
 			}

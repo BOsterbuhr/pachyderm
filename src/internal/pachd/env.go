@@ -85,6 +85,7 @@ func PFSEnv(env serviceenv.ServiceEnv, txnEnv *txnenv.TransactionEnv) (*pfs_serv
 		EtcdClient:  env.GetEtcdClient(),
 		TaskService: env.GetTaskService(etcdPrefix),
 
+		RestrictMetadata:     cfg.PFSRestrictMetadata,
 		Auth:                 env.AuthServer(),
 		GetPipelineInspector: func() pfs_server.PipelineInspector { return env.PpsServer() },
 

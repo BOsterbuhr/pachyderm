@@ -111,6 +111,7 @@ go_library(
 go_test(
     name = "server_test",
     srcs = [
+        "server_project_test.go",
         "storage_bucket_test.go",
         "url_test.go",
     ],
@@ -120,10 +121,13 @@ go_test(
         "external",
     ],
     deps = [
+        "//src/auth",
         "//src/internal/obj",
         "//src/internal/obj/integrationtests",
         "//src/internal/randutil",
         "//src/internal/require",
+        "//src/internal/transactionenv/txncontext",
+        "//src/pfs",
         "@dev_gocloud//blob",
     ],
 )

@@ -129,6 +129,8 @@ func (PachdFullConfiguration) isPachConfig() {}
 // PachdSpecificConfiguration contains the pachd specific configuration.
 type PachdSpecificConfiguration struct {
 	StorageConfiguration
+	// Restrict discovery of PFS projects and repos to authenticated metadata readers.
+	PFSRestrictMetadata        bool   `env:"PFS_RESTRICT_METADATA,default=false"`
 	StorageBackend             string `env:"STORAGE_BACKEND,required"`
 	StorageURL                 string `env:"STORAGE_URL,default="`
 	StorageHostPath            string `env:"STORAGE_HOST_PATH,default="`

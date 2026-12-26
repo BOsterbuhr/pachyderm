@@ -144,8 +144,8 @@ func (a *apiServer) CreateRepo(ctx context.Context, request *pfs.CreateRepoReque
 	return &emptypb.Empty{}, nil
 }
 
-// InspectRepoInTransaction is identical to InspectRepo except that it can run
-// inside an existing postgres transaction.  This is not an RPC.
+// InspectRepoInTransaction looks up a repo in an existing transaction. The
+// calling operation is responsible for authorization, including metadata access.
 func (a *apiServer) InspectRepoInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, originalRequest *pfs.InspectRepoRequest) (*pfs.RepoInfo, error) {
 	request := proto.Clone(originalRequest).(*pfs.InspectRepoRequest)
 	return a.inspectRepo(ctx, txnCtx, request.Repo, true)
@@ -157,6 +157,26 @@ func (a *apiServer) InspectRepo(ctx context.Context, request *pfs.InspectRepoReq
 	var repoInfo *pfs.RepoInfo
 	var size int64
 	if err := a.env.TxnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+		if a.env.RestrictMetadata {
+			if request.Repo == nil {
+				return status.Error(codes.InvalidArgument, "no repo specified")
+			}
+			if txnCtx.Username() == "" {
+				return status.Error(codes.PermissionDenied, "authenticated metadata access required")
+			}
+			// Check before the lookup so an unknown name and an inaccessible one
+			// have the same result. Internal transaction callers keep their own policy.
+			allowed, err := a.hasProjectAccess(ctx, txnCtx, request.Repo, func(project string) error {
+				return a.env.Auth.CheckProjectIsAuthorizedInTransaction(ctx, txnCtx,
+					&pfs.Project{Name: project}, auth.Permission_PROJECT_LIST_REPO)
+			})
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return status.Error(codes.PermissionDenied, "repo metadata access denied")
+			}
+		}
 		var err error
 		repoInfo, err = a.InspectRepoInTransaction(ctx, txnCtx, request)
 		if err != nil {

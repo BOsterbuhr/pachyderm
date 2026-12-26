@@ -66,6 +66,7 @@ type Env struct {
 	TxnEnv      *txnenv.TransactionEnv
 	Listener    col.PostgresListener
 
+	RestrictMetadata     bool
 	Auth                 PFSAuth
 	GetPipelineInspector func() PipelineInspector
 

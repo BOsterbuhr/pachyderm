@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,16 +24,27 @@ import (
 func (a *apiServer) hasProjectAccess(
 	ctx context.Context,
 	txnCtx *txncontext.TransactionContext,
-	repoInfo *pfs.RepoInfo,
+	repo *pfs.Repo,
 	checkProjectAccess func(string) error) (bool, error) {
-	if err := checkProjectAccess(repoInfo.Repo.Project.GetName()); err != nil {
+	if err := checkProjectAccess(repo.Project.GetName()); err != nil {
+		if a.env.RestrictMetadata && errors.As(err, &auth.ErrNoRoleBinding{}) {
+			return false, nil
+		}
 		if !errors.As(err, &auth.ErrNotAuthorized{}) {
 			return false, err
 		}
 		// Allow access if user has the right permissions at the individual Repo-level.
-		if err := a.env.Auth.CheckRepoIsAuthorizedInTransaction(ctx, txnCtx, repoInfo.Repo, auth.Permission_REPO_READ); err != nil {
+		// Auth grants all subjects implicit read access to spec repos for PPS.
+		// That grant must not confer discovery of the owning user repo.
+		if a.env.RestrictMetadata && repo.Type == pfs.SpecRepoType {
+			repo = &pfs.Repo{Project: repo.Project, Name: repo.Name, Type: pfs.UserRepoType}
+		}
+		if err := a.env.Auth.CheckRepoIsAuthorizedInTransaction(ctx, txnCtx, repo, auth.Permission_REPO_READ); err != nil {
+			if a.env.RestrictMetadata && errors.As(err, &auth.ErrNoRoleBinding{}) {
+				return false, nil
+			}
 			if !errors.As(err, &auth.ErrNotAuthorized{}) {
-				return false, errors.Wrapf(err, "could not check user is authorized to list repo, problem with repo %s", repoInfo.Repo)
+				return false, errors.Wrapf(err, "could not check user is authorized to list repo, problem with repo %s", repo)
 			}
 			// User does not have permissions, so we should skip this repo.
 			return false, nil
@@ -95,8 +107,48 @@ func (a *apiServer) createProjectInTransaction(ctx context.Context, txnCtx *txnc
 	return nil
 }
 
+// projectMetadataAuth returns nil for hidden projects. A direct repo grant
+// leaves project defaults and sibling repo metadata private.
+func (a *apiServer) projectMetadataAuth(ctx context.Context, txnCtx *txncontext.TransactionContext, project *pfs.Project) (*pfs.AuthInfo, error) {
+	resp, err := a.env.Auth.GetPermissionsInTransaction(ctx, txnCtx, &auth.GetPermissionsRequest{Resource: project.AuthResource()})
+	if err != nil {
+		if errors.As(err, &auth.ErrNoRoleBinding{}) {
+			return nil, nil
+		}
+		return nil, errors.Wrap(err, "checking project metadata permissions")
+	}
+	if !slices.Contains(resp.GetPermissions(), auth.Permission_PROJECT_LIST_REPO) {
+		return nil, nil
+	}
+	return &pfs.AuthInfo{Permissions: resp.Permissions, Roles: resp.Roles}, nil
+}
+
 func (a *apiServer) inspectProject(ctx context.Context, project *pfs.Project) (*pfs.ProjectInfo, error) {
 	var pi *pfs.ProjectInfo
+	if a.env.RestrictMetadata {
+		if project == nil {
+			return nil, status.Error(codes.InvalidArgument, "no project specified")
+		}
+		err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+			info, err := a.projectMetadataAuth(ctx, txnCtx, project)
+			if err != nil {
+				return err
+			}
+			if info == nil {
+				return status.Error(codes.PermissionDenied, "project metadata access denied")
+			}
+			pi, err = pfsdb.GetProjectInfoByName(ctx, txnCtx.SqlTx, pfsdb.ProjectKey(project))
+			if err != nil {
+				return err
+			}
+			pi.AuthInfo = info
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return pi, nil
+	}
 	if err := dbutil.WithTx(ctx, a.env.DB, func(ctx context.Context, tx *pachsql.Tx) error {
 		var err error
 		pi, err = pfsdb.GetProjectInfoByName(ctx, tx, pfsdb.ProjectKey(project))
@@ -121,9 +173,19 @@ func (a *apiServer) inspectProject(ctx context.Context, project *pfs.Project) (*
 // The ProjectInfo provided to the closure is repurposed on each invocation, so it's the client's responsibility to clone the ProjectInfo if desired
 func (a *apiServer) listProject(ctx context.Context, cb func(*pfs.ProjectInfo) error) error {
 	authIsActive := true
-	return errors.Wrap(a.txnEnv.WithWriteContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+	withContext := a.txnEnv.WithWriteContext
+	if a.env.RestrictMetadata {
+		withContext = a.txnEnv.WithReadContext
+	}
+	return errors.Wrap(withContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
 		return a.listProjectInTransaction(ctx, txnCtx, func(proj *pfs.ProjectInfo) error {
-			if authIsActive {
+			if a.env.RestrictMetadata {
+				info, err := a.projectMetadataAuth(ctx, txnCtx, proj.Project)
+				if err != nil || info == nil {
+					return err
+				}
+				proj.AuthInfo = info
+			} else if authIsActive {
 				resp, err := a.env.Auth.GetPermissionsInTransaction(ctx, txnCtx, &auth.GetPermissionsRequest{Resource: proj.GetProject().AuthResource()})
 				if err != nil {
 					if errors.Is(err, auth.ErrNotActivated) {
