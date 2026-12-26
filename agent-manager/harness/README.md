@@ -4,7 +4,7 @@ A first-party, local agent runtime for the Agent Manager pilot. Python 3.11+ and
 
 ## Interactive browser chat
 
-Run `python3 -m pach_harness chat` here, or `./pam chat` from the Agent Manager root. On the prepared pilot, **Code** runs Python in a fresh offline Docker container. The default publishes chat content to `pam-chat`, creates a native pipeline per conversation and runs a job for each answer. Watch the [live DAG in Console](http://localhost:4000/project/pam-chat/conversations). Use `--local-only` to keep chats off Console and PFS. See the [browser chat guide](../ops/chat.md) for setup, execution limits and model options.
+Run `python3 -m pach_harness chat` here, or `./pam chat` from the Agent Manager root. On the prepared pilot, **Code** runs Python in a fresh offline Docker container. The default publishes chat content to `pam-chat`, creates a native pipeline per agent and saves each response as `output.txt` in the agent’s output commit. Watch the [live DAG in Console](http://localhost:4000/project/pam-chat/conversations). Use `--local-only` to keep chats off Console and PFS. See the [browser chat guide](../ops/chat.md) for setup, execution limits and model options.
 
 ## First run • model as operator
 

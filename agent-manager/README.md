@@ -1,6 +1,6 @@
 # Pachyderm Agent Manager · integration build
 
-**[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Run Python in an offline sandbox and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). By default, the harness shares chats with `pam-chat` project readers and runs a native pipeline for each conversation.
+**[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Run Python in an offline sandbox and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). By default, the harness shares chats with `pam-chat` project readers and creates a native pipeline for each agent. Each job saves the agent’s exact response in its own `output.txt`.
 
 **[Create and run agents in Console](http://localhost:4000/project/pam-agents/agents)** in the local `pam-agents` project. The [quick start](ops/console-agents.md) walks through live output, draft approval and a versioned report. The original six-agent review stays read-only.
 

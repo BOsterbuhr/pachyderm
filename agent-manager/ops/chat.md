@@ -16,8 +16,8 @@ Keep the terminal open. If the browser does not appear, open the link printed th
 
 1. Choose **Run in a sandbox** or select **Code** and send “Write Python to print the sum of the squares of integers 1 through 5. Use range(1,6).” Select **Python agent** to see the generated program, then **Python sandbox** to check the exit code and actual output. Expect `55`. Check the program yourself if the model makes a mistake.
 2. Click **Console ↗** in the chat header or open [Conversations](http://localhost:4000/project/pam-chat/conversations). Keep the hostname `localhost` for Dex. Sign in as `reviewer@pam.local` with the password in the operator's private `.runtime/native/oidc/reviewer.json`. Select your chat. The visible page polls about once a second. Select a node to inspect its task and output, then **Follow latest** to resume tracking.
-3. Select **Native pipeline** and follow the pipeline, job and file links. **Project DAG** shows the underlying repositories and pipelines. For an agent graph in the chat tab, use **Agent DAG** and **Follow live**.
-4. Send a follow-up in **Team** mode. Two specialist branches feed one answer. A new job uses the same pipeline. **New chat** starts a separate graph and gets its own pipeline on first publication. The [saved agents](console-agents.md) in `pam-agents` have separate histories and approval controls.
+3. Select an agent. Open its **output.txt** link for the exact response in its output commit or **agent.json** for the structured record. The pipeline link opens its native DAG, and **Subjobs** selects the agent’s job. **Verify pipelines** lists the results for the turn. **Project DAG** shows all native pipelines and repositories.
+4. Send a follow-up in **Team** mode. The Coordinator feeds two specialist pipelines, whose outputs feed the Assistant pipeline. Matching agent graphs reuse their pipelines with fresh jobs. **New chat** starts a separate graph. The [saved agents](console-agents.md) in `pam-agents` have separate histories and approval controls.
 
 ## When code runs
 
@@ -43,7 +43,22 @@ Model calls run sequentially. The prompt limit is 4,000 characters. The model se
 
 ## What Pachyderm verifies
 
-The host creates an input repo `in-<id>` and an autoscaling pipeline `run-<id>` using the first 16 characters of the conversation ID. For each answer it writes a new PFS commit containing `/turn.json`. A fixed PPS transform copies that file, calculates its SHA-256 digest and records line, word and byte counts. Python runs only in the separate sandbox. The host checks the job, pipeline revision, input and output bytes, provenance and digest. A verified job establishes which turn was processed. Check the sandbox exit code and the model's conclusions separately.
+Each answered turn creates one input commit in `pam-chat`. It triggers a native PPS job for each agent, including the coordinator, specialists, Python author, sandbox and assistant when present. The user message is the graph input. The verification step checks the jobs. Native pipeline names include the role, the first eight characters of the chat ID and a suffix derived from the full conversation ID, roles and edges. A different combination gets a separate graph so unrelated agents stay idle.
+
+Local inference and isolated Python execution happen first. During publication, the host registers the pipelines in dependency order. Each receives its immediate parents’ PFS outputs. A join checks that all branches carry the same records. Each fixed transform writes its own `/output.txt` with the exact UTF-8 text, `/agent.json` with the structured record, `/agents.jsonl` for downstream processing and `/digest.txt` for verification. The shared records contain the whole set of agent results, visible to project readers. PFS also retains the source `/turn.json` in the input repository.
+
+Jobs share a commit-set ID. The host verifies each pipeline name and revision, job state, direct provenance, output bytes and digests. To read a specific result with an authenticated client, use the full pipeline name and commit ID from Console.
+
+```sh
+pachctl get file "${PIPELINE}@${COMMIT}:/output.txt" --project pam-chat
+```
+
+A verified job confirms what the agent produced. Review the model’s conclusions and any sandbox exit code separately. Older `run-` pipelines retain their original aggregate files. To add per-agent links to one historical turn, use the following command from the Agent Manager root with the original full IDs. It verifies the existing PFS receipt. Add `--apply` to create native outputs from those records without rerunning inference or Python. Repeating the same import verifies the existing commits.
+
+```sh
+python3 -B -S ops/chat-pipelines.py --runtime "$PWD/.runtime" \
+  --conversation "$CONVERSATION" --turn "$TURN" --commit "$ORIGINAL_COMMIT"
+```
 
 **Stop** cancels queued or active work before **Publishing**. Providers may bill for work already started. If publication is interrupted or uncertain, inspect the original input commit and job before trying again. A job may already exist while the input is still open. Interrupted turns are never replayed automatically. Restart the command after a pod replacement to reconnect and resume syncing pending Console updates.
 
