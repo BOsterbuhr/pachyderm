@@ -100,3 +100,36 @@ The [first native run](../evidence/child-handles.json) used four temporary robot
 Both children published exactly one file. The manager reopened its ledger between reports, refused a request one byte over the shared limit and accepted the exact 103-byte total. The same handles survived an exact retry. PFS and S3 each returned four valid owner or parent reads, denied both sibling reads and denied four previously valid reads after the grants were removed. All four sessions were then revoked.
 
 The project retains native metadata. The role checks require the installed 2.12.2 permission sets, including the pipeline-reader administration permissions of repoReader. The test makes no assertion about hiding repository names. If any check fails, hold the case. Inspect the private admission, commit checkpoints and bindings in this project. Remove only residual grants and sessions for these test identities. Never repeat a pending write.
+
+## Require the restricted parent role
+
+The trusted operator can add `--file-reader` to either `child_probe` or
+`child_pipeline` on a server that supports `repoFileReader`. From `harness`,
+with the same private runtime and forwards, use a fresh project for each run.
+
+```sh
+PROJECT="pam-tree-$(python3 -B -S -c 'import secrets; print(secrets.token_hex(5))')"
+python3 -B -S -m pach_harness.child_pipeline --native --file-reader --runtime "$RUNTIME" --project "$PROJECT"
+```
+
+Before project creation, the probe checks the server's advertised roles for
+`REPO_READ`. An unsupported server blocks the run. There is no fallback.
+After granting access it verifies the exact role and all six permissions on
+each child repository under the parent identity. Those permissions are
+`REPO_READ`, `REPO_INSPECT_COMMIT`, `REPO_LIST_COMMIT`, `REPO_LIST_BRANCH`,
+`REPO_LIST_FILE` and `REPO_INSPECT_FILE`. Any project or pipeline grants for
+the parent fail the check. The children retain `repoWriter` on their own
+repositories only. The publisher retains `projectWriter` and owns only the
+pipeline repositories when present. The PFS and S3 matrix is unchanged.
+
+With restricted metadata, the parent and children cannot inspect resources
+outside their grants. For these negative checks the host verifies each session
+and requires the caller's `pachctl auth check project` or `auth check repo`
+response to report empty roles and permissions. A failed command or missing
+response blocks the run. Positive checks still inspect each granted repository.
+
+The recovery process verifies the role against the pinned admission and
+rechecks current grants before reading the original report. Successful
+opt-in results include `parent_role` and `parent_permissions`. A blocked
+result names the requested role only. Runs without the flag still use
+`repoReader`. Earlier evidence covers that default mode only.

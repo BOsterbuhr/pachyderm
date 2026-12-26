@@ -17,7 +17,7 @@ def _hold(function, expected):
     raise Blocked("expected_job_hold_missing")
 
 
-def _resume(pipe, directory, admission_pin, cli, parent, publisher, handle):
+def _resume(pipe, directory, admission_pin, cli, parent, publisher, handle, file_reader=False):
     """New trusted manager process with two temporary scoped credentials.
 
     Receive credentials through spawn IPC only. No administrator, model,
@@ -25,9 +25,12 @@ def _resume(pipe, directory, admission_pin, cli, parent, publisher, handle):
     """
     os.umask(0o077)
     try:
-        options = child_probe._restore(directory, admission_pin, parent)
+        options = child_probe._restore(directory, admission_pin, parent, file_reader=file_reader)
         client = child_probe._client(cli, publisher)
-        resolver = partial(child_probe.resolve, directory, options, cli, parent)
+        if file_reader:
+            child_probe._check_publisher(client, pipeline=True)
+        resolver = partial(child_probe.resolve, directory, options, cli, parent,
+                           file_reader=file_reader, pipeline=True)
         result = handle_job.run(directory / "job.jsonl", client=client, resolve=resolver, handle_id=handle)
         pipe.send(result)
     except Exception:
@@ -60,11 +63,12 @@ def _fresh_manager(*args):
             process.close()
 
 
-def _exercise(directory, options, cli, parent, publisher, writer, rows):
+def _exercise(directory, options, cli, parent, publisher, writer, rows, *, file_reader=False):
     source = rows["a4"]
     handle = source["handle_id"]
     path = directory / "job.jsonl"
-    resolver = partial(child_probe.resolve, directory, options, cli, parent)
+    resolver = partial(child_probe.resolve, directory, options, cli, parent,
+                       file_reader=file_reader, pipeline=True)
     original = writer.publish
     published = []
 
@@ -82,8 +86,8 @@ def _exercise(directory, options, cli, parent, publisher, writer, rows):
     finally:
         writer.publish = original
     _require(len(published) == 1, "publish_reply_not_dropped")
-    pin = _sha(_encode(child_probe._manifest(options)))
-    receipt = _fresh_manager(directory, pin, cli, parent, publisher, handle)
+    pin = _sha(_encode(child_probe._manifest(options, file_reader=file_reader)))
+    receipt = _fresh_manager(directory, pin, cli, parent, publisher, handle, file_reader)
     _require(receipt["job"] == receipt["commit"] == receipt["output_commit"] == published[0]
              and receipt["source_commit"] == source["commit"] and receipt["handle_id"] == handle
              and receipt["source_sha256"] == source["sha256"] and receipt["spec_commit"] == writer._spec_id,
