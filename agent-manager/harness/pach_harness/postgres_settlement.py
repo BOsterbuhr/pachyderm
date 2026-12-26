@@ -29,7 +29,7 @@ class ScaleOutcome:
 
 
 def read_outcome(store: PostgresStore, principal, delivery_id: UUID) -> ScaleOutcome:
-    """Use the normal project-bound reader, never the audit login."""
+    """Historical snapshot only. Use review_current for the current evidence check."""
     _require(_uuid(delivery_id) and isinstance(store, PostgresStore))
     _require(store.tenant == "shop" and _auth(principal, read=True) == (store.tenant, store.project), "denied")
     with store._transaction() as cur:
@@ -49,6 +49,35 @@ def read_outcome(store: PostgresStore, principal, delivery_id: UUID) -> ScaleOut
                      and {200: "applied", 409: "rejected", 429: "rejected"}.get(row.response) == row.outcome
                      and _digest(row.ticket_pin) and _digest(row.audit_pin) and _uuid(row.event_id), "refused")
         return row
+
+
+def review_current(store: PostgresStore, principal, delivery_id: UUID, directory: Path, *,
+                   approval: bytes, approval_signature: bytes, approver_key: Path,
+                   ticket_key: Path, audit_key: Path, ticket_sha256: str, audit_sha256: str) -> ScaleOutcome:
+    """Require a current, independently pinned export for a decisive presentation.
+
+    Authorization precedes file access. Never fall back to the last good record
+    after a gap. No observation or delivery is created by this read path.
+    """
+    prior = read_outcome(store, principal, delivery_id)
+    if prior.outcome in ("unknown", "conflict"):
+        return prior
+    try:
+        evidence = verified_scale_evidence(
+            directory, approval=approval, approval_signature=approval_signature,
+            approver_key=approver_key, ticket_key=ticket_key, audit_key=audit_key,
+            ticket_sha256=ticket_sha256, audit_sha256=audit_sha256)
+    except ValueError:
+        return ScaleOutcome("unknown")
+    # Another reviewer can commit a conflicting observation during verification.
+    current = read_outcome(store, principal, delivery_id)
+    if current.outcome in ("unknown", "conflict"):
+        return current
+    if (current != prior or evidence.delivery_id != delivery_id or evidence.approval.project != store.project
+            or evidence.ticket_pin != current.ticket_pin or evidence.audit_pin != current.audit_pin
+            or evidence.event_id != current.event_id or evidence.response != current.response):
+        return ScaleOutcome("unknown")
+    return current
 
 
 def _arguments(evidence):

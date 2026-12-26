@@ -15,7 +15,9 @@ from uuid import uuid4
 from psycopg.errors import SerializationFailure
 
 from pach_harness.postgres_scale import ReconciliationRequired
-from pach_harness.postgres_settlement import ScaleAuditor, ScaleOutcome, _OBSERVE, _arguments, read_outcome
+from pach_harness.postgres_settlement import (
+    ScaleAuditor, ScaleOutcome, _OBSERVE, _arguments, read_outcome, review_current,
+)
 from pach_harness.postgres_store import StoreError
 from pach_harness.scale_approval import parse_approval
 from pach_harness.scale_evidence import verified_scale_evidence
@@ -138,11 +140,22 @@ def exercise(connect, host, manager, peer, delivery, proof, public, patch, respo
         check.assertEqual(reviewer().observe(delivery, **first), "applied")
         check.assertEqual(read_outcome(store, reader, delivery), settled)
 
+        def current(bundle):
+            return review_current(store, reader, delivery, **keys, **bundle)
+
+        check.assertEqual(current(first), settled)
+        check.assertEqual(current(export("new-gap", 200, complete=False)), ScaleOutcome("unknown"))
+        changed = export("changed", 409)
+        check.assertEqual(current(changed), ScaleOutcome("unknown"))
+        check.assertEqual(read_outcome(store, reader, delivery), settled)
+
         # The original record survives, but it can no longer be presented as
         # decisive once another valid signed window disagrees.
-        for bundle in (export("changed", 409), first, export("limited", 429), first):
+        for bundle in (changed, first, export("limited", 429), first):
             check.assertEqual(reviewer().observe(delivery, **bundle), "conflict")
             check.assertEqual(read_outcome(host().tree.store, reader, delivery), ScaleOutcome("conflict"))
+
+        check.assertEqual(current(first), ScaleOutcome("conflict"))
 
     check.assertEqual(store.inspect(delivery), original)
     check.assertEqual(history(), before)

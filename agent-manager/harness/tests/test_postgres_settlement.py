@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pach_harness.native_identity import Principal
 from pach_harness.postgres_scale import ReconciliationRequired
-from pach_harness.postgres_settlement import ScaleAuditor, ScaleOutcome, read_outcome
+from pach_harness.postgres_settlement import ScaleAuditor, ScaleOutcome, read_outcome, review_current
 from pach_harness.postgres_store import PostgresStore, StoreError
 
 if __package__:
@@ -101,6 +101,27 @@ class SettlementHostTests(TestCase):
         for state in ("queued", "leased", "revoked", "in_flight", "confirmed"):
             with self.assertRaisesRegex(StoreError, "^refused$"):
                 self.read(conflict, state)
+
+    def test_current_review_rechecks_history_after_verification(self):
+        first = ScaleOutcome("applied", 200, _TICKET, _AUDIT, _EVENT)
+        conflict = ScaleOutcome("conflict")
+        store = Mock(project="review")
+
+        def review():
+            return review_current(store, self.viewer, DELIVERY, Path("bundle"), approval=b"synthetic",
+                                  approval_signature=b"signature", approver_key=Path("approval"),
+                                  ticket_key=Path("ticket"), audit_key=Path("audit"),
+                                  ticket_sha256=_TICKET, audit_sha256=_AUDIT)
+
+        with patch("pach_harness.postgres_settlement.read_outcome", side_effect=[first, conflict]):
+            self.assertEqual(review(), conflict)
+        self.proof.audit_pin = "e" * 64
+        with patch("pach_harness.postgres_settlement.read_outcome", return_value=first):
+            self.assertEqual(review(), ScaleOutcome("unknown"))
+        self.verify.side_effect = ValueError("gap")
+        with patch("pach_harness.postgres_settlement.read_outcome", return_value=first):
+            self.assertEqual(review(), ScaleOutcome("unknown"))
+        self.connect.assert_not_called()
 
     def test_reader_requires_one_consistent_response(self):
         for status, code in (("applied", 200), ("rejected", 409), ("rejected", 429)):
