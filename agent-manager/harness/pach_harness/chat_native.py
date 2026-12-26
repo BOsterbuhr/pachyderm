@@ -1,0 +1,70 @@
+"""The operator side of the conversation bridge. No native credentials enter model context."""
+from contextlib import closing, contextmanager
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+from tempfile import TemporaryDirectory
+
+from .chat_pps import ChatPPS
+from .chat_store import ChatError
+
+
+def _private(path):
+    info = path.lstat()
+    if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077 and info.st_nlink == 1):
+        raise ChatError("Check ownership and permissions on the private chat profile.")
+    return path.read_bytes()
+
+
+class Sender:
+    """One authenticated private socket, separate from the public Console routes."""
+    def __init__(self, port, key):
+        self.port = port
+        self.key = key
+
+    def post(self, data=None):
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)) as conn:
+            conn.request("POST", "/check" if data is None else "/snapshot", data or b"",
+                         {"X-Pam-Ingress": self.key, "Content-Type": "application/json"})
+            with conn.getresponse() as response:
+                if response.status != 204:
+                    raise ChatError("Console did not accept the chat connection.")
+
+
+@contextmanager
+def native(root, pachd_port, ingress_port):
+    root = Path(root).resolve()
+    cli = root / "bin/pachctl"
+    directory = root / "native/chat"
+    config = json.loads(_private(directory / "config"))
+    context = config["v2"]["contexts"]["pam"]
+    pin = json.loads(_private(root / "native/cluster.json"))
+    key = _private(directory / "ingress").decode()
+    if not (config["v2"]["active_context"] == "pam" and context["project"] == "pam-chat"
+            and pin["namespace"] == "pam-e237-pilot" and context["cluster_deployment_id"] == pin["deployment_id"]
+            and re.fullmatch("[0-9a-f]{64}", key)):
+        raise ChatError("Unexpected pilot or chat project configuration.")
+    sender = Sender(ingress_port, key)
+    sender.post()
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "config"
+        context["pachd_address"] = f"grpc://127.0.0.1:{pachd_port}"
+        path.write_text(json.dumps(config))
+        path.chmod(0o600)
+        try:
+            def read(*args):
+                return subprocess.check_output([str(cli), "--no-color", *args], cwd=temp, timeout=10,
+                                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                               env={"PACH_CONFIG": str(path), "HOME": temp}).decode()
+            info = json.loads(read("inspect", "cluster", "--raw"))
+            if (not all(pin.get(k) and info.get(k) == pin[k] for k in ("id", "deployment_id"))
+                    or not re.match(r'^You are "robot:pam-chat-writer-[0-9a-f]{16}"', read("auth", "whoami"))):
+                raise ChatError("The chat publisher belongs to a different project or cluster.")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ChatError("Could not verify the local chat publisher. Check pachd and the robot credential.") from None
+        yield ChatPPS(cli, path), sender, json.dumps([info["id"], info["deployment_id"]])
