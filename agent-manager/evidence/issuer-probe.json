@@ -1,0 +1,23 @@
+{
+  "audience": "pam-pachd",
+  "denied_per_profile": [
+    "issuer",
+    "audience",
+    "principal",
+    "project",
+    "tenant",
+    "role",
+    "revoked_mapping",
+    "revoked_cursor"
+  ],
+  "issuer": "local-dex",
+  "native_exchange": "id-token",
+  "native_session_ttl_capped": true,
+  "observer_events_per_profile": 8,
+  "original_sessions_replaced": false,
+  "policy_revocation": "temporary copy",
+  "profiles": 2,
+  "schema": 1,
+  "signature": "RS256",
+  "status": "verified"
+}

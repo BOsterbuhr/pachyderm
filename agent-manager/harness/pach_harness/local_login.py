@@ -120,12 +120,17 @@ def _dex_request(context, cookies, url, *, post=None, form=False):
         conn.close()
 
 
-def _callback(url, state):
+def _callback_parameters(url, state):
     _require(url.startswith(_CALLBACK + "?") and re.fullmatch(r"[!-~]{1,4096}", url)
              and "#" not in url, "wrong_callback")
     q = _query(url)
     _require(q.keys() == {"code", "state"} and _ID.fullmatch(q["code"]) and q["state"] == state,
              "callback_mismatch")
+    return q
+
+
+def _callback(url, state):
+    q = _callback_parameters(url, state)
     # A separate connection deliberately carries no cookies, password or auth headers.
     conn = HTTPConnection("127.0.0.1", 30657, timeout=15)
     try:
@@ -138,7 +143,7 @@ def _callback(url, state):
         conn.close()
 
 
-def _browser(url, context, credentials):
+def _browser(url, context, credentials, *, exchange=None):
     cookies = CookieJar()
 
     def request(url, **kwargs):
@@ -164,6 +169,8 @@ def _browser(url, context, credentials):
     approved = False
     for _ in range(4):
         if location.startswith(_CALLBACK + "?"):
+            if exchange is not None:
+                return exchange(_callback_parameters(location, q["state"])["code"])
             return _callback(location, q["state"])
         step = _dex_url(location, "/dex/auth", "/dex/approval")
         params = _query(step)
