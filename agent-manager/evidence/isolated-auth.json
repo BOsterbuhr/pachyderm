@@ -1,0 +1,18 @@
+{
+  "cleanup": "confirmed",
+  "gateway_deployed": false,
+  "image": "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+  "live_cluster": false,
+  "mode": "isolated",
+  "production_authorized": false,
+  "schema": 1,
+  "source": "d272a7043ab89b38f490ad1b5c5f6f6d30b72243",
+  "stage_authorized": false,
+  "status": "verified",
+  "suite_sha256": "42bde7b399acdffea330611723a1dfbeec97b06acc310b533b440af46b5487d0",
+  "tests": [
+    "TestRestrictedFileReader",
+    "TestRestrictedS3FileReader"
+  ],
+  "toolchain": "go1.24.2"
+}
