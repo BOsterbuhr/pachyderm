@@ -3,6 +3,7 @@ package s3
 import (
 	"net/http"
 
+	"github.com/pachyderm/pachyderm/v2/src/auth"
 	"github.com/pachyderm/pachyderm/v2/src/server/pfs"
 	"github.com/pachyderm/s2"
 )
@@ -30,4 +31,16 @@ func maybeNotFoundError(r *http.Request, err error) *s2.Error {
 		return s2.NoSuchKeyError(r)
 	}
 	return s2.InternalError(r, err)
+}
+
+// redactObjectDenial runs at the object boundary. Native authorization errors
+// include the principal and required permissions, and can arrive as either
+// a client error or an InternalError from the branch or file lookup.
+func redactObjectDenial(r *http.Request, retErr *error) {
+	if e, ok := (*retErr).(*s2.Error); ok && e.HTTPStatus != http.StatusInternalServerError {
+		return
+	}
+	if auth.IsErrNotAuthorized(*retErr) {
+		*retErr = s2.AccessDeniedError(r)
+	}
 }
