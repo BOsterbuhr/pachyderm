@@ -228,7 +228,7 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		want := &auth.ErrNotAuthorized{
 			Subject: principal, Resource: branch.Repo.AuthResource(), Required: []auth.Permission{auth.Permission_REPO_WRITE},
 		}
-		if !auth.IsErrNotAuthorized(err) || !strings.Contains(err.Error(), want.Error()) {
+		if !auth.IsErrNotAuthorized(err) || err.Error() != want.Error() {
 			t.Fatal("expected native observer write denial")
 		}
 		checkHead(second, "newer report")
