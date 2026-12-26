@@ -1,4 +1,5 @@
 """Offline B26 exercise using disposable evidence keys and a separate auditor login."""
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import timedelta, timezone
 from hashlib import sha256
@@ -11,8 +12,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from uuid import uuid4
 
+from psycopg.errors import SerializationFailure
+
 from pach_harness.postgres_scale import ReconciliationRequired
-from pach_harness.postgres_settlement import ScaleAuditor, ScaleOutcome, _arguments, read_outcome
+from pach_harness.postgres_settlement import ScaleAuditor, ScaleOutcome, _OBSERVE, _arguments, read_outcome
 from pach_harness.postgres_store import StoreError
 from pach_harness.scale_approval import parse_approval
 from pach_harness.scale_evidence import verified_scale_evidence
@@ -118,8 +121,17 @@ def exercise(connect, host, manager, peer, delivery, proof, public, patch, respo
                 self.inner.commit()
                 raise ConnectionError("synthetic audit acknowledgement loss")
 
-        with check.assertRaises(ReconciliationRequired) as lost:
-            reviewer(Disconnect).observe(delivery, **first)
+        # Even an exact replay from a stale snapshot must serialize with the commit.
+        with closing(connect("shop_auditor")) as stale, stale.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cur.execute("SET LOCAL statement_timeout='10s'")
+            cur.execute("SELECT txid_current_snapshot()")
+            cur.fetchone()
+            with check.assertRaises(ReconciliationRequired) as lost:
+                reviewer(Disconnect).observe(delivery, **first)
+            with check.assertRaises(SerializationFailure):
+                cur.execute(_OBSERVE, _arguments(evidence))
+            stale.rollback()
         check.assertEqual(lost.exception.delivery_id, delivery)
         settled = ScaleOutcome("applied", 200, first["ticket_sha256"], first["audit_sha256"], audit_id)
         check.assertEqual(read_outcome(host().tree.store, reader, delivery), settled)
