@@ -1,6 +1,6 @@
 # B29 dispatch isolation and recovery
 
-**Hold release.** The [local pilot observations](../evidence/native-auth.json) now include mutual TLS for dispatch, native authentication, two Dex accounts, four scoped robot readers and two recovered dispatches. The [six-agent tree](../evidence/native-tree.json) ran with a scripted planner. These are synthetic, unsigned observations. Metadata remained visible to foreign users. Direct mutation denial, independent recovery, real model execution and target effects remain unqualified.
+**Hold release.** The [local pilot observations](../evidence/native-auth.json) now include mutual TLS for dispatch, native authentication, two Dex accounts, four scoped robot readers and two recovered dispatches. The [six-agent tree](../evidence/native-tree.json) ran with a scripted planner. These are synthetic, unsigned observations. Metadata remained visible to foreign users. [Six native write denials](../ops/observer-mutation.md) passed in a fresh project and [two PFS restores](../ops/restore.md) reproduced the original bytes. Whole-cluster recovery, independent model attribution and target effects remain unqualified.
 
 ## Test sequence
 
@@ -30,8 +30,7 @@ Do not rerun.”** The recovery operator must confirm the old writer has
 stopped before reconnecting. Only the authorized manager may
 [reconcile](../harness/pach_harness/completion_journal.py) a matching private
 journal against the original ledger. Never initialize a replacement ledger
-for an existing case. Test independent metadata and chunk restore separately
-under B02.
+for an existing case. Use the B02 rehearsal to verify the PFS data plane. Recover the manager ledger and identity state separately.
 
 Design and market should compare 20 blinded cases against current logs
 with independent change reviewers (M06). Include gaps, revocation and lost

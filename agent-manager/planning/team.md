@@ -82,10 +82,24 @@ Profiles shared work in waves under the four-session limit. Each writer committe
 | documentation_engineer | — | Document [native access](../ops/native-auth.md), cleanup and recovery procedures. |
 | reviewer | — | Check failure handling and recheck explicit denial evidence, worker cleanup, S3 preflight, execution mode and snapshot digests. |
 
+## Local validation and service implementation
+
+The next waves kept four concurrent slots, including the lead. The lead ran the local cluster, VM, isolated database and recovery drills. Each contributor committed their code, fixtures or guidance separately. Related roles shared a worktree in sequence. Direct access to operator credentials remained with the lead.
+
+| Responsibility | Contribution |
+| --- | --- |
+| Release, storage and recovery | [Compare the two source revisions](../ops/baseline.md) and [restore PFS files](../ops/restore.md) in a network-disabled container. |
+| Identity and data access | [Verify 36 native file denials](../ops/observer-access.md) and [six write denials](../ops/observer-mutation.md). Keep metadata visibility separate from access to bytes. |
+| Protocol, QA and backend | Freeze the [v1 contract](../ops/envelopes.md), exercise [one offline scenario](../harness/tests/test_manager_scenario.py), and [reassemble events](../ops/event-ingest.md) against a trusted manifest. |
+| State, agent control and CLI | Rehearse [PostgreSQL](../ops/manager-db.md), enforce [local delegated controls](../ops/run-control.md), and exercise the [mTLS client and listener](../ops/companion.md) across restarts. The stores remain separate. |
+| Harness, OpenShell and PPS | Validate [individual host proposals](../ops/host-step.md), reconcile a [cancelled VM](../ops/cancellation.md) and [verify stopped jobs](../ops/host-readback.md). |
+| PFS and Console | Compare an [ordinary pipeline](../ops/coexist.md) against a separate review. Read two [host checkpoints](../ops/native-auth.md#inspect-the-completed-host-cases) with different users. |
+| Product delivery and assurance | Separate operator observations from [independent review](model-review.md) and the [blinded study](blind-review.md). |
+
 ## Next gate
 
-1. Exercise the [restore procedure](../ops/restore.md) in a separately isolated deployment. Restarting a retained PVC does not establish an independent backup. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before a claim. The successful run mounted only the issuer certificate in pachd.
-2. Verify the issuer lifecycle, metadata visibility and mutation boundary. Preserve the trust mount through upgrades. Keep user and robot credentials outside the model. Existing `repoReader` permissions include pipeline-reader administration.
-3. Exercise live cancellation and orphan reconciliation. The direct macOS microVM driver and the same-node network policy test cover different boundaries. Qualify controller isolation and an unaffected ordinary pipeline before model testing.
-4. Use an approved model for the shortfall and sufficient quota cases. Distinguish a genuine pass from a scripted decision. Remain read-only through B22.
-5. Collect the blinded human results and qualify the full matrix before considering a staging canary. Keep all external writes disabled. Production requires independent evidence and a separate decision.
+1. Integrate run admission with execution, then bind leases, suspension and recovery to the durable manager outbox. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
+2. Close metadata visibility and repoReader administration gaps. Rehearse signing key and certificate rollover. Preserve the issuer trust mount through upgrades. Keep native credentials outside the model.
+3. Test the Kubernetes sandbox controller and cross-node isolation. Repeat the ordinary pipeline comparison with a separate owner. The macOS VM and host-initiated control establish narrower results.
+4. Obtain independently attributable model records for both quota outcomes. Keep external actions disabled. A reported PASS alone cannot authorize a change.
+5. Collect the blinded results and qualify the full matrix before considering a staging canary. Production needs independent evidence and a separate decision.

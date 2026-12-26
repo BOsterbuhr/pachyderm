@@ -1,8 +1,20 @@
 # Pachyderm Agent Manager · integration build
 
-**Open [the review Console](evidence/Pachyderm-Live-Console.html)** in a browser. Select Capacity in the tree to see why the coordinator held CHG-1842. Open an event for the OpenShell receipt, then compare the source report with the output in PFS files and PPS jobs. The example needed 500m CPU and had 400m available. No staging change was attempted.
+**Compare the [400m HOLD](evidence/Host-HOLD-Console.html) and [600m PASS](evidence/Host-PASS-Console.html) reviews.** Select Capacity to see the child’s task, then inspect the coordinator’s public explanation, report reference and PPS job. Two extra replicas require 500m of CPU. The first example is short by 100m. The second leaves 100m free. Neither run deployed anything.
 
-This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShell 0.1.10 on Apple silicon. The harness builds separately from the Pachyderm binaries. Run these commands from the standalone repository root or from the agent-manager directory in the Pachyderm fork. The integration uses real services and a scripted decision source. A separate model-compatible demo in [harness](harness/README.md) uses simulated services. No model API key, payment or remote deployment is needed to inspect the recorded run.
+The first-party Python harness connects to Pachyderm 2.12.2 and OpenShell 0.1.10 on Apple silicon. It builds separately from Pachyderm. Run commands here or from the agent-manager directory in the fork. The [simulated services demo](harness/README.md) remains available without a cluster.
+
+## What ran on the pilot
+
+The [host protocol](ops/host-step.md) presented each actor’s tools to the host model one turn at a time. A coordinator requested a Capacity child and inspected its finding. A fresh VM checked each proposed step. Only the trusted host held credentials and called PFS or PPS. Each review used eight distinct VMs, one versioned report and one job. The [PASS record](evidence/host-pass-checks.json) resumed after turn four without repeating the publication. A new reader [verified the stopped pipelines](ops/host-readback.md).
+
+Both roles came from the same host model session. The operator knew the synthetic cases. There is no independent model identity record. The host checks the verdict against the quota and verifies the lineage of the report. The text of an explanation is still a claim. A PASS grants no authority to act.
+
+| Further check | Recorded result |
+| --- | --- |
+| [Concurrent work](ops/coexist.md) | A separate copy pipeline kept its revision and grants across three jobs. The middle job overlapped a third host review by 1.267 seconds. One operator controlled both projects. |
+| [Cancellation](ops/cancellation.md) | A second broker identified and removed an orphaned VM. Replay was refused. The interrupted result remains unknown. |
+| [Recovery](ops/restore.md) | Two isolated restores reproduced nine files. A copy lacking chunks failed the read check. No identity or scheduler state was recovered. |
 
 ## Native authentication on the pilot
 
@@ -18,9 +30,17 @@ Open the [authenticated run’s redacted Console](evidence/Native-Review-Console
 | Six-agent workflow | One scoped robot ran a scripted 26-turn tree with 26 distinct deleted microVMs. A fresh reader verified the three reports and three jobs after the pipeline stopped. |
 | Dispatch | Two native cases each consumed one delivery and recorded one deleted VM. One survived pod replacements and a full pause. The other recovered a lost release response. |
 
-The [native observations](evidence/native-auth.json) and [native tree](evidence/native-tree.json) are unsigned synthetic samples. The [original signed snapshot](evidence/signed) predates native authentication. The Console at the top of this page displays that original run. The two 22-event reviewer fixtures are separate from the 26-turn checkpoint.
+The [native observations](evidence/native-auth.json) and [native tree](evidence/native-tree.json) are unsigned synthetic samples. The [original signed snapshot](evidence/signed) predates native authentication. The [original Console](evidence/Pachyderm-Live-Console.html) displays that signed run. The two host examples at the top of this page have separate, unsigned records. The two 22-event reviewer fixtures are separate from the 26-turn checkpoint.
 
 **Release remains on hold.** The native `repoReader` role includes pipeline-reader administration. The application limits observer operations, but raw credentials cannot guarantee a read-only interface. The same-node ingress and egress test covers one temporary pod pair. The OpenShell microVM driver ran on the Mac. The Kubernetes sandbox controller and CRD remain absent. No external action or customer data was used.
+
+[Direct permission checks](ops/observer-access.md) found 36 denied file reads across nine native file references. In a [fresh write test](ops/observer-mutation.md) both the project viewer and the peer were denied repository creation and PFS and S3 writes. A temporary writer verified both write paths. No repository roles were granted to the two observers.
+
+## Local manager interfaces
+
+- [Companion CLI](ops/companion.md) submits, inspects, suspends and exports runs over loopback mTLS. A pending export leaves no file. Completed summaries are unsigned.
+- [Run control](ops/run-control.md) stores revision pins, delegated scopes, leases and budgets in a local SQLite database. [PostgreSQL migrations](ops/manager-db.md) passed an isolated database exercise. The live dispatch path has not switched stores.
+- [Manager v1](ops/envelopes.md) supplies the typed client and compatibility fixtures. The step binding uses the simulation adapter. [Event reconstruction](ops/event-ingest.md) verifies scoped deliveries against a trusted manifest. These interfaces still need one deployed execution path.
 
 ## Authenticated worker dispatch
 
@@ -112,6 +132,6 @@ The chart alone starts without native authentication. Follow [fresh activation](
 
 ## Engineering status
 
-[The 41-ticket tracker](planning/backlog.csv) retains the owners, prerequisites, observed results and acceptance checks. The [team handoff](planning/team.md) groups the work by specialty. Run the [release check](ops/production-decision.md) for current counts and outstanding evidence. Only B18 and B19 meet their scoped synthetic pilot checks.
+[The 41-ticket tracker](planning/backlog.csv) retains the owners, prerequisites, observed results and acceptance checks. The [team handoff](planning/team.md) groups the work by specialty. Run the [release check](ops/production-decision.md) for current counts and outstanding evidence. Six tickets meet their scoped pilot checks. B02 covers PFS restore, B05 the API contract, B10 the offline regression scenario, B14 the local mTLS CLI and B18–B19 the native worker handoff. The [baseline comparison](ops/baseline.md) identifies the actual release and fork differences.
 
-The next live gates cover independent data restoration, identity and mutation controls, sandbox isolation and cancellation. An approved model must exercise both quota outcomes. The [human comparison](planning/blind-review.md) still needs reviewers. The [staging gateway](ops/stage-gateway.md) is a simulation. Neither staging nor production is authorized.
+The next gates cover manager integration, issuer rotation, metadata isolation, controller isolation, and an [independently attributed review](planning/model-review.md) with a separately owned pipeline. The [human comparison](planning/blind-review.md) still needs reviewers. The [staging gateway](ops/stage-gateway.md) is a simulation. Neither staging nor production is authorized.

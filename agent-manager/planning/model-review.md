@@ -6,6 +6,8 @@ proposed steps. The host controlled tools and credentials. The CLI used no
 inference API key and cannot attest who authored a proposal. The cases were
 known in advance. Neither outcome grants deployment authority.
 
+The [400m](../evidence/host-hold-checks.json) and [600m](../evidence/host-pass-checks.json) records include stopped-job readback and assigned, foreign and revoked Console checks. A [write test](../ops/observer-mutation.md) used a separate fresh project. A third 400m review overlapped [one ordinary job](../ops/coexist.md) under the same operator. Leave the independent checks below open.
+
 ## Verify each review
 
 - [ ] Record the build, deployment, project, run, model version if known and
