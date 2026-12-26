@@ -114,6 +114,16 @@ func TestRestrictedFileReader(t *testing.T) {
 		}
 		_, err := c.PfsAPIClient.InspectProject(c.Ctx(), &pfs.InspectProjectRequest{Project: client.NewProject(project)})
 		inspect("project", projectVisible, err)
+		// pachctl uses V2. A hidden project and an unknown name must return
+		// the same public error, without project defaults or a name hint.
+		for _, name := range []string{project, "pam-missing"} {
+			info, err := c.PfsAPIClient.InspectProjectV2(c.Ctx(), &pfs.InspectProjectV2Request{Project: client.NewProject(name)})
+			visible := name == project && projectVisible
+			inspect("project", visible, err)
+			if visible && info.GetInfo().GetProject().GetName() != project || !visible && info != nil {
+				t.Fatal("unexpected project v2 response")
+			}
+		}
 		_, err = c.PfsAPIClient.InspectRepo(c.Ctx(), &pfs.InspectRepoRequest{Repo: client.NewRepo(project, repo)})
 		inspect("repo", repoVisible, err)
 		projects, err := c.ListProject()
@@ -132,8 +142,6 @@ func TestRestrictedFileReader(t *testing.T) {
 	metadata(peer, false, false)
 	metadata(viewer, true, true)
 	metadata(reader, false, true)
-	perms, err := reader.GetPermissions(reader.Ctx(), &auth.GetPermissionsRequest{Resource: rr})
-	check("reader permissions", err)
 	want := []auth.Permission{
 		auth.Permission_REPO_READ,
 		auth.Permission_REPO_INSPECT_COMMIT,
@@ -143,10 +151,16 @@ func TestRestrictedFileReader(t *testing.T) {
 		auth.Permission_REPO_INSPECT_FILE,
 	}
 	slices.Sort(want)
-	slices.Sort(perms.Permissions)
-	if !slices.Equal(perms.Roles, []string{auth.RepoFileReaderRole}) || !slices.Equal(perms.Permissions, want) {
-		t.Fatal("unexpected file-reader grant")
+	readerPermissions := func() {
+		t.Helper()
+		perms, err := reader.GetPermissions(reader.Ctx(), &auth.GetPermissionsRequest{Resource: rr})
+		check("reader permissions", err)
+		slices.Sort(perms.Permissions)
+		if !slices.Equal(perms.Roles, []string{auth.RepoFileReaderRole}) || !slices.Equal(perms.Permissions, want) {
+			t.Fatal("unexpected file-reader grant")
+		}
 	}
+	readerPermissions()
 	read := func(c *client.APIClient, allowed bool) {
 		t.Helper()
 		var got bytes.Buffer
@@ -179,6 +193,24 @@ func TestRestrictedFileReader(t *testing.T) {
 	metadata(viewer, true, true)
 	read(viewer, false)
 	grant("reader", rr)
+	metadata(reader, false, false)
+	read(reader, false)
+
+	// Keep the group grant intact. Only membership changes on this same
+	// authenticated reader session, after its direct grant has been removed.
+	const group = auth.GroupPrefix + "report-readers"
+	check("grant group file access", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, group, []string{auth.RepoFileReaderRole}))
+	setGroups := func(groups ...string) {
+		t.Helper()
+		_, err := root.SetGroupsForUser(root.Ctx(), &auth.SetGroupsForUserRequest{Username: auth.RobotPrefix + "reader", Groups: groups})
+		check("change reader membership", err)
+	}
+	read(reader, false)
+	setGroups(group)
+	readerPermissions()
+	metadata(reader, false, true)
+	read(reader, true)
+	setGroups()
 	metadata(reader, false, false)
 	read(reader, false)
 	grant("reader", rr, auth.RepoFileReaderRole)
