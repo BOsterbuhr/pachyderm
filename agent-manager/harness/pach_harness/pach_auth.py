@@ -36,6 +36,10 @@ class Blocked(RuntimeError):
     """A fixed reason code safe for the operator report."""
 
 
+class MetadataDenied(Blocked):
+    """Exact public inspection denial emitted by the metadata-restricted fork."""
+
+
 def _require(condition, reason):
     if not condition:
         raise Blocked(reason)
@@ -99,6 +103,14 @@ def _read(cli, *args, token=None):
                                  b"error: no authentication metadata (try logging in)\n"):
                 return
         raise Blocked("anonymous_check_failed")
+    # Only authenticated inspect calls can supply an explicit metadata denial.
+    # Unknown names, transport failures and inaccessible file contents are distinct.
+    if (token and result.returncode == 1 and not result.stdout and len(args) >= 4
+            and args[0] == "inspect" and args[1] in ("project", "repo") and args[-1] == "--raw"):
+        detail = args[1].encode() + b" metadata access denied\n"
+        if result.stderr in (b"error: " + detail,
+                             b"error: rpc error: code = PermissionDenied desc = " + detail):
+            raise MetadataDenied("metadata_denied")
     _require(result.returncode == 0, "pachctl_failed")
     return result.stdout.decode()
 

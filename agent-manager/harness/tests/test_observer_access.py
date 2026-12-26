@@ -12,6 +12,25 @@ from unittest.mock import patch
 from pach_harness import observer_access as audit
 
 
+class PublicDenialTests(unittest.TestCase):
+    def test_only_exact_caller_resource_and_status_count(self):
+        denied = b"error: project metadata access denied\n"
+        with patch.object(audit.auth.subprocess, "run") as run:
+            for code, out, error, token, kind, accepted in (
+                    (1, b"", denied, "session", "project", True),
+                    (1, b"", b"error: rpc error: code = PermissionDenied desc = repo metadata access denied\n",
+                     "session", "repo", True),
+                    (1, b"", denied, None, "project", False),
+                    (1, b"", denied, "session", "repo", False),
+                    (1, b"data", denied, "session", "project", False),
+                    (1, b"", denied + b"extra", "session", "project", False),
+                    (2, b"", denied, "session", "project", False)):
+                run.return_value = subprocess.CompletedProcess([], code, out, error)
+                with self.assertRaises(audit.auth.Blocked) as failure:
+                    audit.auth._read("pachctl", "inspect", kind, "sample", "--raw", token=token)
+                self.assertIs(isinstance(failure.exception, audit.auth.MetadataDenied), accepted)
+
+
 TOKENS = {"reviewer": "a" * 32, "peer": "b" * 32}
 EMPTY = "Roles: []\nPermissions: []\n"
 VIEWER = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
@@ -128,6 +147,50 @@ class ObserverAccessTests(unittest.TestCase):
         self.assertEqual(self.files.call_count, 20)
         checks = [c for c in self.read.call_args_list if c.args[1:3] == ("auth", "check")]
         self.assertEqual(len(checks), 12)
+
+    def hidden(self, cli, *args, token=None):
+        if token == TOKENS["peer"]:
+            if args[:2] in (("inspect", "project"), ("inspect", "repo")):
+                raise audit.auth.MetadataDenied("metadata_denied")
+            project = dict(name=audit.native_review.SCOPES["peer"][1])
+            if args == ("list", "project", "--raw"):
+                return json.dumps(dict(project=project))
+            if args == ("list", "repo", "--all-projects", "--raw"):
+                return json.dumps(dict(repo=dict(project=project, name="review-notes", type="user")))
+            if args == ("list", "repo", "--project", audit._PROJECT, "--raw"):
+                return ""
+        return self.pachctl(cli, *args, token=token)
+
+    def test_strict_requires_denied_inspection_and_filtered_catalogs(self):
+        with self.assertRaisesRegex(audit.auth.Blocked, "foreign_metadata_visible"):
+            audit.check(self.root, require_hidden=True)
+        self.read.side_effect = self.hidden
+        result = audit.check(self.root, require_hidden=True)
+        self.assertIs(result["foreign_metadata_visible"], False)
+        self.assertEqual(len(result["checks"][1]["tree_reads"]), 9)
+        self.assertEqual(result["schema"], 2)
+
+    def test_strict_incomplete_evidence_cannot_pass(self):
+        for command, result in (
+                (("inspect", "project"), audit.auth.Blocked("pachctl_failed")),
+                (("inspect", "repo"), "{}"),
+                (("list", "project"), ""),
+                (("list", "project"), self.hidden(None, "list", "project", "--raw", token=TOKENS["peer"])
+                 + json.dumps(dict(project=dict(name=audit._PROJECT)))),
+                (("list", "repo", "--all-projects"),
+                 self.hidden(None, "list", "repo", "--all-projects", "--raw", token=TOKENS["peer"])
+                 + json.dumps(dict(repo=dict(project=dict(name=audit._PROJECT), name="tasks", type="user")))),
+                (("list", "repo", "--all-projects"), ""),
+                (("list", "repo", "--project"), "{}")):
+            def read(cli, *args, token=None):
+                if token == TOKENS["peer"] and args[:len(command)] == command:
+                    if isinstance(result, Exception):
+                        raise result
+                    return result
+                return self.hidden(cli, *args, token=token)
+            self.read.side_effect = read
+            with self.subTest(command=command), self.assertRaises(audit.auth.Blocked):
+                audit.check(self.root, require_hidden=True)
 
     def test_implicit_pipeline_administration_or_unexpected_grants_block(self):
         for self.repo in ("Roles: [repoReader]\nPermissions: [REPO_ADD_PIPELINE_READER]\n",
