@@ -9,7 +9,7 @@ import {
 import {CHAT_PROJECT} from '@dash-frontend/views/Project/constants/projectPaths';
 import {
   fileBrowserRoute,
-  logsViewerJobRoute,
+  jobRoute,
   pipelineRoute,
 } from '@dash-frontend/views/Project/utils/routes';
 
@@ -39,13 +39,17 @@ const NativeLinks = ({turn, id}: {turn: ConversationTurn; id: string}) => {
         {pipelineId}
       </Link>
       {native.job && /^[0-9a-f]{32}$/.test(native.job) && (
+        // Completed jobs survive scale-down even when the worker logs do not.
         <Link
-          to={logsViewerJobRoute(
-            {projectId, pipelineId, jobId: native.job},
-            false,
-          )}
+          to={
+            jobRoute({projectId}, false) +
+            new URLSearchParams({
+              selectedJobs: native.job,
+              pipelineStep: pipelineId,
+            })
+          }
         >
-          Job {native.job.slice(0, 8)}
+          Job {native.job.slice(0, 8)} · Subjobs
         </Link>
       )}
       {native.repo === 'in-' + id.slice(0, 16) &&

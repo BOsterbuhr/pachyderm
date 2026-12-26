@@ -142,13 +142,12 @@ describe('conversation DAG', () => {
       'href',
       '/lineage/pam-chat/pipelines/' + native.pipeline,
     );
-    expect(link(/Job/)).toHaveAttribute(
+    expect(link(/Job cccccccc · Subjobs/)).toHaveAttribute(
       'href',
-      '/project/pam-chat/jobs/' +
+      '/project/pam-chat/jobs/subjobs?selectedJobs=' +
         native.job +
-        '/pipeline/' +
-        native.pipeline +
-        '/logs',
+        '&pipelineStep=' +
+        native.pipeline,
     );
     expect(link(/turn.json/)).toHaveAttribute(
       'href',
