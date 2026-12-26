@@ -10,6 +10,7 @@ import express, {Express, urlencoded, json} from 'express';
 
 import log from '@dash-backend/lib/log';
 
+import {agentReview} from './handlers/handleAgentReview';
 import {
   exchangeCode,
   getAuthAccount,
@@ -84,6 +85,7 @@ const createServer = () => {
   }
 
   const app = express();
+  app.use('/agent-manager', agentReview);
   app.use(json({limit: '500kb'}));
   app.use(urlencoded({extended: true}));
   app.use(cookieParser());
