@@ -50,8 +50,11 @@ CREATE TABLE pam.tree_nodes (
     run_id uuid NOT NULL,
     parent_id uuid,
     lineage uuid[] NOT NULL CHECK (cardinality(lineage)>0 AND lineage[cardinality(lineage)]=run_id),
-    paused boolean NOT NULL DEFAULT false,
-    epoch bigint NOT NULL DEFAULT 0,
+    -- Separate root write contention from the approval epoch. A sibling's
+    -- valid authorization must survive holds outside its own ancestry.
+    generation bigint NOT NULL DEFAULT 0,
+    epoch_id uuid NOT NULL DEFAULT gen_random_uuid() CHECK (epoch_id<>'00000000-0000-0000-0000-000000000000'),
+    hold_id uuid CHECK (hold_id<>'00000000-0000-0000-0000-000000000000'),
     PRIMARY KEY (tenant_id,run_id),
     FOREIGN KEY (tenant_id,run_id) REFERENCES pam.runs,
     FOREIGN KEY (tenant_id,parent_id) REFERENCES pam.tree_nodes
@@ -63,6 +66,7 @@ CREATE TABLE pam.tree_grants (
     call_id uuid NOT NULL,
     request_sha256 pam.sha256 NOT NULL,
     approval_id uuid NOT NULL,
+    epoch_id uuid NOT NULL,
     PRIMARY KEY (tenant_id,run_id,call_id),
     UNIQUE (tenant_id,approval_id),
     FOREIGN KEY (tenant_id,run_id) REFERENCES pam.tree_nodes
@@ -72,6 +76,8 @@ CREATE TABLE pam.tree_holds (
     run_id uuid NOT NULL,
     seq bigint GENERATED ALWAYS AS IDENTITY,
     paused boolean NOT NULL,
+    hold_id uuid NOT NULL,
+    epoch_id uuid NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id,seq),
     FOREIGN KEY (tenant_id,run_id) REFERENCES pam.tree_nodes
@@ -98,9 +104,9 @@ BEGIN
         PERFORM 1 FROM pam.tree_nodes WHERE tenant_id=scope AND run_id=route[1]
           FOR NO KEY UPDATE NOWAIT;
     END IF;
-    UPDATE pam.tree_nodes SET epoch=epoch+1 WHERE tenant_id=scope AND run_id=route[1];
+    UPDATE pam.tree_nodes SET generation=generation+1 WHERE tenant_id=scope AND run_id=route[1];
     IF NOT FOUND OR (require_active AND EXISTS (
-        SELECT FROM pam.tree_nodes WHERE tenant_id=scope AND run_id=ANY(route) AND paused
+        SELECT FROM pam.tree_nodes WHERE tenant_id=scope AND run_id=ANY(route) AND hold_id IS NOT NULL
     )) THEN
         RAISE NO_DATA_FOUND;
     END IF;
@@ -144,9 +150,25 @@ BEGIN
     RETURN result;
 END $$;
 
+-- Snapshot only. An inherited hold blocks work but is never a local resume token.
+CREATE FUNCTION pam.tree_status(run_key uuid)
+RETURNS TABLE(epoch_id uuid, hold_id uuid, blocked boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    tenant text := pam.startup(2);
+BEGIN
+    RETURN QUERY SELECT n.epoch_id,n.hold_id,EXISTS (
+        SELECT FROM pam.tree_nodes a
+          WHERE a.tenant_id=tenant AND a.run_id=ANY(n.lineage) AND a.hold_id IS NOT NULL
+    ) FROM pam.tree_nodes n WHERE n.tenant_id=tenant AND n.run_id=run_key;
+    IF NOT FOUND THEN RAISE NO_DATA_FOUND; END IF;
+END $$;
+
 -- The host revalidates identity, expiry and approval of the canonical request.
+-- It must carry the epoch captured at approval, never refresh it on retry.
 -- This transaction spends its tenant-scoped reference once and binds the call.
-CREATE FUNCTION pam.tree_authorize(run_key uuid, call_key uuid, digest pam.sha256, approval uuid)
+CREATE FUNCTION pam.tree_authorize(run_key uuid, call_key uuid, digest pam.sha256,
+                                   approval uuid, expected_epoch uuid)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     tenant text := pam.startup(2);
@@ -154,15 +176,19 @@ DECLARE
 BEGIN
     IF call_key IS NULL OR digest IS NULL OR approval IS NULL THEN RAISE NO_DATA_FOUND; END IF;
     PERFORM pam.tree_touch(tenant,run_key,true,false);
-    INSERT INTO pam.tree_grants (tenant_id,run_id,call_id,request_sha256,approval_id)
-      VALUES (tenant,run_key,call_key,digest,approval) ON CONFLICT DO NOTHING;
+    PERFORM 1 FROM pam.tree_nodes
+      WHERE tenant_id=tenant AND run_id=run_key AND epoch_id=expected_epoch;
+    IF NOT FOUND THEN RAISE NO_DATA_FOUND; END IF;
+    INSERT INTO pam.tree_grants (tenant_id,run_id,call_id,request_sha256,approval_id,epoch_id)
+      VALUES (tenant,run_key,call_key,digest,approval,expected_epoch) ON CONFLICT DO NOTHING;
     IF FOUND THEN
         RETURN pam.enqueue(run_key,call_key,digest);
     END IF;
     SELECT o.delivery_id INTO STRICT result FROM pam.tree_grants g
       JOIN pam.outbox o USING (tenant_id,run_id,call_id,request_sha256)
       WHERE g.tenant_id=tenant AND g.run_id=run_key AND g.call_id=call_key
-        AND g.request_sha256=digest AND g.approval_id=approval AND o.state<>'revoked';
+        AND g.request_sha256=digest AND g.approval_id=approval AND g.epoch_id=expected_epoch
+        AND o.state<>'revoked';
     RETURN result;
 END $$;
 
@@ -181,8 +207,10 @@ BEGIN
         RETURN NEW;
     END IF;
     IF NOT EXISTS (
-        SELECT FROM pam.tree_grants WHERE tenant_id=NEW.tenant_id AND run_id=NEW.run_id
-          AND call_id=NEW.call_id AND request_sha256=NEW.request_sha256
+        SELECT FROM pam.tree_grants g JOIN pam.tree_nodes n USING (tenant_id,run_id)
+          WHERE g.tenant_id=NEW.tenant_id AND g.run_id=NEW.run_id
+            AND g.call_id=NEW.call_id AND g.request_sha256=NEW.request_sha256
+            AND (NEW.state NOT IN ('queued','leased','in_flight') OR g.epoch_id=n.epoch_id)
     ) THEN
         RAISE NO_DATA_FOUND;
     END IF;
@@ -201,19 +229,30 @@ END $$;
 CREATE TRIGGER guard_tree BEFORE INSERT OR UPDATE ON pam.outbox
 FOR EACH ROW EXECUTE FUNCTION pam.guard_tree();
 
-CREATE FUNCTION pam.tree_pause(run_key uuid, paused boolean)
+CREATE FUNCTION pam.tree_pause(run_key uuid, paused boolean, expected_hold uuid DEFAULT NULL)
 RETURNS TABLE(run_id uuid, delivery_id uuid, state text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     tenant text := pam.startup(2);
     route uuid[];
+    local_hold uuid;
 BEGIN
-    IF paused IS NULL THEN RAISE NO_DATA_FOUND; END IF;
+    IF paused IS NULL OR paused<>(expected_hold IS NULL) THEN RAISE NO_DATA_FOUND; END IF;
     route := pam.tree_touch(tenant,run_key,false,false);
-    UPDATE pam.tree_nodes n SET paused=tree_pause.paused
-      WHERE n.tenant_id=tenant AND n.run_id=run_key AND n.paused<>tree_pause.paused;
-    IF FOUND THEN
-        INSERT INTO pam.tree_holds (tenant_id,run_id,paused) VALUES (tenant,run_key,tree_pause.paused);
+    SELECT n.hold_id INTO STRICT local_hold FROM pam.tree_nodes n
+      WHERE n.tenant_id=tenant AND n.run_id=run_key;
+    IF NOT paused AND expected_hold IS DISTINCT FROM local_hold THEN RAISE NO_DATA_FOUND; END IF;
+    IF NOT paused OR local_hold IS NULL THEN
+        -- One new epoch per node, including nested holds. Keep other local
+        -- holds intact and preserve the consumed ID on the resume event.
+        local_hold := coalesce(local_hold,gen_random_uuid());
+        UPDATE pam.tree_nodes n SET epoch_id=gen_random_uuid(),
+            hold_id=CASE WHEN n.run_id<>run_key THEN n.hold_id
+                         WHEN tree_pause.paused THEN local_hold END
+          WHERE n.tenant_id=tenant AND n.lineage[1]=route[1] AND run_key=ANY(n.lineage);
+        INSERT INTO pam.tree_holds (tenant_id,run_id,paused,hold_id,epoch_id)
+          SELECT tenant,run_key,tree_pause.paused,local_hold,n.epoch_id FROM pam.tree_nodes n
+            WHERE n.tenant_id=tenant AND n.run_id=run_key;
     END IF;
     IF paused THEN
         -- The v2 event trigger records each terminal revocation. The existing
@@ -232,5 +271,6 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION pam.tree_open(uuid,text,pam.sha256,uuid),
-    pam.tree_authorize(uuid,uuid,pam.sha256,uuid), pam.tree_pause(uuid,boolean) TO pam_runtime;
+    pam.tree_status(uuid), pam.tree_authorize(uuid,uuid,pam.sha256,uuid,uuid),
+    pam.tree_pause(uuid,boolean,uuid) TO pam_runtime;
 COMMIT;
