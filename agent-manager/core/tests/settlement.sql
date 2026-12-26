@@ -13,6 +13,8 @@ BEGIN
        OR has_schema_privilege(reviewer,'pam','CREATE')
        OR NOT has_function_privilege(session_user,'pam.scale_outcome(uuid)','EXECUTE')
        OR EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace='pam'::regnamespace
+                    AND p.proname='scale_observe' AND (p.pronargs<>17 OR p.pronargdefaults<>0))
+       OR EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace='pam'::regnamespace
                     AND has_function_privilege(reviewer,p.oid,'EXECUTE')<>(p.proname='scale_observe'))
        OR EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='pam'::regnamespace AND c.relkind='r'
                     AND has_table_privilege(reviewer,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))
@@ -20,7 +22,8 @@ BEGIN
 
     BEGIN
         PERFORM pam.scale_observe(gen_random_uuid(),gen_random_uuid(),'pam-review',pin,pin,pin,pin,
-                                  gen_random_uuid(),200,now(),now(),now());
+                                  gen_random_uuid(),200,now(),now(),now(),
+                                  gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),0,1);
         RAISE EXCEPTION 'manager observed its own attempt';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;

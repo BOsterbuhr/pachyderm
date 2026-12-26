@@ -46,6 +46,7 @@ CREATE TABLE pam.scale_observations (
     delivery_id uuid NOT NULL,
     reviewer_oid oid NOT NULL REFERENCES pam.scale_reviewer(reviewer_oid),
     start_seq bigint NOT NULL,
+    issued_unix bigint NOT NULL,
     ticket_pin pam.sha256 NOT NULL,
     audit_pin pam.sha256 NOT NULL,
     event_id uuid NOT NULL,
@@ -54,7 +55,7 @@ CREATE TABLE pam.scale_observations (
     response_time timestamptz NOT NULL,
     window_end timestamptz NOT NULL,
     observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (tenant_id,delivery_id,ticket_pin,audit_pin,event_id,response,
+    PRIMARY KEY (tenant_id,delivery_id,issued_unix,ticket_pin,audit_pin,event_id,response,
                  window_start,response_time,window_end),
     FOREIGN KEY (tenant_id,delivery_id) REFERENCES pam.scale_bindings
 );
@@ -80,7 +81,8 @@ $$;
 CREATE FUNCTION pam.scale_observe(
     delivery uuid, run_key uuid, project_name text, revision pam.sha256, digest pam.sha256,
     ticket_pin pam.sha256, audit_pin pam.sha256, event_id uuid, response integer,
-    window_start timestamptz, response_time timestamptz, window_end timestamptz
+    window_start timestamptz, response_time timestamptz, window_end timestamptz,
+    signed_call uuid, signed_approval uuid, signed_epoch uuid, signed_issued bigint, signed_expires bigint
 ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     reviewer oid;
@@ -93,25 +95,35 @@ BEGIN
     UPDATE pam.scale_reviewer SET generation=generation+1 WHERE reviewer_oid=reviewer;
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
 
+    -- The historical grant survives later suspension and approval epoch changes.
+    -- Numeric subtraction also handles untrusted bigint extremes without overflow.
+    IF signed_issued IS NULL OR signed_expires IS NULL OR signed_issued<0
+       OR signed_expires>253402300799
+       OR signed_expires::numeric - signed_issued::numeric NOT BETWEEN 1 AND 300
+    THEN RAISE NO_DATA_FOUND; END IF;
     SELECT e.seq INTO STRICT begun FROM pam.scale_bindings b
       JOIN pam.outbox o USING (tenant_id,delivery_id,call_id,request_sha256)
+      JOIN pam.tree_grants g ON g.tenant_id=o.tenant_id AND g.run_id=o.run_id
+                             AND g.call_id=o.call_id AND g.request_sha256=o.request_sha256
       JOIN pam.runs r ON r.tenant_id=o.tenant_id AND r.run_id=o.run_id
       JOIN pam.events e ON e.tenant_id=o.tenant_id AND e.delivery_id=o.delivery_id
                         AND e.fence=o.fence AND e.holder=o.holder AND e.expires_at=o.expires_at
                         AND e.state='in_flight'
      WHERE b.tenant_id='shop' AND b.delivery_id=delivery AND b.request_sha256=digest
+       AND b.call_id=signed_call AND b.expires_unix=signed_expires
+       AND g.approval_id=signed_approval AND g.epoch_id=signed_epoch
        AND o.state='unknown' AND r.run_id=run_key AND r.project=project_name
        AND r.request_sha256=revision AND ticket_pin IS NOT NULL AND audit_pin IS NOT NULL
        AND event_id<>'00000000-0000-0000-0000-000000000000' AND response IN (200,409,429)
        AND isfinite(window_start) AND isfinite(window_end) AND isfinite(response_time)
-       AND extract(epoch FROM e.recorded_at)<b.expires_unix
+       AND signed_issued<=extract(epoch FROM e.recorded_at) AND extract(epoch FROM e.recorded_at)<signed_expires
        AND window_start<=e.recorded_at AND e.recorded_at<=response_time
        AND response_time<window_end AND window_end<=clock_timestamp();
 
     INSERT INTO pam.scale_observations
-        (tenant_id,delivery_id,reviewer_oid,start_seq,ticket_pin,audit_pin,event_id,response,
+        (tenant_id,delivery_id,reviewer_oid,start_seq,issued_unix,ticket_pin,audit_pin,event_id,response,
          window_start,response_time,window_end)
-      VALUES ('shop',delivery,reviewer,begun,ticket_pin,audit_pin,event_id,response,
+      VALUES ('shop',delivery,reviewer,begun,signed_issued,ticket_pin,audit_pin,event_id,response,
               window_start,response_time,window_end) ON CONFLICT DO NOTHING;
     RETURN (SELECT outcome FROM pam.review_result(delivery));
 END $$;
@@ -135,6 +147,7 @@ END $$;
 
 GRANT USAGE ON SCHEMA pam TO shop_auditor;
 GRANT EXECUTE ON FUNCTION pam.scale_observe(uuid,uuid,text,pam.sha256,pam.sha256,pam.sha256,
-    pam.sha256,uuid,integer,timestamptz,timestamptz,timestamptz) TO shop_auditor;
+    pam.sha256,uuid,integer,timestamptz,timestamptz,timestamptz,uuid,uuid,uuid,bigint,bigint)
+    TO shop_auditor;
 GRANT EXECUTE ON FUNCTION pam.scale_outcome(uuid) TO pam_runtime;
 COMMIT;
