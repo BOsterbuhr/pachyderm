@@ -1,8 +1,10 @@
-"""Trusted local driver for one fixed native transform per conversation.
+"""Trusted driver for a graph of immutable, data-only native agent transforms.
 
 The PFS file is data only. Neither the model nor the sandbox controls a command,
 image, resource name, endpoint or Pachyderm credential. Chat is a single writer.
 """
+from base64 import b64encode
+from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from .models import parse_json
+from .chat_graph import agent_names, graph
 
 
 _PROJECT = "pam-chat"
@@ -89,7 +92,7 @@ class ChatPPS:
         try:
             with TemporaryDirectory() as home:
                 return subprocess.run(cmd, input=data, cwd=home, capture_output=True, check=True,
-                                      timeout=120 if args[:2] == ("wait", "job") else 20,
+                                      timeout=180 if args[:2] == ("wait", "job") else 20,
                                       env={"HOME": home, "PACH_CONFIG": str(self._config)}).stdout
         except (OSError, subprocess.SubprocessError):
             raise PipelineError("Pachyderm operation unavailable. Check the chat publisher and project.") from None
@@ -102,31 +105,6 @@ class ChatPPS:
                and _json(info.get("effective_spec_json")) == spec,
                "Conversation pipeline is stopped or its definition has changed.")
         return _identity(info.get("spec_commit"), name, "spec")
-
-    def _prepare(self, spec):
-        repo, pipeline = spec["input"]["pfs"]["repo"], spec["pipeline"]["name"]
-        existing = set()
-        for row in _objects(self._call("list", "repo", "--raw")):
-            ref = row.get("repo")
-            _check(type(ref) is dict)
-            name = ref.get("name")
-            if name in (repo, pipeline):
-                grants = row.get("auth_info") or {}
-                _check(ref == _repo(name) and name not in existing and type(grants) is dict
-                       and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
-                       and (name != repo or row.get("description") == spec["description"]),
-                       "Conversation repository ownership or identity changed.")
-                existing.add(name)
-        _check(not existing or existing == {repo, pipeline},
-               "Incomplete conversation setup. Inspect the conversation repositories.")
-        if not existing:
-            self._call("create", "repo", repo, "--description", spec["description"])
-            data = json.dumps(spec).encode()
-            create = ("create", "pipeline", "--file", "-")
-            _check(_json(self._call(*create, "--dry-run", "--raw", data=data)) == spec,
-                   "Unexpected conversation pipeline defaults.")
-            self._call(*create, data=data)
-        return self._revision(spec)
 
     def _existing(self, repo, tid, revision):
         # Pin prior input commits to the same revision. Never write again after an
@@ -148,54 +126,179 @@ class ChatPPS:
         _check(_identity(info.get("commit"), repo) == commit and info.get("finished") and not info.get("error"))
         return info
 
-    def _verify(self, spec, revision, commit, payload):
-        repo, name = spec["input"]["pfs"]["repo"], spec["pipeline"]["name"]
-        self._finished(repo, commit)
-        _check(self._call("get", "file", f"{repo}@{commit}:{_PATH}") == payload)
+    def _verify_job(self, spec, revision, commit):
+        name = spec["pipeline"]["name"]
         job = _json(self._call("wait", "job", f"{name}@{commit}", "--raw"))
-        expected = dict(project=_PROJECT, repo=repo, repo_type="user", name="turns",
-                        branch="master", glob=_PATH, commit=commit)
+        inputs = spec["input"].get("cross", [spec["input"]])
+        expected = []
+        for item in inputs:
+            pfs = item["pfs"]
+            expected.append(dict(pfs=dict(project=_PROJECT, repo=pfs["repo"], repo_type="user",
+                                          name=pfs["name"], branch="master", glob=pfs["glob"], commit=commit)))
         details = job.get("details")
         _check(job.get("job") == dict(id=commit, pipeline=spec["pipeline"])
                and job.get("state") == "JOB_SUCCESS" and job.get("finished") and job.get("pipeline_version") == "1"
                and job.get("data_processed") == job.get("data_total") == "1"
                and all(job.get(k, "0") == "0" for k in ("data_failed", "data_skipped", "data_recovered"))
                and _identity(job.get("output_commit"), name) == commit and type(details) is dict
-               and details.get("input") == {"pfs": expected})
+               and details.get("input") == (expected[0] if len(expected) == 1 else {"cross": expected}))
         parents = self._finished(name, commit).get("direct_provenance")
-        _check(type(parents) is list and len(parents) == 2 and all(type(row) is dict for row in parents))
-        _check(any(p.get("repo") == _repo(repo) and p.get("id") == commit for p in parents)
-               and any(p.get("repo") == _repo(name, "spec") and p.get("id") == revision for p in parents))
-        _check(self._call("get", "file", f"{name}@{commit}:{_PATH}") == payload)
-        digest = self._call("get", "file", f"{name}@{commit}:/digest.txt")
-        _check(digest == (sha256(payload).hexdigest() + "  turn.json\n").encode()
-               and self._revision(spec) == revision)
+        required = [dict(repo=_repo(i["pfs"]["repo"]), id=commit) for i in inputs]
+        required.append(dict(repo=_repo(name, "spec"), id=revision))
+        _check(type(parents) is list and len(parents) == len(required)
+               and all(type(p) is dict for p in parents)
+               and all(any(p.get("repo") == row["repo"] and p.get("id") == row["id"] for p in parents)
+                       for row in required))
+
+    def _prepare(self, repo, description, specs, progress):
+        existing = set()
+        wanted = {repo} | {s["pipeline"]["name"] for s in specs.values()}
+        for row in _objects(self._call("list", "repo", "--raw")):
+            ref = row.get("repo")
+            _check(type(ref) is dict)
+            name = ref.get("name")
+            _check(type(name) is str)
+            if name in wanted:
+                grants = row.get("auth_info") or {}
+                _check(ref == _repo(name) and name not in existing and type(grants) is dict
+                       and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
+                       and (name != repo or row.get("description") == description),
+                       "Agent repository ownership or identity changed.")
+                existing.add(name)
+        _check(not existing or existing == wanted, "Incomplete agent graph. Inspect the conversation repositories.")
+        if not existing:
+            self._call("create", "repo", repo, "--description", description)
+        revisions = {}
+        for key, spec in specs.items():
+            if not existing:
+                data = json.dumps(spec).encode()
+                create = ("create", "pipeline", "--file", "-")
+                _check(_json(self._call(*create, "--dry-run", "--raw", data=data)) == spec,
+                       "Unexpected agent pipeline defaults.")
+                self._call(*create, data=data)
+            revisions[key] = self._revision(spec)
+            progress(spec["pipeline"]["name"])
+        return revisions
 
     def publish(self, cid: str, tid: str, payload: bytes, progress) -> dict:
         _check(all(type(v) is str and _ID.fullmatch(v) for v in (cid, tid))
-               and type(payload) is bytes and 0 < len(payload) <= 1 << 20 and _json(payload),
+               and type(payload) is bytes and 0 < len(payload) <= 1 << 20,
                "Invalid conversation, turn or packet.")
-        spec = _spec(cid)
-        repo, name = spec["input"]["pfs"]["repo"], spec["pipeline"]["name"]
-        info = dict(project=_PROJECT, repo=repo, pipeline=name, path=_PATH)
-        progress("Checking the conversation pipeline.", dict(info))
-        revision = self._prepare(spec)
-        commit = self._existing(repo, tid, revision)
+        packet = _json(payload)
+        try:
+            _check(packet["conversation_id"] == cid and packet["turn_id"] == tid)
+            nodes = packet["nodes"]
+            steps = graph(cid, nodes)
+            _check(nodes[0]["id"] == tid + ":input" and nodes[-1]["id"] == tid + ":answer")
+            _check(all(n["status"] == "completed" or
+                       (n["id"] == tid + ":sandbox" and n["status"] == "failed") for n in nodes))
+            names = agent_names(cid, nodes)
+            repo = "in-" + names["answer"].removeprefix("assistant-")
+            description = f"Harness conversation {cid} graph {repo}"
+            records = {key: _record(packet, steps[key][2]) for key in sorted(names, key=names.get)}
+            bundle = b"".join(records.values())
+            specs = _specs(repo, description, steps, names, list(records))
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            raise PipelineError("Invalid agent graph or packet.") from None
+        info = dict(agents={key: dict(project=_PROJECT, repo=name, pipeline=name, path="/agent.json",
+                                      verified=False) for key, name in names.items()})
+
+        def report(message):
+            progress(message, deepcopy(info))
+
+        progress(f"Preparing {len(names)} agent pipelines.", {})
+        revisions = self._prepare(repo, description, specs, lambda name: progress(f"Ready · {name}", {}))
+        report("Agent pipeline definitions verified.")
+        # Pin the entire set of revisions. The same turn can only verify an existing commit.
+        fingerprint = sha256(json.dumps(sorted(revisions.values())).encode()).hexdigest()[:32]
+        commit = self._existing(repo, tid, fingerprint)
         if commit is None:
-            progress("Publishing the turn to PFS.", dict(info))
+            report("Publishing the turn and agent records to PFS.")
             try:
-                raw = self._call("start", "commit", repo + "@master", "--message", f"Harness turn {tid} {revision}")
+                raw = self._call("start", "commit", repo + "@master", "--message", f"Harness turn {tid} {fingerprint}")
                 commit = raw.decode("ascii").strip()
                 _check(_ID.fullmatch(commit))
-                self._call("put", "file", f"{repo}@{commit}:{_PATH}", "--file", "-", data=payload)
+                for path, data in ((_PATH, payload), ("/agents.jsonl", bundle)):
+                    self._call("put", "file", f"{repo}@{commit}:{path}", "--file", "-", data=data)
                 self._call("finish", "commit", f"{repo}@{commit}")
             except (PipelineError, UnicodeError):
                 raise PipelineError(f"Publication unconfirmed. Inspect {repo} for turn {tid} before retrying.") from None
-        info.update(commit=commit, job=commit)
-        progress("Waiting for the native PPS job.", dict(info))
+        for link in info["agents"].values():
+            link.update(commit=commit, job=commit)
+        report("Waiting for the agent jobs.")
+        name = repo
         try:
-            self._verify(spec, revision, commit, payload)
+            self._finished(repo, commit)
+            _check(self._call("get", "file", f"{repo}@{commit}:{_PATH}") == payload)
+            _check(self._call("get", "file", f"{repo}@{commit}:/agents.jsonl") == bundle)
+            for key, spec in specs.items():
+                name = names[key]
+                self._verify_job(spec, revisions[key], commit)
+                output = self._call("get", "file", f"{name}@{commit}:/agent.json")
+                text = self._call("get", "file", f"{name}@{commit}:/output.txt")
+                digest = self._call("get", "file", f"{name}@{commit}:/digest.txt")
+                _check(output == records[key] and text == steps[key][2]["text"].encode()
+                       and digest == _digest(output, bundle, text))
+                _check(self._revision(spec) == revisions[key])
+                info["agents"][key]["verified"] = True
+                report(f"Verified · {name}")
         except PipelineError:
-            raise PipelineError(f"Turn committed. Check {name} job {commit} and its output before retrying.") from None
-        progress("Verified the job, output and digest.", dict(info))
+            raise PipelineError(f"Turn committed. Check {name} at {commit} and its output before retrying.") from None
         return info
+
+    def legacy_turn(self, cid, tid, commit):
+        """Read a prior single-pipeline turn only after verifying its original job and digest."""
+        _check(all(type(x) is str and _ID.fullmatch(x) for x in (cid, tid, commit)))
+        spec = _spec(cid)
+        name, repo = spec["pipeline"]["name"], spec["input"]["pfs"]["repo"]
+        revision = self._revision(spec)
+        _check(self._existing(repo, tid, revision) == commit)
+        self._finished(repo, commit)
+        self._verify_job(spec, revision, commit)
+        payload = self._call("get", "file", f"{repo}@{commit}:{_PATH}")
+        _check(self._call("get", "file", f"{name}@{commit}:{_PATH}") == payload)
+        digest = self._call("get", "file", f"{name}@{commit}:/digest.txt")
+        _check(digest == (sha256(payload).hexdigest() + "  turn.json\n").encode())
+        return payload
+
+
+def _record(packet, node):
+    # The first field has a fixed, quote-free alphabet. BusyBox can recover
+    # arbitrary UTF-8 (including trailing newlines) without interpreting it.
+    _check(type(node["text"]) is str and node["text"].strip())
+    data = dict(body_b64=b64encode(node["text"].encode()).decode("ascii"),
+                conversation_id=packet["conversation_id"], turn_id=packet["turn_id"],
+                model=packet["model"], node=node)
+    return json.dumps(data, ensure_ascii=False, sort_keys=True).encode() + b"\n"
+
+
+def _digest(record, bundle, text):
+    return (sha256(record).hexdigest() + "  agent.json\n" +
+            sha256(bundle).hexdigest() + "  agents.jsonl\n" +
+            sha256(text).hexdigest() + "  output.txt\n").encode()
+
+
+def _specs(repo, description, steps, names, order):
+    specs = {}
+    # The one-core pilot can schedule seven pairs of worker and sidecar together.
+    resources = dict(cpu=0.02, memory="128Mi", disk="128Mi")
+    for key, (_, parents, _) in steps.items():
+        sources = sorted(repo if p == "input" else names[p] for p in parents)
+        inputs = [dict(pfs=dict(project=_PROJECT, repo=source, repoType="user", name=f"p{i}",
+                                branch="master", glob="/agents.jsonl")) for i, source in enumerate(sources)]
+        # Fixed, numbered data projection. Never invoke a model, parse a shell fragment or
+        # execute code in a credentialed PPS worker. All fan-in branches must agree.
+        command = ["cd /pfs/out", "cat /pfs/p0/agents.jsonl > agents.jsonl"]
+        command += [f"cmp agents.jsonl /pfs/p{i}/agents.jsonl" for i in range(1, len(sources))]
+        command += [f"sed -n '{order.index(key) + 1}p' agents.jsonl > agent.json",
+                    "test -s agent.json", """cut -d '"' -f4 agent.json | base64 -d > output.txt""",
+                    "test -s output.txt", "sha256sum agent.json agents.jsonl output.txt > digest.txt"]
+        specs[key] = dict(
+            pipeline=dict(name=names[key], project=dict(name=_PROJECT)),
+            description=description + " · " + steps[key][2]["label"], autoscaling=True,
+            transform=dict(image=_IMAGE, cmd=["/bin/sh", "-ec", " && ".join(command)]),
+            input=inputs[0] if len(inputs) == 1 else dict(cross=inputs),
+            parallelismSpec=dict(constant="1"), outputBranch="master", datumTries="1", reprocessSpec="every_job",
+            schedulingSpec=dict(nodeSelector={"kubernetes.io/hostname": "desktop-worker"}),
+            resourceRequests=resources.copy(), sidecarResourceRequests=resources.copy())
+    return specs
