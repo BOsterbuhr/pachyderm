@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import re
 
-from .live_pach import LivePach, PachError, _encode, _evidence_repo, _id, _json, _require
+from .live_pach import (LivePach, PachError, RobotCredentials, _encode, _evidence_repo,
+                        _id, _json, _require)
 
 
 def save_binding(directory, run_id, turn, actor, project, spec, repo, commit, size, sha256):
@@ -26,16 +27,30 @@ def save_binding(directory, run_id, turn, actor, project, spec, repo, commit, si
 class Observer(LivePach):
     """No project creation, publication, reruns, or changes to journal state."""
 
+    @staticmethod
+    def _allowed(args):
+        pinned = r"(?:tasks|review-notes|evidence-a(?:[1-9]|10))@[a-f0-9]{32}"
+        match args:
+            case ("version", "--raw", "--timeout", "5s") | ("inspect", "pipeline", "review-notes", "--raw"):
+                return True
+            case ("inspect" | "wait", "commit", target, "--raw"):
+                return re.fullmatch(pinned, target)
+            case ("wait", "job", target, "--raw"):
+                return re.fullmatch(r"review-notes@[a-f0-9]{32}", target)
+            case ("list", "file", target, "--raw"):
+                return re.fullmatch(pinned + ":/", target)
+            case ("get", "file", target):
+                return re.fullmatch(pinned + r":/(?:report\.md|task\.json)", target)
+            case _:
+                return False
+
     def _cmd(self, *args, data=b""):
-        _require(not data and args[:2] in {
-            ("version", "--raw"), ("inspect", "pipeline"), ("inspect", "commit"),
-            ("wait", "commit"), ("wait", "job"), ("list", "file"), ("get", "file")
-        }, "Observer operation denied")
+        _require(not data and self._allowed(args), "Observer operation denied")
         return super()._cmd(*args)
 
     def reconcile(self, directory):
         self.probe()
-        self._spec_id = self._revision()
+        self._spec_id = self._revision(allow_stopped=True)
         reports, jobs, seen = {}, [], set()
         paths = sorted(directory.glob("binding-*.json"))
         _require(paths, "No recorded bindings")
@@ -79,20 +94,27 @@ class Observer(LivePach):
                     verified_reports=list(reports), verified_jobs=jobs, scope="recorded bindings only")
 
 
-def main():
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error("Invalid readback arguments. See --help.")
+
+
+def main(argv=None):
     from .pilot import TRANSFORM
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--node", default="desktop-worker")
-    args = parser.parse_args()
-    root = args.runtime.resolve(strict=True)
-    host = Observer("grpc://127.0.0.1:30650", project=args.project, image=TRANSFORM,
-                    node=args.node, pachctl=str(root / "bin/pachctl"))
+    parser.add_argument("--credentials", type=Path, help="Private JSON file for the scoped pilot robot")
+    args = parser.parse_args(argv)
     try:
+        root = args.runtime.resolve(strict=True)
+        robot = RobotCredentials.from_file(args.credentials) if args.credentials else None
+        host = Observer("grpc://127.0.0.1:30650", project=args.project, image=TRANSFORM,
+                        node=args.node, pachctl=str(root / "bin/pachctl"), credentials=robot)
         print(json.dumps(host.reconcile(root / host.project), indent=2))
-    except (PachError, ValueError, TypeError, KeyError, OSError) as exc:
-        raise SystemExit("Readback incomplete. Leave the original run on hold.") from exc
+    except (PachError, ValueError, TypeError, KeyError, OSError):
+        raise SystemExit("Readback incomplete. Leave the original run on hold.") from None
 
 
 if __name__ == "__main__":

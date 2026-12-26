@@ -1,14 +1,20 @@
 """Trusted, single-writer Pachyderm 2.12.2 transport for the local synthetic pilot."""
 
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
+
+from . import pach_auth
 
 
 class PachError(RuntimeError):
@@ -22,6 +28,8 @@ _REPORT = "/report.md"
 _MAX_REPORT = 16 * 1024
 _MAX_EVIDENCE = 64 * 1024
 _MAX_PACKET = 32 * 1024
+_PILOT = "grpc://127.0.0.1:30650"
+_PROJECT = re.compile(r"pam-[a-z0-9-]{0,27}[a-z0-9]")
 _CREDENTIAL = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+\S+|"
     r"""\b(?:api[-_]?key|password|private[-_]?key|access[-_]?token|secret|token)["']?\s*[:=]""",
@@ -77,18 +85,84 @@ def _evidence_repo(agent_id):
     return f"evidence-{agent_id}"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class RobotCredentials:
+    """An operator-issued session for one project on the trusted pilot forward.
+
+    Load once on the host. Construct a fresh client for rotation. Native grants
+    remain the server's responsibility. Never put this object in a task or log.
+    """
+
+    project: str
+    deployment_id: str
+    principal: str
+    session_token: str
+
+    def __post_init__(self):
+        _require(all(type(v) is str for v in (self.project, self.deployment_id,
+                                               self.principal, self.session_token))
+                 and _PROJECT.fullmatch(self.project)
+                 and re.fullmatch(r"[A-Za-z0-9]{32}", self.deployment_id)
+                 and re.fullmatch(r"robot:pam-[a-z0-9-]{0,58}[a-z0-9]", self.principal)
+                 and re.fullmatch(r"[a-f0-9]{32}", self.session_token),
+                 "Invalid pilot robot credentials")
+
+    @classmethod
+    def from_file(cls, path):
+        """Read a private JSON file containing exactly the four constructor fields."""
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                         and stat.S_IMODE(info.st_mode) in (0o400, 0o600)
+                         and info.st_nlink == 1 and 0 < info.st_size <= 4096,
+                         "Expected private robot credentials")
+                raw = stream.read(4097)
+                _require(len(raw) == info.st_size, "Incomplete robot credentials")
+            return cls(**pach_auth._object(raw))
+        except (OSError, ValueError, TypeError, RecursionError, pach_auth.Blocked):
+            raise PachError("Cannot read pilot robot credentials") from None
+
+    def _verify(self, cli):
+        # Anonymous probes first. pachctl 2.12.2 does not reject an already
+        # populated cluster_deployment_id when the server's value differs.
+        try:
+            pach_auth._read(cli, "auth", "whoami")
+            cluster = pach_auth._object(pach_auth._read(cli, "inspect", "cluster", "--raw"))
+            _require(cluster.get("deployment_id") == self.deployment_id
+                     and cluster.get("paused", False) is False
+                     and cluster.get("pending_restart", False) is False, "Unexpected pilot cluster")
+            identity = pach_auth._read(cli, "auth", "whoami", token=self.session_token)
+            match = re.fullmatch(r'You are "([^"\n]+)"\nsession expires: (.+)\n', identity)
+            _require(match and match[1] == self.principal, "Unexpected pilot robot")
+            expiry = datetime.strptime(match[2], "%d %b %y %H:%M UTC").replace(tzinfo=timezone.utc)
+            _require(timedelta(0) < expiry - datetime.now(timezone.utc) <= timedelta(days=1),
+                     "Expected a short-lived pilot robot session")
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError, pach_auth.Blocked):
+            raise PachError("Robot authentication unavailable") from None
+
+
 class LivePach:
     """One fresh project per revision. Only the host may select owners and targets."""
 
-    def __init__(self, endpoint, *, project, image, timeout=180, pachctl="pachctl", node=None):
+    def __init__(self, endpoint, *, project, image, timeout=180, pachctl="pachctl", node=None,
+                 credentials=None):
         match = re.fullmatch(r"grpc://127\.0\.0\.1:([1-9][0-9]{0,4})", endpoint)
         _require(match and int(match[1]) <= 65535, "Expected an explicit loopback gRPC endpoint")
-        _require(re.fullmatch(r"pam-[a-z0-9-]{0,27}[a-z0-9]", project), "Expected a new pam- project")
+        _require(_PROJECT.fullmatch(project), "Expected a new pam- project")
         _require(node is None or re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", node),
                  "Invalid worker hostname")
         _require(type(timeout) in (float, int) and 0 < timeout <= 3600, "Invalid timeout")
         self.endpoint, self.project = endpoint, project
-        self.pachctl = shutil.which(str(pachctl)) or str(pachctl)
+        self._credentials = credentials
+        if credentials is None:
+            self.pachctl = shutil.which(str(pachctl)) or str(pachctl)
+        else:
+            _require(type(credentials) is RobotCredentials and credentials.project == project
+                     and endpoint == _PILOT and Path(pachctl).is_absolute(),
+                     "Expected a scoped robot and explicit pilot pachctl")
+            self.pachctl = str(pachctl)
         self.image, self.timeout = image, timeout
         self._pipeline = {"name": _PIPELINE, "project": {"name": project}}
         self._spec = {
@@ -125,37 +199,62 @@ class LivePach:
     def _output(self, commit, binding):
         return _TASK, binding
 
+    def _check_payload(self, data):
+        if self._credentials is not None:
+            _require(self._credentials.session_token.encode() not in data,
+                     "Credential in transport payload")
+
     def _cmd(self, *args, data=b""):
-        # Never read user contexts, credentials, proxies, transactions or metrics settings.
+        # No inherited context, credentials, proxies, transactions or metrics.
+        context = {"pachd_address": self.endpoint}
+        if self._credentials is not None:
+            robot = self._credentials
+            _require(self.endpoint == _PILOT and self.project == robot.project
+                     and Path(self.pachctl).is_absolute(), "Robot scope changed")
+            _require(all(not arg.startswith("--project") and robot.session_token not in arg
+                         for arg in args), "Invalid scoped command")
+            if args[1:2] == ("project",):
+                _require(args in (("inspect", "project", robot.project, "--raw"),
+                                  ("create", "project", robot.project)), "Robot project mismatch")
+            self._check_payload(data)
+            if args[0] != "version":
+                # Never reuse a cached success after revocation, restart or rotation.
+                self.probe()
+                context.update(project=robot.project, session_token=robot.session_token,
+                               cluster_deployment_id=robot.deployment_id)
         config = {"v2": {"active_context": "pam", "metrics": False,
-                         "contexts": {"pam": {"pachd_address": self.endpoint}}}}
+                         "contexts": {"pam": context}}}
         cmd = [self.pachctl, "--no-color", *args]
-        if args[0] != "version" and args[:2] != ("create", "project"):
+        if args[0] != "version" and args[:2] not in (("create", "project"), ("inspect", "project")):
             cmd.extend(["--project", self.project])
         with tempfile.TemporaryDirectory(prefix="pam-pach-") as home:
             path = Path(home) / "config"
-            path.write_bytes(_encode(config))
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+                stream.write(_encode(config))
             try:
                 result = subprocess.run(cmd, input=data, capture_output=True, timeout=self.timeout,
                                         env={"HOME": home, "PACH_CONFIG": str(path)},
-                                        check=True)
+                                        cwd=home, check=True)
             except (OSError, subprocess.SubprocessError) as exc:
                 # Raw errors may contain task bytes, tokens or arbitrary server text.
                 op = " ".join(args[:2])
                 raise PachError(f"pachctl {op} failed ({type(exc).__name__})") from None
+        self._check_payload(result.stdout)
         return result.stdout
 
     def probe(self) -> str:
         """Read both versions. pachctl version --raw emits two adjacent JSON objects."""
         try:
             raw = self._cmd("version", "--raw", "--timeout", "5s").decode().strip()
-            client, end = json.JSONDecoder().raw_decode(raw)
-            server = _json(raw[end:])
-        except (ValueError, RecursionError):
+            client, end = json.JSONDecoder(object_pairs_hook=pach_auth._unique).raw_decode(raw)
+            server = pach_auth._object(raw[end:])
+        except (ValueError, RecursionError, pach_auth.Blocked):
             raise PachError("Invalid pachctl version response") from None
         for name, info in (("pachctl", _object(client)), ("pachd", server)):
             _require((info.get("major"), info.get("minor"), info.get("micro"),
                       info.get("additional", "")) == (2, 12, 2, ""), f"Expected {name} 2.12.2")
+        if self._credentials is not None:
+            self._credentials._verify(self.pachctl)
         return "2.12.2"
 
     def _ref(self, repo, commit, kind="user"):
@@ -179,12 +278,23 @@ class LivePach:
         _require(_json(info.get("effective_spec_json", "")) == self._spec, "Pipeline defaults changed")
         return revision
 
-    def provision(self):
-        """Create only. A conflicting project or modified defaults abort the pilot."""
+    def provision(self, *, existing_project=False):
+        """Create only. A scoped robot may use an explicitly prepared project."""
         with self._lock:
             _require(self._spec_id is None, "Already provisioned")
+            _require(type(existing_project) is bool and (not existing_project or self._credentials),
+                     "A prepared project requires robot credentials")
             self.probe()
-            self._cmd("create", "project", self.project)
+            if existing_project:
+                info = _json(self._cmd("inspect", "project", self.project, "--raw"))
+                grants = _object(info.get("auth_info"))
+                _require(info.get("project") == {"name": self.project}
+                         and grants.get("roles") in (["projectWriter"], ["projectOwner"])
+                         and isinstance(grants.get("permissions"), list)
+                         and "PROJECT_CREATE_REPO" in grants["permissions"],
+                         "Expected a scoped project writer or owner")
+            else:
+                self._cmd("create", "project", self.project)
             self._cmd("create", "repo", _TASKS)
             spec = _encode(self._spec)
             cmd = ("create", "pipeline", "--file", "-")
@@ -259,6 +369,7 @@ class LivePach:
         _require(report.strip() and all(c.isprintable() or c in "\t\n\r" for c in report),
                  "Expected nonempty text evidence")
         _check_text(report)
+        self._check_payload(content)
         with self._lock:
             _require(self._spec_id, "Pilot not provisioned")
             _require(self._evidence_bytes + len(content) <= _MAX_EVIDENCE, "Evidence budget exhausted")
@@ -280,6 +391,7 @@ class LivePach:
         raw = _encode(_object(packet))
         _require(len(raw) <= _MAX_PACKET, "Task too large")
         _check_text(raw.decode())
+        self._check_payload(raw)
         with self._lock:
             _require(self._spec_id and self._revision() == self._spec_id, "Pipeline revision changed")
             return self._write(_TASKS, _TASK, raw)

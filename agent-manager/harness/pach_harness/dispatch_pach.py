@@ -38,9 +38,10 @@ class DispatchClient:
 
 class RegistrationPach(LivePach):
     """The worker may register only. The manager verifies native evidence before release."""
-    def __init__(self, *, project, manager, pachctl, node="desktop-worker", timeout=180):
+    def __init__(self, *, project, manager, pachctl, node="desktop-worker", timeout=180,
+                 credentials=None):
         super().__init__("grpc://127.0.0.1:30650", project=project, image=PYTHON_IMAGE,
-                         pachctl=pachctl, node=node, timeout=timeout)
+                         pachctl=pachctl, node=node, timeout=timeout, credentials=credentials)
         self.manager = manager
         self._dispatch = None
         self._recovery_state = None
