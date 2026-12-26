@@ -10,6 +10,20 @@ The [dispatch exercise](ops/dispatch.md) runs a separate synthetic capacity chec
 
 [Recorded dispatch evidence](evidence/dispatch.json) shows one reservation, one delivery, one claim and a deleted sandbox. The worker could not claim and the manager could not register. A duplicate registration returned the original receipt. Substituting either ID left the valid claim available. The task returned HOLD with a 100m CPU shortfall. The live service used a disposable SQLite volume and temporary certificates. The record is unsigned, separate from the earlier signed tree. It establishes no external deployment result. The offline suite checks the consistency of the saved example.
 
+## Persistent dispatch recovery
+
+[Run the recovery exercise](ops/recovery.md) on the isolated Docker Desktop pilot. The [unsigned recovery records](evidence/recovery.json) cover three distinct synthetic PPS jobs. Each consumed one claim, returned HOLD with a 100m CPU shortfall and recorded disposal of a different OpenShell microVM.
+
+| Interruption | Live result |
+| --- | --- |
+| Dispatch pod replaced twice | The same PVC preserved the release and then the claim. A dropped completion response was reconciled from the ledger. The reviewer saw an unknown outcome until the result was recorded. |
+| Host exited after saving the release | A fresh process verified the stopped PPS job and its original inputs before claiming. The original run had stopped at a rejected duplicate input in the peer fixture. |
+| Release response dropped before the host recorded a delivery ID | The host used its saved native proof and confirmed that the ledger already held an unclaimed delivery. It recovered the ID without resubmitting the job. |
+
+Fresh credentials recovered all three results. The first two also matched after all pilot pods were scaled to zero and brought back up with the VM gateway off. The ledger fences older writers on the same SQLite file. This does not cover node or volume loss. The private host journal is required to reconcile a consumed claim. Missing results stay on hold.
+
+**Authentication boundary.** The live dispatch API enforced a pinned certificate, URI, tenant, project and role. A synthetic peer shared the project name, dispatch ID and attempt ID with a separate input. It registered but never received a delivery. Cross-tenant operations and a revoked observer returned HTTP 403. This peer had no native Pachyderm account. The native preflight returned `auth_inactive`. [Release remains on hold](planning/isolation-gates.md) pending authenticated PFS, S3 and project checks.
+
 ## Original six-agent pilot
 
 | Measured scope | Result |
@@ -94,4 +108,4 @@ Use the gateway commands above, then the [integrated runbook](ops/integration.md
 
 [The 41-ticket tracker](planning/backlog.csv) retains original owners, prerequisites and acceptance criteria. [Team handoff](planning/team.md) groups the next work by specialty. Two tickets (B18 and B19) meet their functional checks on the synthetic pilot. Fourteen have partial live evidence, fourteen have offline implementation or test evidence, six remain queued and five are blocked by prerequisites. Pilot verification does not qualify this build for production.
 
-Next, retain dispatch state across pod replacement and test recovery after a lost claim. Require authenticated Pachyderm project access, direct PFS and S3 denials and a revocable observer session. Keep target writes disabled. Connect an approved live model only after those boundaries are tested. Evaluate both a passing quota and a shortfall.
+Next, qualify native identity and direct access denials, cancellation and orphan reconciliation. Test distributed ownership and backup rollback separately. Keep target writes disabled. Connect an approved live model only after those boundaries are tested. Evaluate both a passing quota and a shortfall.
