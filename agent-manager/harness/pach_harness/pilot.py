@@ -87,6 +87,18 @@ class PilotTree(AgentTree):
             self.apply(version, call, lease=lease)
         return True
 
+    def verify_artifacts(self):
+        """Validate checkpoint contents independently of the stored digest field."""
+        seen = set()
+        for item in self.snapshot()["artifacts"]:
+            key = item["commit"]
+            if (key != item["id"] or key in seen or item["project"] != self.pach.project
+                    or (item["repo"], item["path"]) not in {
+                        ("evidence-" + item["agent_id"], "/report.md"), ("review-notes", "/task.json")}
+                    or type(item["content"]) is not str or digest(item["content"].encode()) != item["digest"]):
+                raise ValueError("Corrupt or ambiguous checkpoint artifact")
+            seen.add(key)
+
     def _record(self, state, repo, commit, path, raw, sha):
         if digest(raw) != sha or any(a["id"] == commit for a in state["artifacts"]):
             raise ValueError("Corrupt or ambiguous artifact")
@@ -121,7 +133,7 @@ class PilotTree(AgentTree):
             if args["pipeline"] != "review-notes" or src["repo"] != f"evidence-{aid}":
                 raise ValueError("Unapproved pipeline or source")
             raw = self.pach.get_evidence(aid, src["commit"])
-            if digest(raw) != src["digest"]:
+            if digest(raw) != src["digest"] or raw != src["content"].encode():
                 raise ValueError("Report changed")
             packet = dict(schema=1, run_id=self.run_id, actor=aid, turn=self.turn,
                           source_commit=src["commit"], repo=src["repo"], sha256=src["digest"],
@@ -152,9 +164,9 @@ class PilotTree(AgentTree):
                 raw = _encode(self._verify_job(job)["output"])
             else:
                 raw = self.pach.get_evidence(item["agent_id"], item["commit"])
-            if digest(raw) != item["digest"]:
+            if digest(raw) != item["digest"] or raw != item["content"].encode():
                 raise ValueError("PFS read mismatch")
-            return item, "pfs", f'Read {item["repo"]} at {item["commit"]}'
+            return dict(item, content=raw.decode()), "pfs", f'Read {item["repo"]} at {item["commit"]}'
         return super()._operation(s, actor, tool, args)
 
 

@@ -70,6 +70,21 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(self.cluster.commands, commands)
         self.assertEqual(self.tree.snapshot(), before)
 
+    def test_checkpoint_cannot_replace_verified_report_contents(self):
+        self.start()
+        self.step("pfs_put", path="/report.md", content="HOLD")
+        self.tree.verify_artifacts()
+        snapshot = self.tree.snapshot()
+        item = snapshot["artifacts"][0]
+        item["content"] = "PASS"
+        with patch.object(self.tree, "snapshot", return_value=snapshot):
+            with self.assertRaisesRegex(ValueError, "checkpoint artifact"):
+                self.tree.verify_artifacts()
+        actor = snapshot["agents"][0]
+        self.tree.owner = actor["id"]
+        with self.assertRaisesRegex(ValueError, "PFS read mismatch"):
+            self.tree._operation(snapshot, actor, "pfs_get", {"commit": item["commit"]})
+
     def test_packaged_review_links_turns_reports_and_jobs(self):
         self.start()
         while self.tree.step():
