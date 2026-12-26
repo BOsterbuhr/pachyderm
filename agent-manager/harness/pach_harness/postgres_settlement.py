@@ -41,7 +41,8 @@ def read_outcome(store: PostgresStore, principal, delivery_id: UUID) -> ScaleOut
         _require(len(rows) == 1 and len(rows[0]) == 5, "refused")
         row = ScaleOutcome(*rows[0])
         if row.outcome in ("conflict", "unknown"):
-            _require(row == ScaleOutcome(row.outcome), "refused")
+            _require(row == ScaleOutcome(row.outcome)
+                     and (row.outcome == "unknown" or item.state == "unknown"), "refused")
         else:
             _require(item.state == "unknown" and type(row.response) is int
                      and row.outcome in ("applied", "rejected")
@@ -54,12 +55,14 @@ def _arguments(evidence):
     return (evidence.delivery_id, UUID(evidence.approval.run_id), evidence.approval.project,
             evidence.revision, evidence.digest, evidence.ticket_pin, evidence.audit_pin,
             evidence.event_id, evidence.response, evidence.window_start, evidence.response_time,
-            evidence.window_end)
+            evidence.window_end, UUID(evidence.approval.call_id), UUID(evidence.approval.approval_id),
+            UUID(evidence.approval.epoch_id), evidence.approval.issued, evidence.approval.expires)
 
 
 _OBSERVE = """SELECT pam.scale_observe(%s::uuid,%s::uuid,%s::text,%s::pam.sha256,
                                         %s::pam.sha256,%s::pam.sha256,%s::pam.sha256,%s::uuid,
-                                        %s::integer,%s::timestamptz,%s::timestamptz,%s::timestamptz)"""
+                                        %s::integer,%s::timestamptz,%s::timestamptz,%s::timestamptz,
+                                        %s::uuid,%s::uuid,%s::uuid,%s::bigint,%s::bigint)"""
 
 
 @dataclass(frozen=True)

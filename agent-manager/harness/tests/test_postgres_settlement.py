@@ -31,7 +31,9 @@ class SettlementHostTests(TestCase):
         self.host = ScaleAuditor("review", self.connect, Path("approval"), Path("ticket"), Path("audit"))
         now = datetime.now(timezone.utc)
         self.proof = SimpleNamespace(
-            delivery_id=DELIVERY, approval=SimpleNamespace(project="review", run_id=RUN.hex),
+            delivery_id=DELIVERY, approval=SimpleNamespace(
+                project="review", run_id=RUN.hex, call_id=uuid4().hex, approval_id=uuid4().hex,
+                epoch_id=uuid4().hex, issued=100, expires=400),
             revision="b" * 64, digest="d" * 64, ticket_pin=_TICKET, audit_pin=_AUDIT, event_id=_EVENT,
             response=200, window_start=now - timedelta(minutes=2), response_time=now - timedelta(minutes=1),
             window_end=now)
@@ -92,6 +94,13 @@ class SettlementHostTests(TestCase):
         db.cur.fetchall.return_value = records
         store = PostgresStore("shop", "review", Mock(side_effect=[session(tenant="shop"), db]))
         return read_outcome(store, self.viewer, DELIVERY)
+
+    def test_conflict_requires_a_previously_begun_unknown_attempt(self):
+        conflict = [("conflict", None, None, None, None)]
+        self.assertEqual(self.read(conflict), ScaleOutcome("conflict"))
+        for state in ("queued", "leased", "revoked", "in_flight", "confirmed"):
+            with self.assertRaisesRegex(StoreError, "^refused$"):
+                self.read(conflict, state)
 
     def test_reader_requires_one_consistent_response(self):
         for status, code in (("applied", 200), ("rejected", 409), ("rejected", 429)):
