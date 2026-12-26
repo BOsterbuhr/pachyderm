@@ -11,7 +11,6 @@ import (
 
 	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	"github.com/pachyderm/pachyderm/v2/src/internal/errors"
-	"github.com/pachyderm/pachyderm/v2/src/internal/grpcutil"
 	"github.com/pachyderm/pachyderm/v2/src/internal/pfsdb"
 	"github.com/pachyderm/pachyderm/v2/src/internal/uuid"
 	"github.com/pachyderm/pachyderm/v2/src/pfs"
@@ -128,7 +127,7 @@ func (d *MasterDriver) bucket(pc *client.APIClient, r *http.Request, name string
 func (d *MasterDriver) bucketCapabilities(pc *client.APIClient, r *http.Request, bucket *Bucket) (bucketCapabilities, error) {
 	_, err := pc.PfsAPIClient.InspectBranch(pc.Ctx(), &pfs.InspectBranchRequest{Branch: bucket.Commit.Branch})
 	if err != nil {
-		return bucketCapabilities{}, maybeNotFoundError(r, grpcutil.ScrubGRPC(err))
+		return bucketCapabilities{}, branchLookupError(r, err)
 	}
 
 	return bucketCapabilities{

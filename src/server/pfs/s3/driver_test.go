@@ -1,11 +1,38 @@
 package s3
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/pachyderm/pachyderm/v2/src/pfs"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+func TestBranchLookupError(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/master.data.sample/report", nil)
+	for _, tc := range []struct {
+		code       codes.Code
+		message    string
+		httpStatus int
+		s3Code     string
+	}{
+		{codes.PermissionDenied, "repo metadata access denied", http.StatusForbidden, "AccessDenied"},
+		{codes.PermissionDenied, "private reason", http.StatusForbidden, "AccessDenied"},
+		{codes.Unavailable, "repo metadata access denied", http.StatusInternalServerError, "InternalError"},
+		{codes.NotFound, "branch \"master\" not found in repo sample/data", http.StatusNotFound, "NoSuchBucket"},
+	} {
+		got := branchLookupError(r, status.Error(tc.code, tc.message))
+		if got.HTTPStatus != tc.httpStatus || got.Code != tc.s3Code || got.Resource != r.URL.Path {
+			t.Errorf("unexpected mapping for %v: %d %s", tc.code, got.HTTPStatus, got.Code)
+		}
+		if tc.code == codes.PermissionDenied && got.Message != "Access Denied" {
+			t.Error("expected generic S3 permission denial")
+		}
+	}
+}
 
 func TestBucketNameToCommit(t *testing.T) {
 	// pattern: [commitID.][branch.]repoName[.projectName]

@@ -163,7 +163,7 @@ func (c *controller) CreateBucket(r *http.Request, bucketName string) error {
 			_, err := pc.PfsAPIClient.InspectBranch(pc.Ctx(), &pfs.InspectBranchRequest{Branch: bucket.Commit.Branch})
 			if err != nil {
 				if !pfsServer.IsBranchNotFoundErr(err) {
-					return s2.InternalError(r, grpcutil.ScrubGRPC(err))
+					return branchLookupError(r, err)
 				}
 			} else {
 				return s2.BucketAlreadyOwnedByYouError(r)
@@ -205,7 +205,7 @@ func (c *controller) DeleteBucket(r *http.Request, bucketName string) error {
 	// otherwise return a 404.
 	branchInfo, err := pc.PfsAPIClient.InspectBranch(pc.Ctx(), &pfs.InspectBranchRequest{Branch: bucket.Commit.Branch})
 	if err != nil {
-		return maybeNotFoundError(r, grpcutil.ScrubGRPC(err))
+		return branchLookupError(r, err)
 	}
 
 	hasFiles := false
