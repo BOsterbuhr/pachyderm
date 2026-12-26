@@ -1,5 +1,7 @@
 # Pachyderm Agent Manager · integration build
 
+**[Create and run agents in Console](http://localhost:4000/project/pam-agents/agents)** in the local `pam-agents` project. The [quick start](ops/console-agents.md) walks through live output, draft approval and a versioned report. The original six-agent review stays read-only.
+
 **[Open the local Console](http://localhost:4000)** or go directly to [Agent Review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). The [deployment notes](ops/embedded-review.md) cover the six-agent case, sign-in and access limits. The two new [Astra reviews](evidence/astra-reviews.json) used separate projects. The following HTML examples are earlier exports.
 
 **Compare the [400m HOLD](evidence/Host-HOLD-Console.html) and [600m PASS](evidence/Host-PASS-Console.html) reviews.** Select Capacity to see the child’s task, then inspect the coordinator’s public explanation, report reference and PPS job. Two extra replicas require 500m of CPU. The first example is short by 100m. The second leaves 100m free. Neither run deployed anything.
