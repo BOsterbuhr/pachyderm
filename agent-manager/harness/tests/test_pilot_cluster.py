@@ -20,6 +20,7 @@ set -eu
 shift 6
 printf '%s\n' "$*" >> "$ROOT/calls"
 case "$1 $2" in
+  "get deployment/pam-dex") printf '%s' local-oidc ;;
   "get deployment/pachd") printf '%s' "$RELEASE" ;;
   "get rc") [ "$3 $4" = "-o name" ]; printf '%s' "$NAMES" ;;
   "get replicationcontroller/"*)
@@ -124,7 +125,20 @@ class PilotClusterTests(unittest.TestCase):
         calls = (self.root / "calls").read_text().splitlines()
         self.assertIn("scale deployment/pachd --replicas=1", calls)
         self.assertFalse(any("review-notes" in cmd for cmd in calls))
-        self.assertEqual(calls[-1], "port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600")
+        self.assertEqual(calls[-1], "port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600 30657:30657")
+
+    def test_restart_provider_before_pachd(self):
+        folder = self.root / "native/oidc"
+        folder.mkdir(parents=True)
+        (folder / "ca.crt").touch()
+        for action in ("resume", "forward-oidc"):
+            subprocess.run(["/bin/sh", SCRIPT, self.root, action], timeout=10, check=True,
+                           env=dict(ROOT=str(self.root), RELEASE="pam-e237-pilot"))
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertLess(calls.index("scale deployment/pam-dex --replicas=1"),
+                        calls.index("scale deployment/pachd --replicas=1"))
+        self.assertEqual(calls[-1], "port-forward --address=127.0.0.1 svc/pam-dex 15556:5556")
+        self.assertIn("scale deployment/pam-dex --replicas=0", self.pause(ok=True))
 
     def test_release_guard_precedes_controller_reads(self):
         self.assertEqual(len(self.pause(LEGACY, release="other")), 1)

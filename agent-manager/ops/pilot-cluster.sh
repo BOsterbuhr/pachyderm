@@ -38,6 +38,11 @@ PY
 }
 release=$(pilotctl get deployment/pachd -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}')
 [ "$release" = "$ns" ] || { echo "Unexpected Helm release" >&2; exit 1; }
+dex_present() {
+  [ -f "$root/native/oidc/ca.crt" ] || return 1
+  labels=$(pilotctl get deployment/pam-dex -o 'jsonpath={.metadata.labels.pam}') || exit 1
+  [ "$labels" = local-oidc ] || { echo "Unexpected provider identity" >&2; exit 1; }
+}
 case "$action" in
   pause)
     # Leave jobs, PVCs, Helm state and node storage in place. Reject unknown workers.
@@ -60,6 +65,9 @@ case "$action" in
     for worker in $to_scale; do
       pilotctl scale "$worker" --replicas=0
     done
+    if dex_present; then
+      pilotctl scale deployment/pam-dex --replicas=0
+    fi
     pilotctl scale deployment/pg-bouncer --replicas=0
     pilotctl scale statefulset/postgres statefulset/etcd --replicas=0
     ;;
@@ -68,6 +76,10 @@ case "$action" in
     for db in etcd postgres; do
       pilotctl rollout status "statefulset/$db" --timeout=3m
     done
+    if dex_present; then
+      pilotctl scale deployment/pam-dex --replicas=1
+      pilotctl rollout status deployment/pam-dex --timeout=3m
+    fi
     for service in pg-bouncer pachd; do
       pilotctl scale "deployment/$service" --replicas=1
       pilotctl rollout status "deployment/$service" --timeout=3m
@@ -78,10 +90,14 @@ case "$action" in
     pilotctl port-forward --address=127.0.0.1 svc/pachd 30650:30650
     ;;
   forward-auth)
-    pilotctl port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600
+    pilotctl port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600 30657:30657
+    ;;
+  forward-oidc)
+    dex_present || { echo "Missing local provider" >&2; exit 1; }
+    pilotctl port-forward --address=127.0.0.1 svc/pam-dex 15556:5556
     ;;
   status)
     pilotctl get pods,pvc,rc
     ;;
-  *) echo "Choose pause, resume, forward, forward-auth or status" >&2; exit 2 ;;
+  *) echo "Choose pause, resume, forward, forward-auth, forward-oidc or status" >&2; exit 2 ;;
 esac
