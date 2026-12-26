@@ -11,8 +11,9 @@
     "revoked_cursor"
   ],
   "issuer": "local-dex",
+  "native_denied_within_10s_after_expiry": true,
   "native_exchange": "id-token",
-  "native_session_ttl_capped": true,
+  "native_expiry_minute_consistent": true,
   "observer_events_per_profile": 8,
   "original_sessions_replaced": false,
   "policy_revocation": "temporary copy",

@@ -14,6 +14,7 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlencode
 
 from . import local_login as login, local_provider as provider, native_identity as identity
@@ -112,9 +113,27 @@ def _session(home, cli, deployment, token, email, expires):
     _require(result.returncode == 0, "native_exchange_failed")
     session = login._session(cli, deployment, path, email)
     raw = pach_auth._read(cli, "auth", "whoami", token=session)
-    expiry = datetime.strptime(raw.split("session expires: ")[1].strip(), "%d %b %y %H:%M UTC")
-    _require(0 <= expires - expiry.replace(tzinfo=timezone.utc).timestamp() < 65, "unexpected_session_ttl")
+    _check_minute(raw, expires)
     return session
+
+
+def _check_minute(raw, expires):
+    # WhoAmI prints UTC minutes. The server floors the remaining TTL to seconds.
+    expiry = datetime.strptime(raw.split("session expires: ")[1].strip(), "%d %b %y %H:%M UTC")
+    _require(0 <= expires - expiry.replace(tzinfo=timezone.utc).timestamp() <= 60, "unexpected_session_ttl")
+
+
+def _check_expiration(cli, pending):
+    # Only bounded, previously verified sessions. Never accept a time-out or an
+    # anonymous error as evidence of the session becoming unusable.
+    for expires, session in sorted(pending, key=lambda pair: pair[0]):
+        delay = expires + 2 - time.time()
+        _require(-8 <= delay <= 302, "expiry_window_missed")
+        if delay > 0:
+            time.sleep(delay)
+        _require(expires <= time.time() <= expires + 10, "expiry_window_missed")
+        _require(native_pilot._revoked(cli, session, allow_expired=True), "expiry_denial_missing")
+        _require(time.time() <= expires + 10, "expiry_window_missed")
 
 
 def _denied(check):
@@ -179,10 +198,11 @@ def _exercise(context, root, folder, pin, name, secret, enrolled):
     else:
         raise pach_auth.Blocked("revoked_poll_allowed")
     _require(native_gate(session, **scope) == caller, "native_session_unavailable")
-    return expected
+    return expected, (expires, session)
 
 
-def _run(root, *, enroll):
+def _run(root, *, enroll, expiry=False):
+    _require(not (enroll and expiry), "invalid_mode")
     native = root / "native"
     path = native / "oidc"
     for directory in (root, native, path):
@@ -212,13 +232,17 @@ def _run(root, *, enroll):
                  and registered["revoked"] == [] and len(registered["principals"]) == 2,
                  "inactive_binding")
     with tempfile.TemporaryDirectory(dir=native, prefix=".validate-") as tmp:
-        principals = []
+        principals, pending = [], []
         for idx, name in enumerate(CASES):
             folder = Path(tmp) / name
             folder.mkdir(mode=0o700)
             expected = None if enroll else identity.Principal(**registered["principals"][idx])
-            entry = _exercise(context, root, folder, pin, name, secret, expected)
+            entry, pair = _exercise(context, root, folder, pin, name, secret, expected)
             principals.append(asdict(entry))
+            if expiry:
+                pending.append(pair)
+        if expiry:
+            _check_expiration(cli, pending)
         login._cluster(cli, pin)
         pach_auth._read(cli, "auth", "whoami")
         _require(len({p["subject"] for p in principals}) == 2, "subject_collision")
@@ -230,7 +254,8 @@ def _run(root, *, enroll):
             _require(native_pilot._private(target) == registered, "changed_registration")
     return dict(schema=1, status="enrolled" if enroll else "verified", issuer="local-dex",
                 audience=CLIENT, profiles=len(CASES), signature="RS256", native_exchange="id-token",
-                native_session_ttl_capped=True, observer_events_per_profile=8,
+                native_expiry_minute_consistent=True, observer_events_per_profile=8,
+                native_denied_within_10s_after_expiry=True if expiry else None,
                 denied_per_profile=["issuer", "audience", "principal", "project", "tenant", "role",
                                     "revoked_mapping", "revoked_cursor"],
                 policy_revocation="temporary copy", original_sessions_replaced=False)
@@ -239,11 +264,12 @@ def _run(root, *, enroll):
 def main(argv=None):
     parser = pach_auth._Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
-    parser.add_argument("action", choices=("enroll", "check"))
+    parser.add_argument("action", choices=("enroll", "check", "expiry"))
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        report = _run(args.runtime.resolve(strict=True), enroll=args.action == "enroll")
+        report = _run(args.runtime.resolve(strict=True), enroll=args.action == "enroll",
+                      expiry=args.action == "expiry")
     except pach_auth.Blocked as error:
         report = dict(status="blocked", reason=str(error))
     except Exception:

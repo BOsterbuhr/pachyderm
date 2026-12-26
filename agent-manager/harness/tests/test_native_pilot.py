@@ -64,6 +64,18 @@ class NativePilotTests(unittest.TestCase):
             self.assertFalse(pilot._revoked("pachctl", "synthetic-secret"))
             self.assertNotIn("synthetic-secret", str(run.call_args))
 
+    def test_expiry_response_cannot_prove_early_revocation(self):
+        expired = b"error: token expiration is in the past\n"
+        with patch.object(pilot.subprocess, "run") as run:
+            run.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=expired)
+            self.assertFalse(pilot._revoked("pachctl", "session"))
+            self.assertTrue(pilot._revoked("pachctl", "session", allow_expired=True))
+            for result in ((1, b"", expired + b"extra"), (1, b"", b"timeout"),
+                           (1, b"identity", expired), (0, b"", expired)):
+                code, out, err = result
+                run.return_value = SimpleNamespace(returncode=code, stdout=out, stderr=err)
+                self.assertFalse(pilot._revoked("pachctl", "session", allow_expired=True))
+
     def test_verified_reads_alone_do_not_prove_cleanup(self):
         from pach_harness import native_access
         access = Mock(return_value=dict(status="verified", pfs={}, s3={}))

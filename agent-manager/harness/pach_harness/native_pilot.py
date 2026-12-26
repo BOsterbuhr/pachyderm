@@ -60,7 +60,7 @@ def _admin(root):
     return cli, pin["deployment_id"], token
 
 
-def _revoked(cli, token):
+def _revoked(cli, token, *, allow_expired=False):
     # An outage, timeout, disabled auth or other failure cannot prove revocation.
     with tempfile.TemporaryDirectory(prefix="pam-revoke-") as home:
         path = Path(home) / "config"
@@ -70,8 +70,11 @@ def _revoked(cli, token):
         result = subprocess.run([str(cli), "--no-color", "auth", "whoami"], cwd=home, timeout=10,
                                 env={"HOME": home, "PACH_CONFIG": str(path)}, capture_output=True,
                                 stdin=subprocess.DEVNULL)
+    # v2.12.2 returns ErrExpiredToken before expired rows are swept, then
+    # ErrBadToken. A natural timeout is insufficient to prove explicit revocation.
     return (result.returncode == 1 and not result.stdout and
-            result.stderr == b"error: provided auth token is corrupted or has expired (try logging in again)\n")
+            (result.stderr == b"error: provided auth token is corrupted or has expired (try logging in again)\n"
+             or (allow_expired and result.stderr == b"error: token expiration is in the past\n")))
 
 
 @contextmanager

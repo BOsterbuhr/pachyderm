@@ -39,6 +39,28 @@ class IssuerBoundaries(unittest.TestCase):
             self.assertEqual(issuer.main(["--runtime", ".", "check"]), 1)
         self.assertEqual(json.loads(capture.getvalue()), dict(status="blocked", reason="identity_unverified"))
 
+    def test_session_expiry_display_is_minute_precision(self):
+        raw = "session expires: 01 Jan 26 00:00 UTC"
+        midnight = 1767225600
+        for delta in (0, 2, 59, 60):
+            issuer._check_minute(raw, midnight + delta)
+        for delta in (-1, 61):
+            with self.assertRaisesRegex(issuer.pach_auth.Blocked, "unexpected_session_ttl"):
+                issuer._check_minute(raw, midnight + delta)
+
+    def test_expiry_denials_must_be_observed_in_a_bounded_window(self):
+        with patch.object(issuer.time, "time", side_effect=[700, 1002, 1002, 1002, 1004, 1004]), \
+                patch.object(issuer.time, "sleep") as wait, \
+                patch.object(issuer.native_pilot, "_revoked", return_value=True) as revoked:
+            issuer._check_expiration("cli", [(1002, "second"), (1000, "first")])
+            self.assertEqual([c.args[0] for c in wait.call_args_list], [302, 2])
+            self.assertEqual([c.args[1] for c in revoked.call_args_list], ["first", "second"])
+        for now, denied in ((1011, True), (1000, False), (699, True)):
+            with patch.object(issuer.time, "time", return_value=now), patch.object(issuer.time, "sleep"), \
+                    patch.object(issuer.native_pilot, "_revoked", return_value=denied), \
+                    self.assertRaises(issuer.pach_auth.Blocked):
+                issuer._check_expiration("cli", [(1000, "session")])
+
     def test_wrong_callback_state_never_goes_to_exchange(self):
         login = issuer.login
         url = login._CALLBACK + "?code=opaque&state=first"
