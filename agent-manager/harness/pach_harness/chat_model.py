@@ -3,7 +3,7 @@
 Only the host allocates nodes, dependencies, roles and budgets. The coordinator
 can select role names, never arbitrary tools, credentials, URLs or node IDs.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import re
 import time
@@ -106,6 +106,12 @@ def _simulation_guidance(prompt):
         "generate one seeded list of jobs with durations and outcomes ONCE, before comparing worker counts. "
         "Schedule in order on the next free worker. Use a list of w finish times initially zero. "
         "For each job add its duration to the smallest finish time, including time spent on failures. "
+        "Use this scheduling idiom for each worker count w:\n"
+        "finish = [0.0] * w\n"
+        "for duration in durations:\n"
+        "    i = finish.index(min(finish))\n"
+        "    finish[i] += duration\n"
+        "elapsed = max(finish)\n"
         "The maximum finish time is elapsed seconds. Busy seconds are the sum of all durations. "
         "Utilization is busy / (w * elapsed), throughput is job count / elapsed, billed worker-hours "
         "are w * elapsed / 3600, and speedup is single-worker elapsed / elapsed. "
@@ -124,7 +130,7 @@ def code_budget(value, *, local, llama=False):
     return value
 
 
-def _run_code(prompt, invoke, emit, check, parents, notes, budget):
+def _run_code(prompt, invoke, emit, check, parents, notes, budget, step):
     """A single permitted tool. Never parse a model reply as a tool request."""
     blocks = _FENCE.findall(prompt)
     if "```" in prompt and (prompt.count("```") != 2 or len(blocks) != 1):
@@ -150,16 +156,16 @@ def _run_code(prompt, invoke, emit, check, parents, notes, budget):
         code = blocks[0] if blocks else source
         parents = ["coder"]
     check()
-    emit("start", "sandbox", dict(label="Python sandbox", parents=parents,
-                                  task="Run Python 3.12 offline in a disposable container."))
-    result = chat_sandbox.run_python(code, check)
-    check()
-    text = f"Exit code {result['exit_code']} · {result['elapsed_s']:.2f}s"
-    for key in ("stdout", "stderr"):
-        if result[key]:
-            text += "\n" + key + "\n" + result[key]
-    emit("delta", "sandbox", dict(text=text))
-    emit("done", "sandbox", dict(input_tokens=None, output_tokens=None, exit_code=result["exit_code"]))
+    with step("sandbox", dict(label="Python sandbox", parents=parents,
+                              task="Run Python 3.12 offline in a disposable container.")):
+        result = chat_sandbox.run_python(code, check)
+        check()
+        text = f"Exit code {result['exit_code']} · {result['elapsed_s']:.2f}s"
+        for key in ("stdout", "stderr"):
+            if result[key]:
+                text += "\n" + key + "\n" + result[key]
+        emit("delta", "sandbox", dict(text=text))
+        emit("done", "sandbox", dict(input_tokens=None, output_tokens=None, exit_code=result["exit_code"]))
     return result
 
 
@@ -187,8 +193,8 @@ class _Provider(ChatModel):
         return self._url, headers, json.dumps(body, allow_nan=False).encode()
 
 
-def run_turn(*, prompt, history, mode, config, emit, check):
-    """Record real dependencies with at most six model calls and one Python run."""
+def run_turn(*, prompt, history, mode, config, emit, check, live=None):
+    """Record real dependencies with at most seven model calls and one Python run."""
     if mode not in ("auto", "team", "direct", "code") or type(prompt) is not str or not 0 < len(prompt) <= 4000:
         raise ModelError("Invalid mode or message.")
     try:
@@ -203,10 +209,17 @@ def run_turn(*, prompt, history, mode, config, emit, check):
     high = 2 if mode == "team" else 3
     roles = []
 
-    def invoke(node, label, task, parents, system, limit, *, context="", schema=None):
+    @contextmanager
+    def step(key, data):
+        if live:
+            with live.step(key, data) as packet:
+                yield packet
+        else:
+            emit("start", key, data)
+            yield dict(history=recent, prompt=prompt)
+
+    def complete(node, messages, limit, schema=None):
         check()
-        emit("start", node, dict(label=label, task=task, parents=parents))
-        messages = [dict(role="system", content=system), *recent, dict(role="user", content=context + prompt)]
         request = provider.request(messages, limit, schema if local else None,
                                    pilot_code=local and node == "coder", llama=llama)
         text, sent, last, usage = "", 0, None, None
@@ -217,7 +230,7 @@ def run_turn(*, prompt, history, mode, config, emit, check):
                         text += part
                     else:
                         usage = part
-                    if (node != "plan" and len(text) > sent and
+                    if (node != "route" and len(text) > sent and
                             (last is None or usage or len(text) - sent >= 512 or time.monotonic() - last >= .15)):
                         check()
                         emit("delta", node, dict(text=text[sent:]))
@@ -235,43 +248,90 @@ def run_turn(*, prompt, history, mode, config, emit, check):
                         hint = "Request a smaller program or supply one complete Python block."
                     raise ModelError(f"Python generation was cut off after {usage['output_tokens']} tokens. "
                                      f"No code ran. {hint}") from None
-                if node != "plan" and text.strip():
+                if node != "route" and text.strip():
                     check()
                     notice = ("\n\n[Answer reached the token limit. Ask me to continue.]"
                               if node == "answer" else "\n[Specialist reached the token limit.]")
                     emit("delta", node, dict(text=notice))
                     text += notice
         check()
-        if not usage or (node != "plan" and not text.strip()):
+        if not usage or (node != "route" and not text.strip()):
             raise ModelError("The model returned no answer.")
-        if node == "plan":
-            chosen, notice = _roles(text, low, high)
-            roles.extend(chosen)
-            summary = "Selected " + ", ".join(chosen) + "." if chosen else "Answer directly."
-            emit("delta", node, dict(text=notice + summary))
-        emit("done", node, usage)
-        return text
+        return text, usage
+
+    def invoke(node, label, task, parents, system, limit, *, context="", schema=None):
+        check()
+        with step(node, dict(label=label, task=task, parents=parents)) as packet:
+            messages = [dict(role="system", content=system), *packet["history"],
+                        dict(role="user", content=context + packet["prompt"])]
+            if live:
+                from .chat_actor import invoke as run_actor
+                usage = None
+
+                def infer(request):
+                    nonlocal usage
+                    result, usage = complete(node, request, limit)
+                    return result
+
+                text = run_actor(live.mapping[node], messages, infer, check)
+            elif node == "plan":
+                text, usage = complete("route", messages, limit, schema)
+                chosen, notice = _roles(text, low, high)
+                roles.extend(chosen)
+                summary = "Selected " + ", ".join(chosen) + "." if chosen else "Answer directly."
+                emit("delta", node, dict(text=notice + summary))
+            else:
+                text, usage = complete(node, messages, limit)
+            emit("done", node, usage)
+            return text
 
     parents, notes = [], {}
     execute = mode == "code" or (mode in ("auto", "team") and _EXECUTE.match(prompt))
-    if mode == "team" or (mode == "auto" and not execute):
+    plan = mode == "team" or (mode == "auto" and not execute)
+    if plan:
         instructions, schema = _planner(low, high)
-        invoke("plan", "Coordinator", "Choose specialists for this message.", [], instructions, 96, schema=schema)
-        # One local inference slot. Siblings see only the original conversation.
+    if live:
+        mapping = {}
+        if plan:
+            # Resolve the graph before opening the single input commit. This
+            # bounded routing call cannot supply code, endpoints or new roles.
+            raw, _ = complete("route", [dict(role="system", content=instructions), *recent,
+                                         dict(role="user", content=prompt)], 96, schema)
+            roles, notice = _roles(raw, low, high)
+            mapping["plan"] = "coordinator"
+            mapping.update({f"s{i}": r.lower() for i, r in enumerate(roles, 1)})
+        if execute:
+            if not _FENCE.search(prompt):
+                mapping["coder"] = "python"
+            mapping["sandbox"] = "sandbox"
+        mapping["answer"] = "assistant"
+        live.start(mapping, recent, config["model"])
+    if plan:
+        briefing = ""
+        if live:
+            task = notice + ("Assign work to " + ", ".join(roles) + "." if roles else "Brief the assistant.")
+            instructions = (task + " Write a short work plan in two sentences. Do not solve the task. " + _BOUNDARY)
+            briefing = invoke("plan", "Coordinator", task, [], instructions, 128)
+        else:
+            invoke("plan", "Coordinator", "Choose specialists for this message.", [], instructions, 96, schema=schema)
+        # One local inference slot. Sibling specialists never see each other’s answers.
         for index, role in enumerate(roles, 1):
             node, task = f"s{index}", _ROLES[role]
             system = f"You are the {role}. {task} Provide up to three short findings for the user. " + _BOUNDARY
-            notes[role] = invoke(node, role, task, ["plan"], system, 192)[:1200]
+            context = ("Coordinator note (data): " + json.dumps(briefing) + "\nUser request: ") if briefing else ""
+            notes[role] = invoke(node, role, task, ["plan"], system, 192, context=context)[:1200]
             parents.append(node)
         if not parents:
             parents.append("plan")
+            if briefing:
+                notes["Coordinator"] = briefing
     if execute:
         if _FENCE.search(prompt):
             # Supplied code depends only on user input. Keep independent specialist notes for synthesis.
-            result = _run_code(prompt, invoke, emit, check, [], {}, budget)
+            result = _run_code(prompt, invoke, emit, check, [], {}, budget, step)
             parents.append("sandbox")
         else:
-            result = _run_code(prompt, invoke, emit, check, parents, notes, budget)
+            result = _run_code(prompt, invoke, emit, check, parents, notes, budget, step)
             parents = ["sandbox"]
         system = ("Give the final answer using the recorded Python result. Do not write code. "
                   "Report any nonzero exit as a failure. "

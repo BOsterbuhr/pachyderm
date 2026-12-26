@@ -171,7 +171,7 @@ def serve(args):
                 processes.append(process)
             chat = stack.enter_context(closing(Chat(
                 args.data_dir or root / "chat", config, provider=provider, remote=remote,
-                pipeline=pipeline, mirror=mirror, deployment=deployment)))
+                pipeline=pipeline, mirror=mirror, deployment=deployment, live=bool(pipeline))))
             http = stack.enter_context(ChatHTTP(args.port, chat))
             http.timeout = 0.5
             url = f"{http.origin}/#{http.token}"

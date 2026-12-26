@@ -67,7 +67,8 @@ def _finish(db, turn, status, error=""):
 class Chat:
     """One worker for the shared CPU model. Store no API keys or ephemeral endpoints."""
 
-    def __init__(self, directory, config, *, provider, remote, runner=None, pipeline=None, mirror=None, deployment=None):
+    def __init__(self, directory, config, *, provider, remote, runner=None, pipeline=None, mirror=None,
+                 deployment=None, live=False):
         path = Path(directory).absolute()
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         s = path.lstat()
@@ -78,6 +79,7 @@ class Chat:
             runner = run_turn
         self.runner = runner
         self.pipeline = pipeline
+        self.live = live and pipeline is not None
         self.mirror = mirror
         self.sync_issue = False
         self.sync_stop = threading.Event()
@@ -263,6 +265,14 @@ class Chat:
             self.cv.notify()
             return self.detail(cid)
 
+    def accept(self, body):
+        """Return only stable identifiers, including on delayed resubmission."""
+        cid = self.submit(body)["id"]
+        with self.cv:
+            row = self.db.execute("SELECT id FROM turns WHERE request_key=? AND conversation_id=?",
+                                  (body["key"], cid)).fetchone()
+            return dict(id=cid, turn_id=row["id"])
+
     def stop(self, cid, body):
         _require(body.keys() == {"turn_id"} and type(body["turn_id"]) is str and _ID.fullmatch(body["turn_id"]))
         with self.cv, self.db as db:
@@ -272,7 +282,8 @@ class Chat:
             _require(row, "Turn unavailable.")
             _require(row["status"] != "publishing", "Publication has started. Follow the job in Console.")
             last = json.loads(row["nodes"])[-1]
-            if last["id"].endswith(":sandbox") and last["status"] == "running":
+            if (self.live and row["status"] == "running") or (
+                    last["id"].endswith(":sandbox") and last["status"] == "running"):
                 # Keep the turn active until run_python has verified removal or raised an error.
                 self.stopping = row["id"]
             elif row["status"] in _ACTIVE:
@@ -341,8 +352,14 @@ class Chat:
                     _require(all(p in nodes for p in parents) and len(set(parents)) == len(parents))
                     node = _node(tid + ":" + nid, data["label"], data["task"],
                                  [nodes[p]["id"] for p in parents], time.time())
+                    if "native" in data:
+                        node["native"] = data["native"]
                     nodes[nid] = node
                     turn["nodes"].append(node)
+                elif kind == "verified":
+                    node = nodes[nid]
+                    _require(node["status"] in ("completed", "failed"))
+                    node["native"]["verified"] = True
                 else:
                     node = nodes[nid]
                     _require(node["status"] == "running")
@@ -362,13 +379,17 @@ class Chat:
                     self._notify(db, tid)
                 last_save = time.monotonic()
 
+        live = None
         try:
+            if self.live:
+                from .chat_live import LiveTurn
+                live = LiveTurn(self.pipeline, turn, nodes, check, emit)
             self.runner(prompt=turn["prompt"], history=history, mode=turn["mode"],
-                        config=self.config, emit=emit, check=check)
+                        config=self.config, emit=emit, check=check, **({"live": live} if live else {}))
             check()
             _require("answer" in nodes and nodes["answer"]["status"] == "completed")
             if self.pipeline:
-                self._publish(turn, check)
+                self._publish(turn, check, live)
             if code := nodes.get("sandbox", {}).get("exit_code"):
                 status, error = "failed", f"Python exited with code {code}. See the sandbox output."
             else:
@@ -379,15 +400,20 @@ class Chat:
             status, error = "failed", str(exc)
         except Exception:
             status, error = "failed", "The turn failed. Check the model connection and try again."
+        if live and status != "completed":
+            try:
+                live.pps.abort()
+            except Exception:
+                error += " Inspect the job set in Console to confirm cancellation."
         with self.cv, self.db as db:
             self.stopping = None
             if active():
                 _finish(db, turn, status, error)
                 self._notify(db, tid)
 
-    def _publish(self, turn, check):
+    def _publish(self, turn, check, live):
         tid, cid = turn["id"], turn["conversation_id"]
-        # Fence cancellation and persist publication intent before any native mutation.
+        # Fence cancellation during the final verification or legacy publication.
         with self.cv, self.db as db:
             check()
             packet = dict(conversation_id=cid, turn_id=tid, model=self.config["model"], mode=turn["mode"],
@@ -414,7 +440,10 @@ class Chat:
                 self._notify(db, tid)
 
         try:
-            apply(self.pipeline.publish(cid, tid, payload, progress), complete=True)
+            if live:
+                node["text"] = live.finish()
+            else:
+                apply(self.pipeline.publish(cid, tid, payload, progress), complete=True)
             node.update(status="completed", finished_at=time.time())
         except PipelineError:
             raise
