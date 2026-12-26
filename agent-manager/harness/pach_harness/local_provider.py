@@ -105,10 +105,11 @@ def _patch(deployment):
     return [
         dict(op="test", path="/metadata/resourceVersion", value=deployment["metadata"]["resourceVersion"]),
         dict(op="add", path=base + "/volumes/-", value=dict(name=NAME, configMap=dict(name=NAME))),
+        # pachd propagates SSL_CERT_DIR to PPS and requires a TLS Secret if set.
+        # Add one public leaf to Go's default system pool in pachd alone.
         dict(op="add", path=base + "/containers/0/volumeMounts/-",
-             value=dict(name=NAME, mountPath="/etc/pam-dex", readOnly=True)),
-        dict(op="add", path=base + "/containers/0/env/-",
-             value=dict(name="SSL_CERT_DIR", value="/etc/ssl/certs:/etc/pam-dex")),
+             value=dict(name=NAME, mountPath="/etc/ssl/certs/pam-dex.crt",
+                        subPath="ca.crt", readOnly=True)),
     ]
 
 

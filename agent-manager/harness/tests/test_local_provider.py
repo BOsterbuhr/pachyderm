@@ -42,6 +42,9 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(patch[0], dict(op="test", path="/metadata/resourceVersion", value="123"))
         self.assertEqual(patch[1]["value"]["configMap"]["name"], provider.NAME)
         self.assertNotIn("secret", json.dumps(patch))
+        self.assertNotIn("SSL_CERT_DIR", json.dumps(patch))
+        self.assertEqual(patch[2]["value"]["subPath"], "ca.crt")
+        self.assertEqual(patch[2]["value"]["mountPath"], "/etc/ssl/certs/pam-dex.crt")
         container["env"].append(dict(name="SSL_CERT_DIR"))
         with self.assertRaises(provider.Blocked):
             provider._patch(deployment)
