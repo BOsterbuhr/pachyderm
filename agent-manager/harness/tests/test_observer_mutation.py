@@ -18,7 +18,7 @@ ADMIN, WRITER, VIEWER, PEER = (char * 32 for char in "1234")
 USERS = {VIEWER: "user:reviewer@pam.local", PEER: "user:peer@pam.local"}
 REPO = {"project": {"name": PROJECT}, "name": "data", "type": "user"}
 STRICT = dict(require_hidden=True, require_sanitized_s3=True)
-COMMIT = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+COMMIT = "23ebd2e584d49fcefac989a76971d35ec025db9b"
 
 
 def commit_id(version):
@@ -113,7 +113,7 @@ class ObserverMutationTests(unittest.TestCase):
             version = dict(major=2, minor=12, micro=2)
             if not self.helper:
                 return json.dumps(version) * 2
-            fork = dict(version, additional="-pam.ac6ffec0f923", git_commit=COMMIT, git_tree_modified="false")
+            fork = dict(version, additional="-pam.23ebd2e584d4", git_commit=COMMIT, git_tree_modified="false")
             client = version if self.fault == "stock_cli" else fork
             server = version if self.fault == "stock" else fork
             if self.fault == "dirty":
@@ -313,7 +313,7 @@ class ObserverMutationTests(unittest.TestCase):
         self.preflight.assert_called_once_with(self.root, **STRICT)
         result = json.loads(output.getvalue())
         self.assertEqual(result, json.loads(self.report.read_text()))
-        self.assertEqual(result["version"], "2.12.2-pam.ac6ffec0f923")
+        self.assertEqual(result["version"], "2.12.2-pam.23ebd2e584d4")
         self.assertEqual(result["server_git_commit"], COMMIT)
         self.assertEqual(result["schema"], 2)
         self.assertEqual(result["read_preflight_schema"], 3)

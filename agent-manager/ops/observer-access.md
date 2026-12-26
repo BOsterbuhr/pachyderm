@@ -31,7 +31,7 @@ The second flag requires the first. Each authenticated observer command starts i
 
 Schema 3 records the generic 403 response separately from the principal-specific PFS denial. A matching 403 alone cannot identify an authenticated user. The check requires a matching resource and error shape, a native permission denial on every pinned target and successful signed reads of the same control receipt before and after each user's batch. Anonymous control reads must fail. The deployment and session must still match at the end.
 
-The original check and the metadata-only flag retain their older S3 expectations. Synthetic response tests cover the new mode. A live schema 3 result still requires an installed fork with both changes. Use the [matching prerelease client](baseline.md#matching-operator-client) and server build `2.12.2-pam.ac6ffec0f923` at `ac6ffec0f923fee34d77838e2ab15c5914d6c078`. On the stock server this read-only check stopped at `version_mismatch` before attempting the per-user checks. The [restricted write probe](observer-mutation.md#restricted-fork-mode) requires this read preflight.
+The original check and the metadata-only flag retain their older S3 expectations. Synthetic response tests cover the new mode. A live schema 3 result still requires an installed fork with both changes. Use the [matching prerelease client](baseline.md#matching-operator-client) and server build `2.12.2-pam.23ebd2e584d4` at `23ebd2e584d49fcefac989a76971d35ec025db9b`. On the stock server this read-only check stopped at `version_mismatch` before attempting the per-user checks. The [restricted write probe](observer-mutation.md#restricted-fork-mode) requires this read preflight.
 
 ## Run from the trusted workstation
 

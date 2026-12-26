@@ -28,7 +28,7 @@ The helper accepts only `pam-tree-` followed by ten lowercase hexadecimal digits
 
 ## Restricted fork mode
 
-This is a separate opt-in test for a **qualified disposable fork installation**. Use the [matching prerelease client](baseline.md#matching-operator-client), the clean server revision `ac6ffec0f923fee34d77838e2ab15c5914d6c078` with version `2.12.2-pam.ac6ffec0f923`, restricted metadata and native authentication. Do not use the [image smoke archive](baseline.md#release-limits) for a live trial. The stock pilot rejected the read-only version check. No strict write trial ran on that cluster. Keep the stock runtime untouched. These instructions assume a separately prepared fork runtime, two existing user sessions, their control receipts and the synthetic six-agent review. The release bootstrap remains pinned to the original release.
+This is a separate opt-in test for a **qualified disposable fork installation**. Use the [matching prerelease client](baseline.md#matching-operator-client), the clean server revision `23ebd2e584d49fcefac989a76971d35ec025db9b` with version `2.12.2-pam.23ebd2e584d4`, restricted metadata and native authentication. Do not use the [image smoke archive](baseline.md#release-limits) for a live trial. The stock pilot rejected the read-only version check. No strict write trial ran on that cluster. Keep the stock runtime untouched. These instructions assume a separately prepared fork runtime, two existing user sessions, their control receipts and the synthetic six-agent review. The release bootstrap remains pinned to the original release.
 
 The ordinary CLI looks up repository metadata before uploading a file. An unassigned peer can fail that lookup even if a write was never attempted. The [one-shot client](observer-put/main.go) invokes the public PFS write method directly and accepts only the expected writer success or exact subject, repository and `REPO_WRITE` denial. It verifies the fixed loopback endpoint, deployment identity, cluster state, session principal and expiry using a temporary private configuration. It never accepts a user-specified file path or body.
 
@@ -44,7 +44,7 @@ umask 077
 helper="$PWD/ops/observer-put"
 fork=$(cd ../pachyderm && pwd)
 scratch=$(mktemp -d)
-rev=ac6ffec0f923fee34d77838e2ab15c5914d6c078
+rev=23ebd2e584d49fcefac989a76971d35ec025db9b
 git -C "$fork" worktree add --detach "$scratch/src" "$rev"
 (
   cd "$scratch/src"

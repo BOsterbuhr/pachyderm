@@ -86,8 +86,8 @@ TOKENS = {"reviewer": "a" * 32, "peer": "b" * 32}
 EMPTY = "Roles: []\nPermissions: []\n"
 VIEWER = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
 VERSION = json.dumps(dict(major=2, minor=12, micro=2))
-FORK = dict(major=2, minor=12, micro=2, additional="-pam.ac6ffec0f923",
-            git_commit="ac6ffec0f923fee34d77838e2ab15c5914d6c078", git_tree_modified="false")
+FORK = dict(major=2, minor=12, micro=2, additional="-pam.23ebd2e584d4",
+            git_commit="23ebd2e584d49fcefac989a76971d35ec025db9b", git_tree_modified="false")
 FORK_PAIR = json.dumps(FORK) * 2
 CONTENT = b"synthetic positive control"
 
@@ -282,7 +282,7 @@ class ObserverAccessTests(unittest.TestCase):
                                          "--require-sanitized-s3"]), 0)
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["schema"], 3)
-        self.assertEqual(report["version"], "2.12.2-pam.ac6ffec0f923")
+        self.assertEqual(report["version"], "2.12.2-pam.23ebd2e584d4")
         self.assertEqual(report["server_git_commit"], FORK["git_commit"])
         # Include whoami, grant and catalog reads, plus every pinned file read.
         for invocation in self.read.call_args_list:
