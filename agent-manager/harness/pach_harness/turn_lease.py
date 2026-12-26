@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from uuid import uuid4
 
+from .manager import canonical
 from .native_identity import Principal
 from .run_control import _ID, _matches, _require
 
@@ -50,6 +51,22 @@ _SCHEMA = (
        WHEN NEW.state='suspended'
        BEGIN UPDATE turn_leases SET state='cancelled' WHERE tenant=NEW.tenant AND project=NEW.project
              AND run_id=NEW.run_id AND state='open'; END""",
+    """CREATE TRIGGER IF NOT EXISTS retain_turn BEFORE DELETE ON turn_leases
+       BEGIN SELECT RAISE(ABORT,'immutable turn'); END""",
+    """CREATE TRIGGER IF NOT EXISTS close_turn_once BEFORE UPDATE ON turn_leases
+       WHEN OLD.state!='open' OR NEW.state='open'
+         OR (OLD.tenant,OLD.project,OLD.run_id,OLD.generation,OLD.checkpoint,OLD.actor,
+             OLD.worker,OLD.token,OLD.expires) IS NOT
+            (NEW.tenant,NEW.project,NEW.run_id,NEW.generation,NEW.checkpoint,NEW.actor,
+             NEW.worker,NEW.token,NEW.expires)
+       BEGIN SELECT RAISE(ABORT,'immutable turn'); END""",
+    """CREATE TRIGGER IF NOT EXISTS append_turn BEFORE INSERT ON turn_leases
+       WHEN NEW.state!='open' OR EXISTS (SELECT 1 FROM turn_leases WHERE tenant=NEW.tenant
+           AND project=NEW.project AND run_id=NEW.run_id AND state='open')
+         OR NEW.generation!=1+coalesce(
+          (SELECT max(generation) FROM turn_leases WHERE tenant=NEW.tenant AND project=NEW.project
+           AND run_id=NEW.run_id),0)
+       BEGIN SELECT RAISE(ABORT,'invalid turn generation'); END""",
 )
 
 
@@ -58,10 +75,28 @@ def _install(db):
         db.execute(statement)
 
 
-def _check(db):
-    names = db.execute("""SELECT name FROM sqlite_master WHERE name IN
-                          ('turn_leases','one_open_turn','fence_turn','suspend_turn')""")
-    _require(len(names.fetchall()) == len(_SCHEMA), "conflict")
+def _bind_history(db, key, checkpoint, admission, digest):
+    """Pin the latest generation and each spent grant to the tree's independent hash."""
+    definitions = {row[0] for row in db.execute(
+        "SELECT sql FROM sqlite_master WHERE tbl_name IN ('turn_leases','step_calls','runs')")}
+    _require(admission.startswith(_PREFIX) and
+             all(sql.replace(" IF NOT EXISTS", "") in definitions for sql in _SCHEMA), "conflict")
+    latest = db.execute("""SELECT * FROM turn_leases WHERE tenant=? AND project=? AND run_id=?
+                           ORDER BY generation DESC LIMIT 1""", key).fetchone()
+    live = db.execute("""SELECT generation FROM turn_leases WHERE tenant=? AND project=?
+                         AND run_id=? AND state='open'""", key).fetchone()
+    _require(not live or (live[0] == latest["generation"] and latest["checkpoint"] == checkpoint),
+             "conflict")
+    digest.update(canonical([admission, tuple(latest) if latest else None]).encode())
+    # Index lookups by call ID are bounded by the 100 logical turns, even
+    # after repeated abandonment or expiry of unspent reservations.
+    rows = db.execute("""SELECT c.actor AS caller,c.seq,l.* FROM step_calls c LEFT JOIN turn_leases l
+                         USING(tenant,project,run_id,call_id)
+                         WHERE c.tenant=? AND c.project=? AND c.run_id=? ORDER BY c.call_id""", key)
+    for row in rows:
+        _require(row["state"] == "committed" and row["caller"] == row["actor"] and
+                 (row["seq"] is None or row["seq"] == row["checkpoint"] + 1), "conflict")
+        digest.update(canonical(tuple(row)).encode())
 
 
 def _now(service):

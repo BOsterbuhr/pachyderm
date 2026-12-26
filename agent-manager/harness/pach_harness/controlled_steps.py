@@ -14,7 +14,7 @@ from .host_adapter import _request
 from .manager import canonical
 from .native_identity import Principal
 from .run_control import (RunControl, _KEY, _checked_tree, _matches, _record_hash,
-                          _request_hash, _require, _run, _summary)
+                          _request_hash, _require, _run, _summary, _update_lease_hash)
 from .tree import AgentTree
 
 
@@ -46,7 +46,8 @@ class ControlledSteps:
                 initial = canonical(AgentTree.initial(cfg["goal"]))
                 db.execute("""INSERT INTO step_trees(tenant,project,run_id,admission,state,record_hash)
                               VALUES (?,?,?,?,?,?)""",
-                           (*self.key, self._admission(), initial, _record_hash(db, self.key, 0, initial)))
+                           (*self.key, self._admission(), initial,
+                            _record_hash(db, self.key, 0, initial, self._admission())))
             self._tree(db)
 
     def _admission(self):
@@ -55,8 +56,6 @@ class ControlledSteps:
     def _tree(self, db):
         tree = _checked_tree(db, _run(db, self.scope, self.run_id))
         _require(tree and tree["admission"] == self._admission(), "conflict")
-        if self.leased:
-            turn_lease._check(db)
         return tree
 
     def _worker(self, actor, verify):
@@ -76,7 +75,7 @@ class ControlledSteps:
     def claim(self, actor, verify, checkpoint, *, seconds=30):
         """Reserve one simulation turn. Only the trusted verifier supplies the worker identity."""
         _require(self.leased and type(checkpoint) is int and checkpoint >= 0)
-        with self.control._transaction() as db:
+        with self.control._transaction(exclusive=True) as db:
             worker = self._worker(actor, verify)
             row = _run(db, self.scope, self.run_id, active=True)
             tree = self._tree(db)
@@ -85,20 +84,25 @@ class ControlledSteps:
             _require(context and context["remaining"] > 0, "conflict")
             if actor != context["agent"]["id"]:
                 raise PermissionError("denied")
-            return turn_lease._claim(db, self, worker, actor, checkpoint, seconds)
+            lease = turn_lease._claim(db, self, worker, actor, checkpoint, seconds)
+            _update_lease_hash(db, self.key, tree)
+            _require(lease.expires > turn_lease._now(self), "conflict")
+            return lease
 
     def cancel(self, lease, verify):
         """Abandon an unused reservation. Branch cancellation remains a cancel_agent turn."""
         _require(self.leased and type(lease) is turn_lease.TurnLease)
-        with self.control._transaction() as db:
+        with self.control._transaction(exclusive=True) as db:
             worker = self._worker(lease.actor, verify)
             _run(db, self.scope, self.run_id, active=True)
-            checkpoint = self._tree(db)["checkpoint"]
-            turn_lease._authorize(db, self, worker, lease.actor, lease, checkpoint)
+            tree = self._tree(db)
+            turn_lease._authorize(db, self, worker, lease.actor, lease, tree["checkpoint"])
             turn_lease._close(db, self, lease)
+            _update_lease_hash(db, self.key, tree)
+            _require(lease.expires > turn_lease._now(self), "conflict")
 
     def step(self, actor, verify, raw, delivery_id, *, lease=None):
-        with self.control._transaction() as db:
+        with self.control._transaction(exclusive=self.leased) as db:
             # Recheck the certificate after acquiring the same lock as suspend.
             worker = self._worker(actor, verify)
             _require(self.leased == (lease is not None), "conflict")
@@ -183,7 +187,7 @@ class _Turn:
                             (*key, self.actor, digest, receipt, event, seq, at))
             current = seq if seq is not None else checkpoint
             saved = canonical(state) if seq is not None else tree["state"]
-            record_hash = _record_hash(self.db, self.service.key, current, saved)
+            record_hash = _record_hash(self.db, self.service.key, current, saved, tree["admission"])
             self.db.execute("""UPDATE step_trees SET checkpoint=?,state=?,record_hash=?
                                WHERE tenant=? AND project=? AND run_id=?""",
                             (current, saved, record_hash, *self.service.key))

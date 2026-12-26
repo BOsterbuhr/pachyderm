@@ -116,7 +116,7 @@ def _run(db, scope, run_id, *, active=False):
     return row
 
 
-def _record_hash(db, key, checkpoint, state):
+def _record_hash(db, key, checkpoint, state, admission):
     # Detect inconsistent local records, including lost rejection charges.
     # The 100-turn cap bounds this scan. Repeated deliveries are not turns.
     digest = sha256(canonical([key, checkpoint]).encode())
@@ -124,14 +124,24 @@ def _record_hash(db, key, checkpoint, state):
     for call in db.execute("""SELECT call_id,actor,request_hash,receipt,event,seq,at FROM step_calls
                               WHERE tenant=? AND project=? AND run_id=? ORDER BY call_id""", key):
         digest.update(canonical(tuple(call)).encode())
+    if admission.startswith("leased-"):
+        from .turn_lease import _bind_history
+        _bind_history(db, key, checkpoint, admission, digest)
     return digest.hexdigest()
+
+
+def _update_lease_hash(db, key, tree):
+    # Only after checking the old hash under the same writer lock.
+    digest = _record_hash(db, key, tree["checkpoint"], tree["state"], tree["admission"])
+    db.execute("""UPDATE step_trees SET record_hash=? WHERE tenant=? AND project=? AND run_id=?""",
+               (digest, *key))
 
 
 def _checked_tree(db, row):
     key = row["tenant"], row["project"], row["root"]
     tree = db.execute("SELECT * FROM step_trees WHERE tenant=? AND project=? AND run_id=?", key).fetchone()
     if tree:
-        if tree["record_hash"] != _record_hash(db, key, tree["checkpoint"], tree["state"]):
+        if tree["record_hash"] != _record_hash(db, key, tree["checkpoint"], tree["state"], tree["admission"]):
             raise RuntimeError("Inconsistent companion checkpoint")
         state = json.loads(tree["state"])
         completed = all(a["status"] == "completed" for a in state["agents"])
@@ -204,7 +214,7 @@ class RunControl:
             pass
 
     @contextmanager
-    def _transaction(self, *, initialize=False):
+    def _transaction(self, *, initialize=False, exclusive=False):
         info = self.path.lstat()
         _require(os.path.samestat(self.identity, info) and stat.S_ISREG(info.st_mode)
                  and info.st_nlink == 1 and info.st_uid == os.getuid() and not info.st_mode & 0o077)
@@ -212,7 +222,9 @@ class RunControl:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            # Leased writers wait for rollback-journal readers before sampling
+            # the deadline. In WAL mode readers do not block writer commit.
+            db.execute("BEGIN EXCLUSIVE" if exclusive else "BEGIN IMMEDIATE")
             app = db.execute("PRAGMA application_id").fetchone()[0]
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if initialize and not app and not version and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
@@ -291,12 +303,16 @@ class RunControl:
     def suspend(self, principal, run_id):
         scope = _auth(principal)
         with self._transaction() as db:
-            _require(_run(db, scope, run_id)["state"] != "completed", "conflict")
+            row = _run(db, scope, run_id)
+            _require(row["state"] != "completed", "conflict")
+            tree = _checked_tree(db, row)
             db.execute("""WITH RECURSIVE branch(id) AS (
                             SELECT ? UNION ALL SELECT r.run_id FROM runs r JOIN branch ON r.parent=branch.id
                             WHERE tenant=? AND project=?)
                           UPDATE runs SET state='suspended' WHERE tenant=? AND project=? AND state='active'
                           AND run_id IN (SELECT id FROM branch)""", (run_id, *scope, *scope))
+            if tree and tree["admission"].startswith("leased-"):
+                _update_lease_hash(db, (*scope, run_id), tree)
             return _summary(db, _run(db, scope, run_id))
 
     def attempt(self, principal, run_id, key, operation, payload):

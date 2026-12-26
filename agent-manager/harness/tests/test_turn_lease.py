@@ -1,4 +1,6 @@
 """Trusted local workers, independent managers, no network or provider calls."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 import json
 import multiprocessing
@@ -6,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -182,6 +185,84 @@ class LeaseTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             _publish(self.open(), "original", old, raw)
         self.assertEqual(self.summary()["remaining"], 21)
+
+    def test_real_reader_lock_delays_claim_and_blocks_expired_publication(self):
+        service = self.service
+        service.control.clock = time.time
+        started = Event()
+
+        def submit(grant=None):
+            started.set()
+            if grant is None:
+                return service.claim("a1", _verify(service, "alpha"), 0, seconds=1)
+            return _publish(service, "alpha", grant, _message(service, 0, "list_agents"))
+
+        with ThreadPoolExecutor(1) as pool, closing(sqlite3.connect(self.path)) as reader:
+            self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            grant = None
+            for operation in ("claim", "publish"):
+                started.clear()
+                reader.execute("BEGIN")
+                reader.execute("SELECT * FROM runs").fetchall()
+                future = pool.submit(submit, grant)
+                self.assertTrue(started.wait(2))
+                time.sleep(1.1)
+                self.assertFalse(future.done())
+                released = time.time()
+                reader.rollback()
+                if operation == "claim":
+                    grant = future.result(timeout=5)
+                    self.assertGreaterEqual(grant.expires, released + 1)
+                else:
+                    with self.assertRaises(ControlError):
+                        future.result(timeout=5)
+        self.assertEqual(self.summary()["remaining"], 22)
+
+    def test_cancelled_grant_cannot_reopen_even_with_trigger_restored(self):
+        grant = self.claim(0)
+        self.service.cancel(grant, _verify(self.service, "alpha"))
+        with self.assertRaises(sqlite3.IntegrityError), self.control._transaction() as db:
+            db.execute("UPDATE turn_leases SET state='open'")
+        self.corrupt("close_turn_once", "UPDATE turn_leases SET state='open'")
+        with self.assertRaises(RuntimeError):
+            self.open()
+        with self.assertRaises(RuntimeError):
+            self.send(grant, "list_agents")
+
+    def corrupt(self, trigger, sql):
+        # Simulate a selective restore with intact trigger definitions.
+        with self.control._transaction() as db:
+            definition = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (trigger,)).fetchone()[0]
+            db.execute("DROP TRIGGER " + trigger)
+            db.execute(sql)
+            db.execute(definition)
+
+    def test_lost_committed_history_never_resets_generation(self):
+        grant = self.claim(0)
+        self.send(grant, "list_agents")
+        with self.assertRaises(sqlite3.IntegrityError), self.control._transaction() as db:
+            db.execute("DELETE FROM turn_leases")
+        self.corrupt("retain_turn", "DELETE FROM turn_leases")
+        with self.assertRaises(ControlError):
+            self.open()
+        with self.assertRaises(ControlError):
+            self.claim(1)
+        with self.assertRaises(ControlError):
+            self.summary()
+
+    def test_non_latest_spent_worker_bound_to_checkpoint(self):
+        self.send(self.claim(0), "list_agents")
+        self.claim(1)
+        self.corrupt("close_turn_once", "UPDATE turn_leases SET worker='other' WHERE generation=1")
+        with self.assertRaises(RuntimeError):
+            self.open()
+
+    def test_inert_same_name_trigger_is_refused(self):
+        with self.control._transaction() as db:
+            db.execute("DROP TRIGGER fence_turn")
+            db.execute("CREATE TRIGGER fence_turn BEFORE INSERT ON step_calls BEGIN SELECT 1; END")
+        with self.assertRaises(ControlError):
+            self.open()
 
     def test_admission_no_bypass_and_scope_revocation(self):
         s = self.service

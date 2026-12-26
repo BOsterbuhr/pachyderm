@@ -61,20 +61,33 @@ invalidates the outstanding grant and denies cached replies.
   arguments, foreign workers, cancelled actors and suspended runs are denied.
   Treat unexpected conflicts as a hold. Never invent another call ID to
   recover an uncertain operation.
-- The SQLite writer lock serializes claim, expiry, cancellation, suspension
-  and publication. Publication records the grant, call, event, tree and
-  delivery in one transaction. An expired grant at final validation or a
-  failed commit check leaves no partially accepted turn.
+- Leased claims, cancellations and publications take an exclusive SQLite
+  transaction before checking the clock. This waits for existing readers
+  in rollback-journal mode. WAL readers do not block a writer's commit.
+  Ordinary unleased turns keep their existing immediate transactions.
+  Publication records the grant, call, event, tree and delivery together.
+  The final expiry check runs just before requesting commit. If the check
+  fails, the transaction rolls back. A storage sync, process pause or
+  delayed reply can still cross the deadline after that check. Use the
+  original grant and call to reconcile an unconfirmed outcome.
 
 ## Upgrade and rollback
 
 Stop writers and back up the private database before upgrading. Use the
 [ordinary schema upgrade](controlled-steps.md) first for a version 1 file.
 The first leased binding adds the `turn_leases` table, its one-open-turn
-index and two triggers within schema 2. Ordinary trees can coexist in the
+index and five triggers within schema 2. Ordinary trees can coexist in the
 same file. No existing run changes mode. The admission prefix excludes
 older step writers, and a trigger rejects an unfenced call. A leased
-reopen requires all four extension objects.
+reopen checks the exact extension definitions. The tree checkpoint hash
+pins the latest grant and each committed grant alongside its original
+call. The manager reads at most 100 logical calls and uses an indexed
+lookup for the latest generation. It does not audit every old abandoned
+reservation. Closed grants cannot be reopened or deleted by ordinary SQL.
+
+The earlier experimental lease format lacks these checkpoint pins.
+Preserve it for independent reconciliation. This version refuses to
+adopt those leased runs. Use a fresh admission for new work.
 
 For rollback, stop every writer, preserve the database and reconcile
 intervening work before restoring an older backup. Do not drop the lease
@@ -96,6 +109,9 @@ supplies synthetic identities and advances a shared test clock across the
 expiry boundary. It checks exclusive claim, takeover, stale and foreign
 worker denial, one child after reply recovery, two delivery records and
 suspension by a third manager. A separate case waits for real wall-clock
-expiry after the first worker exits. Other cases exercise six actors over 22
+expiry after the first worker exits. A held read transaction delays claim
+and blocks publication past expiry. Selective restore tests cover lost
+grants, reopened cancellation and changed worker identity. Other cases
+exercise six actors over 22
 turns, branch cancellation, all ten tools, validation rollback and the
 read-only companion review.
