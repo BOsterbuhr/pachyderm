@@ -141,11 +141,12 @@ def run_turn(*, prompt, history, mode, config, emit, check):
                         sent, last = len(text), time.monotonic()
             except ModelError as exc:
                 # The decoder reports verified counts before a token-limit error.
-                if str(exc) != studio_model._BUDGET or not usage or node == "answer":
+                if str(exc) != studio_model._BUDGET or not usage:
                     raise
                 if node != "plan" and text.strip():
                     check()
-                    notice = "\n[Specialist reached the token limit.]"
+                    notice = ("\n\n[Answer reached the token limit. Ask me to continue.]"
+                              if node == "answer" else "\n[Specialist reached the token limit.]")
                     emit("delta", node, dict(text=notice))
                     text += notice
         check()

@@ -114,6 +114,28 @@ class ChatModelTests(unittest.TestCase):
         self.assertIn("Part", self.requests()[-1]["messages"][-1]["content"])
         self.assertEqual(self.output("answer"), "Final")
 
+    def test_answer_length_finish_preserves_partial_text_and_counts(self):
+        self.turn(Reply("First part.", finish="length"), mode="direct")
+        self.assertTrue(self.output("answer").startswith("First part."))
+        self.assertIn("token limit", self.output("answer"))
+        self.assertIn("continue", self.output("answer"))
+        self.assertEqual(self.events[-1], ("done", "answer", dict(input_tokens=20, output_tokens=5)))
+        self.conn.request.assert_called_once()
+
+    def test_length_finish_requires_public_content_usage_and_end_marker(self):
+        missing_usage = Reply("Text", finish="length")
+        missing_usage.seek(missing_usage.getvalue().index(b'data: {"choices": []'))
+        missing_usage.write(b"data: [DONE]\n\n")
+        missing_usage.truncate()
+        missing_usage.seek(0)
+        incomplete = Reply("Text", finish="length")
+        incomplete.truncate(incomplete.getvalue().index(b"data: [DONE]"))
+        for response in (Reply("  ", finish="length"), missing_usage, incomplete):
+            with self.subTest(response=response), self.assertRaises(chat.ModelError):
+                self.turn(response, mode="direct")
+        self.assertFalse(any(kind == "done" for kind, _, _ in self.events))
+        self.assertNotIn("continue", self.output("answer"))
+
     def test_remote_key_only_sent_in_headers(self):
         self.conn = self.remote.return_value
         config = dict(endpoint="https://api.openai.com/v1/chat/completions", model="gpt-6.3-astra",
