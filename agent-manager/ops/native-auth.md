@@ -64,6 +64,21 @@ Expect two successful checks. Each account reads its own receipt through PFS and
 
 **Foreign metadata remains visible.** On this release, project and repository inspection can return metadata even without grants. Check `foreign_metadata_visible` and the file denials separately. These checks cover specific reads. They do not establish mutation denial or authorize dispatch.
 
+## View the authenticated six-agent run
+
+The prepared pilot also has one real tree in `pam-tree-59958b9891`. Its host-owned review policy admits the synthetic reviewer account only. That account has `projectViewer` and no file roles on this project. The peer has no project grant here. These permissions are independent of the receipt-test projects above.
+
+From `harness` on the trusted workstation, run the following after verifying your session. The profile switch selects a local session file. Never accept that switch from a browser or a model. This is an operator command with access to both pilot profiles.
+
+```sh
+python3 -B -S -m pach_harness.native_console --runtime "$RUNTIME" --project pam-tree-59958b9891 --name reviewer --export
+python3 -B -S -m pach_harness.native_console --runtime "$RUNTIME" --project pam-tree-59958b9891 --name reviewer --after 23
+```
+
+The first command checks the project and five repositories on every read. It reports six agents, 26 events, three jobs and six file references. Open `$RUNTIME/pam-tree-59958b9891/observer-26.html` locally. The second command reports the three remaining events. A missing policy, an unrecognized case, an expired session or a role mismatch blocks a new read. The command never mints credentials. It checks the native user and the private `native/<project>-review.json` policy against the single run in the original database.
+
+The [redacted synthetic export](../evidence/Native-Review-Console.html) is an offline copy. Revoking access blocks future requests but cannot recall existing copies. In the live exercise a peer read failed, removing the reviewer's project role blocked a poll at version 26, and restoring it allowed the three-event catch-up. Both users were denied the sampled Capacity report through PFS and S3.
+
 ## Check the original evidence with temporary robots
 
 From `harness`, run these operator checks only with the original private case records present. Both **create and revoke temporary robot credentials and change repository grants**. They leave the original commits and jobs in place.

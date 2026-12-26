@@ -6,6 +6,8 @@ This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShe
 
 ## Native authentication on the pilot
 
+Open the [authenticated run’s redacted Console](evidence/Native-Review-Console.html) for the 26-turn tree, or [query the actual checkpoint](ops/native-auth.md#view-the-authenticated-six-agent-run) from the trusted host. The reviewer used only `projectViewer` on this tree. Removing the grant stopped the next poll. The peer could not read the tree, and direct access to the sampled report was denied for both users. The exported HTML remains readable offline after revocation.
+
 [Start the prepared installation](ops/native-auth.md) to use the local Dex issuer and Pachyderm authentication. The private operator configuration and both synthetic user profiles stay under the ignored `.runtime/native` directory on this host. Do not copy it into Git or a sandbox.
 
 | Live check | Observed result |
@@ -16,7 +18,7 @@ This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShe
 | Six-agent workflow | One scoped robot ran a scripted 26-turn tree with 26 distinct deleted microVMs. A fresh reader verified the three reports and three jobs after the pipeline stopped. |
 | Dispatch | Two native cases each consumed one delivery and recorded one deleted VM. One survived pod replacements and a full pause. The other recovered a lost release response. |
 
-The [native observations](evidence/native-auth.json) and [native tree](evidence/native-tree.json) are unsigned synthetic samples. The [original signed snapshot](evidence/signed) predates native authentication. The Console at the top of this page displays that original run. The reviewer test uses a separate fixture with real sessions and file reads.
+The [native observations](evidence/native-auth.json) and [native tree](evidence/native-tree.json) are unsigned synthetic samples. The [original signed snapshot](evidence/signed) predates native authentication. The Console at the top of this page displays that original run. The two 22-event reviewer fixtures are separate from the 26-turn checkpoint.
 
 **Release remains on hold.** The native `repoReader` role includes pipeline-reader administration. The application limits observer operations, but raw credentials cannot guarantee a read-only interface. The same-node ingress and egress test covers one temporary pod pair. The OpenShell microVM driver ran on the Mac. The Kubernetes sandbox controller and CRD remain absent. No external action or customer data was used.
 

@@ -57,11 +57,19 @@ def _grants(cli, token, project, *, own):
     info = pach_auth._object(_read(cli, "inspect", "project", project, "--raw", token=token))
     _require(info.get("project") == ref, "project_mismatch")
     pach_auth._permissions(info, "projectViewer" if own else None, {"PROJECT_LIST_REPO"} if own else set())
-    for repo in ("review-notes", "tasks"):
+    # A tree reviewer gets only projectViewer and may see the redacted feed.
+    # The two separate file-test accounts need repoReader on dispatch receipts.
+    tree = project.startswith("pam-tree-")
+    repos = ["review-notes", "tasks"]
+    if tree:
+        repos.extend(["evidence-a1", "evidence-a4", "evidence-a6"])
+    for repo in repos:
         info = pach_auth._object(_read(cli, "inspect", "repo", repo, "--project", project,
                                        "--raw", token=token))
         _require(info.get("repo") == dict(project=ref, name=repo, type="user"), "repo_mismatch")
-        pach_auth._permissions(info, "repoReader" if own else None, pach_auth._READER if own else set())
+        readable = own and not tree
+        pach_auth._permissions(info, "repoReader" if readable else None,
+                               pach_auth._READER if readable else set())
 
 
 def _receipt(root, project):
