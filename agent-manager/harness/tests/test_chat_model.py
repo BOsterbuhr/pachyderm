@@ -14,13 +14,13 @@ _HISTORY = [dict(role="user", content="My name is Amy."), dict(role="assistant",
 
 
 class Reply(BytesIO):
-    def __init__(self, text, *, finish="stop", status=200):
+    def __init__(self, text, *, finish="stop", status=200, tokens=5):
         def event(**fields):
             return b"data: " + json.dumps(fields).encode() + b"\n\n"
         payload = b"".join(event(choices=[dict(index=0, delta=delta)]) for delta in [
             dict(reasoning_content="hidden"), dict(content=text[:3]), dict(content=text[3:])])
         payload += event(choices=[dict(index=0, delta={}, finish_reason=finish)])
-        payload += event(choices=[], usage=dict(prompt_tokens=20, completion_tokens=5))
+        payload += event(choices=[], usage=dict(prompt_tokens=20, completion_tokens=tokens))
         super().__init__(payload + b"data: [DONE]\n\n")
         self.status = status
         self.headers = Message()
@@ -113,6 +113,44 @@ class ChatModelTests(unittest.TestCase):
         self.assertIn("token limit", self.output("s1"))
         self.assertIn("Part", self.requests()[-1]["messages"][-1]["content"])
         self.assertEqual(self.output("answer"), "Final")
+
+    def test_team_generates_long_program_once_without_changing_other_budgets(self):
+        source = "print(1)\n" * 145
+        with patch.object(chat.chat_sandbox, "run_python", return_value=dict(
+                stdout="1\n" * 145, stderr="", exit_code=0, elapsed_s=.1)) as run:
+            self.turn('{"specialists":["Engineer","Tester"]}', "first", "second",
+                      Reply(source, tokens=580), "Done", mode="team", prompt="Run Python to simulate jobs.")
+        self.assertEqual([body["max_tokens"] for body in self.requests()], [96, 192, 192, 2048, 384])
+        self.assertEqual(self.requests()[3]["temperature"], 0)
+        self.assertEqual(self.output("coder"), source)
+        self.assertEqual([d["output_tokens"] for k, n, d in self.events if k == "done" and n == "coder"], [580])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], source)
+
+    def test_partial_code_is_never_executed_or_retried_even_if_syntactically_valid(self):
+        for limit, used, hint in ((512, 512, "--code-tokens 1024"), (4096, 4096, "smaller program"),
+                                  (2048, 300, "shorter prompt")):
+            self.conn.reset_mock()
+            self.events.clear()
+            with self.subTest(limit=limit), patch.object(chat.chat_sandbox, "run_python") as run:
+                with self.assertRaisesRegex(chat.ModelError, f"{used} tokens.*No code ran.*{hint}"):
+                    self.turn(Reply("print(1)", finish="length", tokens=used), prompt="Run Python to simulate jobs.",
+                              config=dict(_LOCAL, code_tokens=limit))
+                run.assert_not_called()
+                self.conn.request.assert_called_once()
+                self.assertEqual(self.requests()[0]["max_tokens"], limit)
+                self.assertFalse(any(k == "done" or n != "coder" for k, n, _ in self.events))
+
+    def test_openai_program_override_is_explicit_and_bounded(self):
+        self.conn = self.remote.return_value
+        config = dict(endpoint="https://api.openai.com/v1/chat/completions", model="fixture",
+                      key="fixture-only", local_qwen=False, code_tokens=1024)
+        with patch.object(chat.chat_sandbox, "run_python") as run, self.assertRaisesRegex(chat.ModelError, "counts"):
+            self.turn(Reply("print(1)", tokens=1025), mode="code", config=config)
+        run.assert_not_called()
+        request, = self.requests()
+        self.assertEqual(request["max_completion_tokens"], 1024)
+        self.assertNotIn("temperature", request)
 
     def test_answer_length_finish_preserves_partial_text_and_counts(self):
         self.turn(Reply("First part.", finish="length"), mode="direct")

@@ -15,6 +15,7 @@ import threading
 from urllib.parse import urlsplit
 import webbrowser
 
+from .chat_model import code_budget
 from .chat_server import ChatHTTP
 from .chat_store import Chat, ChatError
 from .models import ChatModel
@@ -120,9 +121,15 @@ def _connect(root, stack):
 
 
 def _profile(args, stack):
-    if not args.endpoint and args.model in (None, "qwen-local"):
+    local = not args.endpoint and args.model in (None, "qwen-local")
+    try:
+        budget = code_budget(args.code_tokens, local=local)
+    except ValueError as exc:
+        raise ChatError(str(exc)) from None
+    if local:
         proc, endpoint = stack.enter_context(_tunnel())
-        return dict(model="qwen-local", endpoint=endpoint, local_qwen=True, key=""), "Local · Pachyderm", False, proc
+        config = dict(model="qwen-local", endpoint=endpoint, local_qwen=True, key="", code_tokens=budget)
+        return config, "Local · Pachyderm", False, proc
     endpoint = args.endpoint or (_OPENAI if args.model == "gpt-6.3-astra" else None)
     if not endpoint or not args.model or not args.model.isprintable() or len(args.model) > 200:
         raise ChatError("Specify both --endpoint and --model, or omit both for the local pilot.")
@@ -138,7 +145,8 @@ def _profile(args, stack):
         remote = not ipaddress.ip_address(url.hostname).is_loopback
     except ValueError:
         remote = True
-    return dict(model=args.model, endpoint=endpoint, local_qwen=False, key=key), url.netloc, remote, None
+    config = dict(model=args.model, endpoint=endpoint, local_qwen=False, key=key, code_tokens=budget)
+    return config, url.netloc, remote, None
 
 
 def serve(args):
@@ -159,6 +167,7 @@ def serve(args):
             http.timeout = 0.5
             url = f"{http.origin}/#{http.token}"
             print(f"Model: {config['model']} ({provider})", flush=True)
+            print(f"Python agent budget: {config['code_tokens']} tokens", flush=True)
             if pipeline:
                 print("Native turns go to pam-chat. Watch http://localhost:4000/project/pam-chat/conversations",
                       flush=True)

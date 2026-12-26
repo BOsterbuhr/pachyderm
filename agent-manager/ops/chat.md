@@ -41,6 +41,10 @@ Each run uses a fresh, non-root Python 3.12 container on Docker Desktop. It has 
 
 Model calls run sequentially. The prompt limit is 4,000 characters. The model sees up to six recent completed exchanges, sometimes shortened. Generation has a five-minute budget. Publication can take longer.
 
+The Python agent can generate up to 2,048 tokens on the pilot Qwen model. Other providers default to 512. To change only the Python budget, stop the launcher and run `./pam chat --code-tokens 4096` from the Agent Manager root. The range is 128 to 4,096. The model's context window, five-minute deadline and 16 KiB source limit still apply. A cut-off program stays in the conversation as a failed step. The harness never runs it or retries it automatically. Send the request again after restarting.
+
+For a six-pipeline test, choose **Team** and start your prompt with “Run Python” followed by a description of the task. The coordinator selects two specialists, the Python agent writes the program, the sandbox runs it and the assistant reports the result. **Auto** routes an explicit Python request straight to the coding steps. Pasting a complete Python block skips code generation.
+
 ## What Pachyderm verifies
 
 Each answered turn creates one input commit in `pam-chat`. It triggers a native PPS job for each agent, including the coordinator, specialists, Python author, sandbox and assistant when present. The user message is the graph input. The verification step checks the jobs. Native pipeline names include the role, the first eight characters of the chat ID and a suffix derived from the full conversation ID, roles and edges. A different combination gets a separate graph so unrelated agents stay idle.

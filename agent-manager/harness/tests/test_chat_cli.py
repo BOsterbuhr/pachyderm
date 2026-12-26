@@ -38,6 +38,7 @@ class ShellLauncherTests(unittest.TestCase):
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--local-only", result.stdout)
+        self.assertIn("--code-tokens", result.stdout)
         self.assertEqual(result.stderr, "")
 
     def test_inactive_pyenv_interpreter_with_spaces_in_path(self):
@@ -65,7 +66,7 @@ fi''')
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.root = self.enterContext(tempfile.TemporaryDirectory())
-        self.args = Namespace(data_dir=self.root, port=0, no_open=False, local_only=True, runtime=None,
+        self.args = Namespace(data_dir=self.root, port=0, no_open=False, local_only=True, runtime=None, code_tokens=None,
                               endpoint="http://127.0.0.1:9001/v1/chat/completions", model="demo")
         self.enterContext(patch.dict(os.environ, {"PAM_MODEL_API_KEY": "synthetic-key"}))
         self.output = self.enterContext(redirect_stdout(StringIO()))
@@ -118,8 +119,22 @@ class LauncherTests(unittest.TestCase):
             with ExitStack() as stack:
                 config, _, remote, _ = chat._profile(self.args, stack)
                 self.assertEqual(config["key"], "")
+                self.assertEqual(config["code_tokens"], 2048)
                 self.assertFalse(remote)
             tunnel.return_value.__exit__.assert_called_once()
+
+    def test_budget_override_and_invalid_values_before_connecting(self):
+        with ExitStack() as stack:
+            self.assertEqual(chat._profile(self.args, stack)[0]["code_tokens"], 512)
+            self.args.code_tokens = 4096
+            self.assertEqual(chat._profile(self.args, stack)[0]["code_tokens"], 4096)
+        self.args.endpoint = self.args.model = None
+        with patch.object(chat, "_tunnel") as tunnel:
+            for value in (0, 127, 4097):
+                self.args.code_tokens = value
+                self.assertEqual(chat.serve(self.args), 2)
+            tunnel.assert_not_called()
+        self.assertIn("--code-tokens", self.output.getvalue())
 
     def test_invalid_endpoint_does_not_open_tab_or_disclose_a_key(self):
         with patch.object(chat.webbrowser, "open_new_tab") as open_tab:
