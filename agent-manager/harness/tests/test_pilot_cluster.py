@@ -86,6 +86,21 @@ class PilotClusterTests(unittest.TestCase):
         self.pause(worker, counts="1:1")
         self.pause(worker, ok=True)
 
+    def test_v2_requires_its_tree_marker_and_zero_replica_count(self):
+        project = "pam-tree-a000000000"
+        worker = controller(project).replace("-v1", "-v2")
+        marker = self.root / project / "native-tree.json"
+        marker.parent.mkdir()
+        self.pause(worker)
+        marker.write_bytes(_encode(dict(schema=1, project=PROJECT)))
+        self.pause(worker)
+        marker.write_bytes(_encode(dict(schema=1, project=project)))
+        self.pause(worker.replace("-v2", "-v3"))
+        self.pause(worker, counts="0:1")
+        self.pause(worker, counts="1:0")
+        calls = self.pause(controller(project), worker, ok=True)
+        self.assertFalse(any(c.startswith("scale " + worker) for c in calls))
+
     def test_stopped_dispatches_are_checked_but_only_legacy_workers_are_scaled(self):
         self.bind(PROJECT)
         self.bind(SECOND)

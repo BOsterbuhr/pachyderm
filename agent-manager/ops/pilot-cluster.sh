@@ -16,11 +16,13 @@ from pathlib import Path
 import re
 import sys
 
-match = re.fullmatch(r"replicationcontroller/(pam-(?:d|tree)-[0-9a-f]{10})-review-notes-v1", sys.argv[2])
+match = re.fullmatch(r"replicationcontroller/(pam-(?:d|tree)-[0-9a-f]{10})-review-notes-v([12])", sys.argv[2])
 if not match:
     sys.exit(1)
 project = match.group(1)
 tree = project.startswith("pam-tree-")
+if match.group(2) == "2" and not tree:
+    sys.exit(1)
 path = Path(sys.argv[1]) / project / ("native-tree.json" if tree else "binding.json")
 try:
     if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
@@ -55,7 +57,7 @@ case "$action" in
       case "$worker" in
         replicationcontroller/pam-live-0[123]-review-notes-v1|replicationcontroller/pam-proof02-review-notes-v1)
           to_scale="$to_scale $worker" ;;
-        replicationcontroller/pam-d-*-review-notes-v1|replicationcontroller/pam-tree-*-review-notes-v1)
+        replicationcontroller/pam-d-*-review-notes-v1|replicationcontroller/pam-tree-*-review-notes-v[12])
           bound_worker "$worker" || { echo "Unrecognized dispatch. Inspect it before pausing." >&2; exit 1; }
           counts=$(pilotctl get "$worker" -o 'jsonpath={.spec.replicas}{":"}{.status.replicas}')
           [ "$counts" = "0:0" ] || { echo "Dispatch not confirmed stopped. Inspect it before pausing." >&2; exit 1; }
