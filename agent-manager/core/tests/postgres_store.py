@@ -240,6 +240,7 @@ def run():
     print("manager PostgreSQL adapter verified")
     local_checks("suspension", "test_grant_suspension", "test_suspended_gateway", "test_postgres_suspension")
     local_checks("scale", "test_scale_approval", "test_postgres_scale", "test_scale_uncertainty")
+    local_checks("settlement", "test_scale_evidence", "test_postgres_settlement")
 
 
 if __name__ == "__main__":
