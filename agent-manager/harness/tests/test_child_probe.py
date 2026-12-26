@@ -59,6 +59,26 @@ class ChildProbeTests(unittest.TestCase):
             with self.assertRaises(PachError):
                 probe.resolve(*args)
 
+    def test_recover_admission_from_private_bytes_and_independent_pin(self):
+        folder = self.folder / self.client.project
+        folder.mkdir(mode=0o700)
+        record = probe._manifest(self.options)
+        pin = _sha(probe._encode(record))
+        probe.coexist._save(folder, "admission.json", record)
+        rows = probe._publish_reports(folder, self.options, None, self.robots)
+        restored = probe._restore(folder, pin, self.robots["a1"])
+        self.assertEqual(restored, self.options)
+        self.assertEqual(probe.resolve(folder, restored, None, self.robots["a1"],
+                                       rows["a4"]["handle_id"])[1], probe._REPORTS["a4"])
+        with self.assertRaises(probe.auth.Blocked):
+            probe._restore(folder, "0"*64, self.robots["a1"])
+        with self.assertRaises(probe.auth.Blocked):
+            probe._restore(folder, pin, self.robots["a6"])
+        record["actors"]["a4"].append("extra")
+        (folder / "admission.json").write_bytes(probe._encode(record))
+        with self.assertRaises(probe.auth.Blocked):
+            probe._restore(folder, _sha(probe._encode(record)), self.robots["a1"])
+
     def test_uncertain_write_never_reopens_as_new(self):
         self.client.lose_finish = True
         with self.assertRaises(PachError):

@@ -7,7 +7,7 @@ import uuid
 
 from . import coexist, native_access, native_dispatch, native_pilot, native_setup, pach_auth as auth
 from .child_handles import ChildHandles
-from .live_pach import LivePach, RobotCredentials, _PILOT, _sha
+from .live_pach import LivePach, RobotCredentials, _PILOT, _encode, _sha
 from .native_identity import Principal
 from .pach_auth import _require
 from .pilot import TRANSFORM
@@ -100,6 +100,27 @@ def _expect_denied(error, function, *args):
     raise auth.Blocked("expected_denial_missing")
 
 
+def _manifest(options):
+    return dict(options, actors={a: list(pair) for a, pair in options["actors"].items()})
+
+
+def _restore(directory, pin, parent):
+    """Receive the trusted admission digest separately from the on-disk copy."""
+    data = native_pilot._private(directory / "admission.json")
+    _require(data.keys() == {"actors", "budget", "tenant", "project", "run_id"}
+             and _sha(_encode(data)) == pin and data["tenant"] == "synthetic"
+             and data["project"] == directory.name == parent.project
+             and data["budget"] == _LIMIT and type(data["actors"]) is dict
+             and set(data["actors"]) == {"a1", *_REPORTS}, "admission_changed")
+    actors = {}
+    for actor, pair in data["actors"].items():
+        _require(type(pair) is list and len(pair) == 2 and type(pair[0]) is str
+                 and pair[1] == (None if actor == "a1" else "a1"), "invalid_actor_binding")
+        actors[actor] = tuple(pair)
+    _require(actors["a1"][0] == parent.principal, "parent_changed")
+    return dict(data, actors=actors)
+
+
 def resolve(directory, options, cli, parent, handle_id):
     """On every lookup, require both local authority and fresh native access."""
     ledger = ChildHandles(directory / "handles.db", **options)
@@ -152,8 +173,7 @@ def _exercise(directory, cli, deployment, admin, writer, publisher, job):
         _require(len({r.principal for r in (*robots.values(), publisher)}) == 4, "principal_collision")
         options = dict(tenant="synthetic", project=project, run_id=uuid.uuid4().hex, budget=_LIMIT,
                        actors={a: (r.principal, None if a == "a1" else "a1") for a, r in robots.items()})
-        coexist._save(directory, "admission.json", dict(options, actors={
-            a: list(pair) for a, pair in options["actors"].items()}))
+        coexist._save(directory, "admission.json", _manifest(options))
         parent = robots["a1"]
         with ExitStack() as grants:
             for actor in _REPORTS:
