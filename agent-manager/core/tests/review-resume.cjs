@@ -70,6 +70,21 @@ async function check() {
     const errors = [];
     page.on('pageerror', () => errors.push('page'));
     let polls = 0;
+    let reference;
+    const observed = [];
+    page.on('response', response => {
+      if (response.url() === endpoint) observed.push(response);
+    });
+    // Register before navigation so slow interactions cannot hide a response.
+    const poll = async (index, status) => {
+      if (observed.length < index) {
+        await page.waitForResponse(r => r.url() === endpoint && observed.length >= index,
+          {timeout: 32000});
+      }
+      const response = observed[index - 1];
+      assert.equal(response.status(), status);
+      if (status === 200) assert.equal(await response.finished(), null);
+    };
     await page.route('**/*', async route => {
       const req = route.request();
       if (req.url() === origin + '/') {
@@ -83,6 +98,7 @@ async function check() {
         const cursor = req.headers()['x-pach-review-cursor'] ?? '';
         process.stdout.write(JSON.stringify({poll: ++polls, cursor}) + '\n');
         const reply = JSON.parse((await responses.next()).value);
+        if (polls === 2) reference = reply.json;
         await route.fulfill(reply);
       } catch {
         errors.push('transport');
@@ -105,28 +121,30 @@ async function check() {
     await child.click();
     await details.getByText(/Delegated by/).waitFor();
     await search.fill('Capacity');
-    // Observe all three follow-up polls using the actual production timer.
-    const advance = () => page.waitForEvent('requestfinished', {
-      predicate: r => r.url() === endpoint, timeout: 26000,
-    });
+    const checkRows = async expected => {
+      await timeline.getByRole('heading', {name: 'Run timeline (' + expected.length + ')'}).waitFor();
+      assert.deepEqual(await timeline.locator('li').evaluateAll(items =>
+        items.map(row => row.querySelector('span').textContent)), expected.map(seq => '#' + seq));
+    };
+    await checkRows([4, 6, 10]);
     phase = 'suffix';
-    await advance();
+    await poll(2, 200);
     await page.getByText('Version 26', {exact: true}).waitFor();
     assert.equal(await child.getAttribute('aria-pressed'), 'true');
     assert.equal(await search.inputValue(), 'Capacity');
-    assert.ok(await timeline.locator('li').count() > 0);
+    await checkRows([4, 6, 10, 14, 19, 21]);
     await search.fill('');
-    assert.deepEqual(await timeline.locator('li').evaluateAll(items =>
-      items.map(row => row.querySelector('span').textContent)),
-      Array.from({length: 26}, (_, i) => '#' + (i + 1)));
+    const all = Array.from({length: 26}, (_, i) => i + 1);
+    await checkRows(all);
     phase = 'unchanged';
-    await advance();
-    assert.equal(await timeline.locator('li').count(), 26);
+    await poll(3, 200);
+    await checkRows(all);
     assert.equal(await child.getAttribute('aria-pressed'), 'true');
     phase = 'details';
     const buttons = tree.getByRole('button');
     const reasons = details.getByRole('region', {name: 'Stated reasons'});
-    const links = [];
+    const base = origin + '/project/' + project;
+    const checked = new Set();
     for (let i = 0; i < 6; ++i) {
       const button = buttons.nth(i);
       const name = await button.locator('strong').innerText();
@@ -143,18 +161,21 @@ async function check() {
         await reasons.getByText('Earlier reasons (2)', {exact: true}).click();
         assert.equal(await reasons.locator('p:visible').count(), 3);
       }
-      links.push(...await details.locator('a').evaluateAll(nodes => nodes.map(a => a.href)));
+      const agent = reference.agents.find(a => a.name === name);
+      checked.add(agent.id);
+      const mine = item => item.agent_id === agent.id;
+      const expected = [
+        ...reference.jobs.filter(mine).map(j =>
+          base + '/jobs/' + j.id + '/pipeline/' + j.pipeline + '/logs'),
+        ...reference.artifacts.filter(mine).map(f =>
+          base + '/repos/' + f.repo + '/commit/' + f.commit + f.path + '/'),
+      ];
+      const actual = await details.locator('a').evaluateAll(nodes => nodes.map(a => a.href));
+      assert.deepEqual(actual.sort(), expected.sort());
     }
-    assert.equal(links.length, 9);
-    for (const href of links) {
-      const link = new URL(href);
-      assert.equal(link.origin, origin);
-      assert.ok(link.pathname.startsWith('/project/' + project + '/'));
-      assert.match(href, /[a-f0-9]{32}/);
-    }
+    assert.equal(checked.size, 6);
     phase = 'revocation';
-    const denied = await page.waitForResponse(r => r.url() === endpoint, {timeout: 26000});
-    assert.equal(denied.status(), 403);
+    await poll(4, 403);
     phase = 'denial';
     await page.getByRole('alert').filter({hasText: 'Access denied'}).waitFor();
     phase = 'clearing';
