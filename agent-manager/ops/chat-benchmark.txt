@@ -1,0 +1,25 @@
+Run Python to compare 1, 2, 4, 8, 16 and 32 workers on the same 1,000 synthetic jobs. Review the scheduling and failure assumptions. Use only the sandbox results for the recommendation. Report the fastest configuration within 5% of single-worker cost and explain the tradeoff in two sentences.
+```python
+from random import Random
+from heapq import heapreplace
+
+rng = Random(42)
+jobs = [(i, rng.randint(1, 120), rng.randint(128, 2048), rng.random() < .05) for i in range(1000)]
+busy = sum(t for _, t, _, _ in jobs)
+failed = sum(f for _, _, _, f in jobs)
+assert len({j[0] for j in jobs}) == 1000 and all(128 <= j[2] <= 2048 for j in jobs)
+print("workers seconds jobs/s success failed utilization cost_USD speedup")
+best = None
+for w in (1, 2, 4, 8, 16, 32):
+    ready = [0] * w
+    for _, t, _, _ in jobs:
+        heapreplace(ready, ready[0] + t)
+    s = max(ready)
+    assert sum(ready) == busy and busy <= s*w and s <= busy
+    cost = w*s/3600*0.10
+    print(w, s, round(1000/s, 3), 1000-failed, failed, f"{busy/(w*s):.2%}", round(cost,4), round(busy/s,2))
+    if cost <= 1.05 * busy/3600*0.10 and (best is None or s < best[0]):
+        best = (s,w)
+print("Fastest within 5% of one-worker cost:", best[1], "workers in", best[0], "seconds.")
+print("Assume failed jobs still consume time, no retries, sufficient memory per worker.")
+```

@@ -47,6 +47,8 @@ The pilot uses llama.cpp's repetition penalty for long repeated sequences of Pyt
 
 For a six-pipeline test, choose **Team** and start your prompt with “Run Python” followed by a description of the task. The coordinator selects two specialists, the Python agent writes the program, the sandbox runs it and the assistant reports the result. **Auto** routes an explicit Python request straight to the coding steps. Pasting a complete Python block skips code generation.
 
+For a repeatable workload, paste [the 1,000-job benchmark](chat-benchmark.txt) into **Team**. On macOS, run `pbcopy < ops/chat-benchmark.txt` from the Agent Manager root. It includes the Python program, so this test uses five pipelines. Two specialists and the sandbox feed the assistant. Open the sandbox’s `output.txt` to check all six rows directly. The simulation assigns each job to the next free worker, counts failures after processing, and assumes enough memory for each job. It chooses the shortest runtime within 5% of single-worker cost. These are simulated costs and times.
+
 ## What Pachyderm verifies
 
 Each answered turn creates one input commit in `pam-chat`. It triggers a native PPS job for each agent, including the coordinator, specialists, Python author, sandbox and assistant when present. The user message is the graph input. The verification step checks the jobs. Native pipeline names include the role, the first eight characters of the chat ID and a suffix derived from the full conversation ID, roles and edges. A different combination gets a separate graph so unrelated agents stay idle.
