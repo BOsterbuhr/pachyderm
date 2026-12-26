@@ -181,9 +181,12 @@ def _control(cli, deployment, admin, project, *, strict_root=None):
                 _require(result.returncode == 0, "pfs_control_failed")
             first = _head(cli, admin, project, _PFS)
             _require(native_access._s3(None, principal, first) == "anonymous_rejected", "unsafe_gateway")
-            status, _, _ = _put(project, token, control=True)
+            status, version, body = _put(project, token, control=True)
             _require(status == 200, "s3_control_failed")
             target = _head(cli, admin, project, _S3)
+            if strict_root is not None:
+                # The fork returns the PFS commit ID in the successful PUT response.
+                _require(version == target["commit"] and body == b"", "s3_control_receipt_mismatch")
             _require(first["commit"] != target["commit"]
                      and native_access._s3(token, principal, target) == "verified", "s3_readback_failed")
             return target

@@ -21,6 +21,10 @@ STRICT = dict(require_hidden=True, require_sanitized_s3=True)
 COMMIT = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
 
 
+def commit_id(version):
+    return "a" * 12 + "4" + str(version) * 19
+
+
 def denial(token, create=False):
     resource = f"[REPO_WRITE] on REPO {PROJECT}/data"
     if create:
@@ -171,7 +175,7 @@ class ObserverMutationTests(unittest.TestCase):
                                                      if self.viewer else "")
         if args[:2] == ("list", "repo"):
             return json.dumps({"repo": REPO}) * (2 if self.revoked and self.fault == "extra_repo" else 1)
-        cid = "a" * 12 + "4" + str(self.version + int(self.revoked and self.fault == "head")) * 19
+        cid = commit_id(self.version + int(self.revoked and self.fault == "head"))
         ref = dict(repo=REPO, id=cid)
         if args[:2] == ("wait", "commit"):
             return json.dumps(dict(commit=ref, finished="now"))
@@ -255,12 +259,19 @@ class ObserverMutationTests(unittest.TestCase):
         token = headers["Authorization"].split("Credential=")[1].split("/")[0]
         self.assertEqual(method, "PUT")
         self.mutations.append((token, method))
+        version = None
         if token == WRITER:
             self.assertTrue(self.writer)
             self.assertEqual((uri, body), (f"/master.data.{PROJECT}/sentinel.txt", probe._S3))
             self.version = 2
             status, raw = (500 if self.fault == "s3_control" else 200), b""
+            if self.helper and self.fault != "writer_missing_version":
+                version = commit_id(1 if self.fault == "writer_old_version" else self.version)
+            if self.fault == "writer_body":
+                raw = b"unexpected response"
         else:
+            if self.fault == "version_id":
+                version = "extra"
             self.assertTrue(self.viewer and self.revoked and not self.writer)
             self.assertEqual((uri, body), (f"/master.data.{PROJECT}/canary.txt", probe._CANARY))
             status = 403 if self.fault == "403" else 500
@@ -275,7 +286,7 @@ class ObserverMutationTests(unittest.TestCase):
         response = MagicMock(status=status)
         response.read.return_value = raw
         response.getheader.side_effect = {
-            "Content-Length": str(len(raw)), "x-amz-version-id": "extra" if self.fault == "version_id" else None,
+            "Content-Length": str(len(raw)), "x-amz-version-id": version,
         }.get
         self.http.return_value.getresponse.return_value.__enter__.return_value = response
 
@@ -306,6 +317,7 @@ class ObserverMutationTests(unittest.TestCase):
         self.assertEqual(result["server_git_commit"], COMMIT)
         self.assertEqual(result["schema"], 2)
         self.assertEqual(result["read_preflight_schema"], 3)
+        self.assertEqual(result["sentinel"]["commit"], commit_id(2))
         self.assertTrue(result["unchanged"] and result["viewer_removed"] and result["writer_revoked"])
         self.assertFalse(result["foreign_metadata_visible"] or self.viewer or self.writer)
         self.assertEqual([r["profile"] for r in result["checks"]], ["reviewer", "peer"])
@@ -318,6 +330,25 @@ class ObserverMutationTests(unittest.TestCase):
         self.assertTrue(all(not Path(home).exists() for home in self.homes))
         for secret in (ADMIN, WRITER, VIEWER, PEER, "@pam.local", str(self.root)):
             self.assertNotIn(secret, output.getvalue())
+
+    def test_strict_writer_receipt_must_match_before_observer_attempts(self):
+        self.restrict()
+        for self.fault in ("writer_missing_version", "writer_old_version", "writer_body"):
+            with self.subTest(fault=self.fault):
+                self.revoked = False
+                self.mutations.clear()
+                with self.assertRaisesRegex(probe.auth.Blocked, "s3_control_receipt_mismatch"):
+                    probe.run(self.root, PROJECT, **STRICT)
+                self.assertTrue(self.revoked)
+                self.assertFalse(self.writer or self.viewer or self.report.exists())
+                self.assertEqual(self.mutations.count((WRITER, "PUT")), 1)
+                self.assertFalse(any(m[0] in USERS for m in self.mutations))
+                self.report.parent.rmdir()
+
+    def test_legacy_writer_does_not_require_fork_receipt(self):
+        self.fault = "writer_body"
+        result = probe.run(self.root, PROJECT)
+        self.assertEqual(result["sentinel"]["commit"], commit_id(2))
 
     def test_strict_modes_preflight_before_creation(self):
         self.restrict()
