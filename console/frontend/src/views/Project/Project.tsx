@@ -18,6 +18,7 @@ import FileUpload from '../FileUpload';
 
 import AgentReview from './components/AgentReview';
 import Agents from './components/Agents';
+import Conversations from './components/Conversations';
 import DAG from './components/DAG';
 import JobSetList from './components/JobSetList';
 import PipelineList from './components/PipelineList';
@@ -29,6 +30,8 @@ import {
   PROJECT_AGENT_REVIEW_PATH,
   PROJECT_AGENTS_PATH,
   AGENTS_PROJECT,
+  CHAT_PROJECT,
+  PROJECT_CONVERSATIONS_PATH,
   PROJECT_CONFIG_PATH,
   PROJECT_JOBS_PATH,
   PROJECT_REPOS_PATH,
@@ -74,6 +77,13 @@ const Project: React.FC = () => {
         </Route>
         <Route path={PROJECT_SIDENAV_PATHS} exact>
           <ProjectSideNav />
+        </Route>
+        <Route path={PROJECT_CONVERSATIONS_PATH} exact>
+          {getAgentsEnabled() && projectId === CHAT_PROJECT ? (
+            <Conversations />
+          ) : (
+            <Redirect to={projectReposRoute({projectId}, false)} />
+          )}
         </Route>
         <Route path={PROJECT_AGENTS_PATH} exact>
           {getAgentsEnabled() && projectId === AGENTS_PROJECT ? (

@@ -152,3 +152,98 @@ export const mutate = <T>(
   key: string,
   signal: AbortSignal,
 ) => request<T>(route, signal, JSON.stringify({...body, key}));
+
+type ConversationStatus =
+  | 'queued'
+  | 'running'
+  | 'publishing'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'interrupted';
+
+export type ConversationNode = {
+  id: string;
+  label: string;
+  task: string;
+  parents: string[];
+  status: ConversationStatus;
+  text: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  started_at: number | null;
+  finished_at: number | null;
+  native?: {
+    project: string;
+    repo?: string;
+    pipeline?: string;
+    commit?: string;
+    job?: string;
+    path?: string;
+  };
+};
+
+export type ConversationTurn = {
+  id: string;
+  prompt: string;
+  status: ConversationStatus;
+  mode: string;
+  created_at: number;
+  finished_at: number | null;
+  error: string;
+  nodes: ConversationNode[];
+};
+
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  status: ConversationStatus;
+  model: string;
+  updated_at: number;
+};
+export type Conversation = ConversationSummary & {turns: ConversationTurn[]};
+
+export const getConversations = async (signal: AbortSignal) => {
+  const {conversations} = await request<{conversations: ConversationSummary[]}>(
+    '/conversations',
+    signal,
+  );
+  if (
+    !Array.isArray(conversations) ||
+    conversations.some(
+      (row) => !validId(row.id) || typeof row.title !== 'string',
+    )
+  )
+    throw new StudioError('Could not verify conversation list.');
+  return conversations;
+};
+
+export const getConversation = async (id: string, signal: AbortSignal) => {
+  if (!validId(id)) throw new StudioError('Invalid conversation ID.');
+  const result = await request<Conversation>('/conversations/' + id, signal);
+  if (
+    result.id !== id ||
+    typeof result.title !== 'string' ||
+    !Array.isArray(result.turns)
+  )
+    throw new StudioError('Could not verify this conversation.');
+  const seen = new Set<string>();
+  for (const turn of result.turns) {
+    if (!validId(turn.id) || !Array.isArray(turn.nodes))
+      throw new StudioError('Could not verify this turn.');
+    for (const node of turn.nodes) {
+      if (
+        !node.id.startsWith(turn.id + ':') ||
+        seen.has(node.id) ||
+        !Array.isArray(node.parents) ||
+        !node.parents.every((parent) => seen.has(parent)) ||
+        [node.label, node.task, node.text].some(
+          (field) => typeof field !== 'string',
+        )
+      )
+        throw new StudioError('Could not verify graph dependencies.');
+      seen.add(node.id);
+    }
+  }
+  return result;
+};

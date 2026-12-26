@@ -16,6 +16,7 @@ import {
   projectReposRoute,
   projectAgentReviewRoute,
   projectAgentsRoute,
+  conversationsRoute,
   projectPipelinesRoute,
   lineageRoute,
   projectJobsRoute,
@@ -41,7 +42,7 @@ import {
 } from '@pachyderm/components';
 import {MEDIUM} from 'constants/breakpoints';
 
-import {AGENTS_PROJECT} from '../../constants/projectPaths';
+import {AGENTS_PROJECT, CHAT_PROJECT} from '../../constants/projectPaths';
 import CreateRepoModal from '../CreateRepoModal';
 
 import styles from './ProjectSidenav.module.css';
@@ -86,6 +87,16 @@ const ProjectSideNav: React.FC = () => {
           >
             DAG
           </SideNav.SideNavItem>
+          {getAgentsEnabled() && projectId === CHAT_PROJECT && (
+            <SideNav.SideNavItem
+              IconSVG={TerminalSVG}
+              to={conversationsRoute({projectId}, false)}
+              tooltipContent="Conversations"
+              showIconWhenExpanded
+            >
+              Conversations
+            </SideNav.SideNavItem>
+          )}
           {getAgentsEnabled() && projectId === AGENTS_PROJECT && (
             <SideNav.SideNavItem
               IconSVG={TerminalSVG}

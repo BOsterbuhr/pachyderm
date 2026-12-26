@@ -26,8 +26,13 @@ import {
 import {
   CLUSTER_CONFIG,
   AGENTS_PROJECT,
+  CHAT_PROJECT,
 } from '../Project/constants/projectPaths';
-import {clusterConfigRoute, projectAgentsRoute} from '../Project/utils/routes';
+import {
+  clusterConfigRoute,
+  projectAgentsRoute,
+  conversationsRoute,
+} from '../Project/utils/routes';
 
 import ClusterConfig from './components/ClusterConfig';
 import CreateProjectModal from './components/CreateProjectModal';
@@ -113,6 +118,17 @@ export const Landing: React.FC = () => {
       <View data-testid="Landing__view">
         <TabView errorMessage="Error loading projects">
           <TabView.Header heading="Projects">
+            {getAgentsEnabled() && (
+              <Button
+                onClick={() =>
+                  browserHistory.push(
+                    conversationsRoute({projectId: CHAT_PROJECT}, false),
+                  )
+                }
+              >
+                Conversations
+              </Button>
+            )}
             {getAgentsEnabled() && (
               <Button
                 onClick={() =>
