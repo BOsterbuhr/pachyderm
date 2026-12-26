@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 
 from .archive import _check_agents, _public
+from .console import render
 from .models import parse_json
 from .native_identity import Principal, _LABEL, _mapping
 from .store import _APP_ID
@@ -79,8 +80,12 @@ class ReviewFeed:
         self._policy = Path(policy_path).absolute()
         self._authenticate = authenticate
 
-    def read(self, run_id, credential):
-        """Return current public records or deny without revealing case existence."""
+    def read(self, run_id, credential, *, after=0, expected_version=None):
+        """Refresh the full tree and append events after this run's last version.
+
+        Resume with the previous response's version as after. Set expected_version
+        only for a read pinned to an exact revision. Discard any local view on denial.
+        """
         try:
             with closing(sqlite3.connect(self._uri, uri=True)) as db:
                 db.execute("PRAGMA query_only=ON")
@@ -93,8 +98,25 @@ class ReviewFeed:
                         or actor.tenant != scope["tenant"] or actor.project != scope["project"]
                         or actor != _mapping(self._policy, actor.subject)):
                     raise PermissionError
-                return _snapshot(db, run_id, spec, scope)
+                view = _snapshot(db, run_id, spec, scope)
         except Exception:
             # Fail closed for expired credentials, revoked grants, corrupt records
             # or unavailable stores. Never echo token, policy or checkpoint data.
             raise PermissionError("review_denied") from None
+
+        # Check the cursor only after authorization, even on unchanged polls.
+        version = view["version"]
+        if (type(after) is not int or not 0 <= after <= version
+                or (expected_version is not None
+                    and (type(expected_version) is not int or expected_version != version))):
+            raise ValueError("review_version_mismatch")
+        view["events"] = view["events"][after:]
+        if "sandbox_receipts" in view:
+            view["sandbox_receipts"] = [r for r in view["sandbox_receipts"]
+                                        if type(r.get("seq")) is int and after < r["seq"] <= version]
+        return view
+
+    def console(self, run_id, credential, *, expected_version=None):
+        """Export a full offline copy. Later revocation blocks only new requests."""
+        view = self.read(run_id, credential, expected_version=expected_version)
+        return render(view, observer=True)

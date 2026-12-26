@@ -56,8 +56,8 @@ def _attach_sandboxes(events, receipts):
         event["sandbox_deleted"] = deleted if type(deleted) is bool else None
 
 
-def render(snapshot: dict) -> str:
-    """Return a self-contained HTML document. No model, cluster or browser required."""
+def render(snapshot: dict, *, observer=False) -> str:
+    """Render public records. The host authorizes observer exports before rendering."""
     public = {key: _field(snapshot, key) for key in ("run_id", "goal", "mode")}
     pilot = public["mode"] == "live-pilot"
     banner = ""
@@ -84,6 +84,17 @@ def render(snapshot: dict) -> str:
         ]
     if pilot:
         _attach_sandboxes(public["events"], snapshot.get("sandbox_receipts") or [])
+    if observer:
+        for key in ("tenant", "project", "version"):
+            public[key] = _field(snapshot, key)
+        for artifact in public["artifacts"]:
+            artifact.pop("content", None)
+        banner += f"""<section class="observer" aria-label="Observer scope">
+          <div class="meta"><b>Tenant</b><code>{escape(str(public["tenant"]))}</code>
+          <b>Project</b><code>{escape(str(public["project"]))}</code>
+          <b>Version</b><code>{escape(str(public["version"]))}</code></div>
+          File contents are withheld. This offline copy remains readable if access changes.
+        </section>"""
     # An HTML parser recognizes </script> even inside inert JSON strings.
     data = json.dumps(public, separators=(",", ":")).replace("<", r"\u003c")
     return f"""<!doctype html>
@@ -169,6 +180,8 @@ header {background:#102a39; color:white}
   padding:14px 18px; border-radius:8px; background:#e2f3f1; color:#105d55}
 .pilot p {width:100%; font-size:13px}
 .pilot+.intro {margin-top:20px}
+.observer {margin:22px 0 -12px; font-size:13px; color:var(--muted)}
+.observer .meta {color:var(--ink)}
 .intro {display:flex; align-items:center; gap:40px; justify-content:space-between; margin:34px 0 28px}
 .meta {color:var(--muted); flex-wrap:wrap; gap:6px 10px; margin-bottom:8px}
 .meta b {font:700 11px system-ui,sans-serif; letter-spacing:.1em; text-transform:uppercase}
@@ -419,9 +432,16 @@ function showAgent() {
   if (selected) {
     heading.append(el("h2","",selected.name), el("code","",selected.id),
       el("span","kind " + color(selected.status),title(selected.status)));
+    panel.append(heading);
+    if (selected.parent_id) {
+      const parent = el("p");
+      parent.append(el("b","","Parent"),agents.get(selected.parent_id)?.name || "Unknown",
+        " · ",el("code","",selected.parent_id));
+      panel.append(parent);
+    }
     const task = el("p");
     task.append(el("b","","Task"), selected.task || "No task recorded");
-    panel.append(heading,task);
+    panel.append(task);
   } else {
     heading.append(el("h2","",root.name + " result"));
     panel.append(heading);
@@ -476,7 +496,7 @@ function showFile(file) {
     hash.append("SHA-256 ",el("code","",file.digest || "Unknown"));
     entry.append(hash);
   }
-  const text = el("pre","",file.content ?? "No content captured");
+  const text = el("pre","",file.content ?? (data.tenant ? "File contents withheld" : "No content captured"));
   text.tabIndex = 0;
   entry.append(text);
   return entry;

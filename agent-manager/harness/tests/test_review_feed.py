@@ -116,3 +116,53 @@ class FeedTests(unittest.TestCase):
     def test_sensitive_public_text_fails_closed(self):
         self.tree.apply(0, call("complete", result="password=synthetic-example"))
         self.denied(self.run)
+
+    def test_resume_after_restart_includes_current_status_and_new_events_only(self):
+        self.tree.apply(0, call("spawn_agent", name="Review", task="Check scope"))
+        first = self.feed.read(self.run, self.session, expected_version=1)
+        self.assertEqual([e["seq"] for e in first["events"]], [1])
+        self.tree.cancel("a2")
+        self.tree.apply(2, call("complete", result="Should remain incomplete"))
+        resumed = ReviewFeed(self.db, self.policy, self.verify)
+        view = resumed.read(self.run, self.session, after=first["version"])
+        self.assertEqual(view["version"], 3)
+        self.assertEqual([e["seq"] for e in view["events"]], [2, 3])
+        self.assertEqual([a["status"] for a in view["agents"]], ["incomplete", "cancelled"])
+        self.assertEqual(first["events"] + view["events"], self.tree.snapshot()["events"])
+        self.assertEqual(resumed.read(self.run, self.session, after=3)["events"], [])
+        self.publish(revoked=[READER.subject])
+        with self.assertRaises(PermissionError):
+            resumed.read(self.run, self.session, after=3)
+
+    def test_reject_invalid_or_stale_versions_only_after_authorizing(self):
+        self.tree.fail(0)
+        for args in (dict(after=-1), dict(after=2), dict(after=True), dict(after="0"),
+                     dict(expected_version=0), dict(expected_version=True)):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "review_version_mismatch"):
+                self.feed.read(self.run, self.session, **args)
+        with self.assertRaises(ValueError):
+            self.feed.console(self.run, self.session, expected_version=0)
+        self.publish(revoked=[READER.subject])
+        with self.assertRaises(PermissionError):
+            self.feed.console(self.run, self.session, expected_version=0)
+
+    def test_interrupted_timeline_cannot_hide_gaps_by_resuming(self):
+        self.tree.run(TreeFixture())
+        with self.store._db as db:
+            db.execute("DELETE FROM events WHERE run_id=? AND seq=1", (self.run,))
+        with self.assertRaises(PermissionError):
+            self.feed.read(self.run, self.session, after=2)
+
+    def test_console_shows_scope_failure_status_and_only_public_metadata(self):
+        self.tree.apply(0, call("pfs_put", path="/report.md", content="withheld-test-body"))
+        self.tree.fail(1)
+        source = self.feed.console(self.run, self.session, expected_version=2)
+        for text in ("<code>team-a</code>", "<code>pam-demo</code>", "<code>2</code>",
+                     "File contents are withheld", '"status":"failed"', "/report.md",
+                     "default-src 'none'"):
+            self.assertIn(text, source)
+        self.assertNotIn("withheld-test-body", source)
+        self.assertNotIn(READER.principal, source)
+        self.publish(revoked=[READER.subject])
+        with self.assertRaises(PermissionError):
+            self.feed.console(self.run, self.session)
