@@ -46,7 +46,8 @@ and synthetic clients. It establishes no production rollout or failover result.
 4. As that login, run [startup.sql](../core/migrations/startup.sql) on every
    new connection. Require exactly the configured tenant on success. Discard
    the connection on error or mismatch. Partition pools by login. The database
-   uses the authenticated session identity, so changing a session setting or
+   matches the exact authenticated login against pg_roles. Mixed-case
+   names remain distinct. Changing a session setting or
    switching roles cannot select another tenant. Remove the mapping before
    dropping a login. Recheck all OIDs after a logical restore.
 

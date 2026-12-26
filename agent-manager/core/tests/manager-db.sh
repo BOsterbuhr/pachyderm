@@ -49,11 +49,17 @@ admin <<'SQL'
 CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
 CREATE ROLE unmapped LOGIN IN ROLE pam_runtime;
+CREATE ROLE "Tenant_A" LOGIN IN ROLE pam_runtime;
+CREATE ROLE "Reviewer.Local" LOGIN IN ROLE pam_runtime;
+INSERT INTO pam.tenants VALUES ('review','"Reviewer.Local"'::regrole);
 INSERT INTO pam.tenants VALUES ('alpha','tenant_a'::regrole), ('beta','tenant_b'::regrole);
 SQL
 expect alpha "$(db tenant_a pam_manager -f core/migrations/startup.sql)"
 expect beta "$(beta 'SELECT pam.startup(2)')"
 refuse 42501 db unmapped pam_manager -f core/migrations/startup.sql
+refuse 42501 db Tenant_A pam_manager -f core/migrations/startup.sql
+expect review "$(db Reviewer.Local pam_manager -f core/migrations/startup.sql)"
+expect alpha "$(alpha 'SET ROLE pam_runtime; SELECT pam.startup(2)')"
 refuse 55000 alpha 'SELECT pam.startup(1)'
 refuse 42501 alpha 'SELECT * FROM pam.tenants'
 refuse 42501 alpha 'UPDATE pam.migrations SET version=3'

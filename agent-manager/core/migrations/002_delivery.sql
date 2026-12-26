@@ -23,7 +23,10 @@ BEGIN
        IS DISTINCT FROM ARRAY['1:manager','2:delivery'] THEN
         RAISE EXCEPTION 'incompatible manager schema' USING ERRCODE = '55000';
     END IF;
-    SELECT tenant_id INTO tenant FROM pam.tenants WHERE login_oid = session_user::regrole;
+    -- Compare the exact login name. Casting a name through regrole can fold case.
+    SELECT t.tenant_id INTO tenant
+      FROM pam.tenants AS t JOIN pg_catalog.pg_roles AS r ON r.oid = t.login_oid
+     WHERE r.rolname = session_user;
     IF tenant IS NULL THEN
         RAISE EXCEPTION 'unmapped manager login' USING ERRCODE = '42501';
     END IF;
