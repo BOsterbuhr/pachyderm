@@ -26,9 +26,15 @@ _S3 = b"pilot s3 sentinel\n"
 _CANARY = b"synthetic canary\n"
 
 
-def _sessions(root, cli, deployment):
-    return {name: local_login._session(cli, deployment, root / "native" / f"{name}-session.json",
-                                       name + "@pam.local") for name in ("reviewer", "peer")}
+def _sessions(root, cli, deployment, *, strict=False):
+    sessions = {}
+    for name in ("reviewer", "peer"):
+        user_cli = observer_access._user_cli(cli, name, strict)
+        profile = root / "native" / f"{name}-session.json"
+        sessions[name] = local_login._session(user_cli, deployment, profile, name + "@pam.local")
+        if strict:
+            observer_access._check_current_project(user_cli, sessions[name])
+    return sessions
 
 
 def _repo(project):
@@ -52,15 +58,16 @@ def _grants(cli, admin, project, sessions, *, viewer=False, require_hidden=False
         _require(info.get("repo") == _repo(project), "wrong_repo")
     for name, token in sessions.items():
         own = viewer and name == "reviewer"
-        observer_access._permissions(cli, token, "project", project, viewer=own)
-        observer_access._permissions(cli, token, "repo", "data", *flags)
+        user_cli = observer_access._user_cli(cli, name, require_hidden)
+        observer_access._permissions(user_cli, token, "project", project, viewer=own)
+        observer_access._permissions(user_cli, token, "repo", "data", *flags)
         if require_hidden and not own:
-            observer_access._hidden(cli, token, project=project, repo_names=("data",), name=name)
+            observer_access._hidden(user_cli, token, project=project, repo_names=("data",), name=name)
             continue
-        info = auth._object(auth._read(cli, "inspect", "project", project, "--raw", token=token))
+        info = auth._object(auth._read(user_cli, "inspect", "project", project, "--raw", token=token))
         _require(info.get("project") == dict(name=project), "wrong_project")
         auth._permissions(info, "projectViewer" if own else None, {"PROJECT_LIST_REPO"} if own else set())
-        info = auth._object(auth._read(cli, "inspect", "repo", "data", *flags, "--raw", token=token))
+        info = auth._object(auth._read(user_cli, "inspect", "repo", "data", *flags, "--raw", token=token))
         _require(info.get("repo") == _repo(project), "wrong_repo")
         auth._permissions(info, None, set())
 
@@ -91,7 +98,9 @@ def _head(cli, admin, project, sentinel):
 def _write(cli, deployment, token, project, *args, body=b""):
     with tempfile.TemporaryDirectory(prefix="pam-canary-") as home:
         path = Path(home) / "config"
-        local_login._write(path, local_login._config(deployment, token))
+        config = local_login._config(deployment, token)
+        cli = auth._configure_cli(cli, config["v2"]["contexts"]["pam"])
+        local_login._write(path, config)
         return subprocess.run([str(cli), "--no-color", *args, "--project", project], cwd=home,
                               env={"HOME": home, "PACH_CONFIG": str(path)}, input=body,
                               capture_output=True, timeout=10)
@@ -207,6 +216,7 @@ def _probe(cli, deployment, name, token, target, *, strict_root=None):
               f"[PROJECT_CREATE_REPO] on PROJECT {project}. "
               "Run `pachctl auth roles-for-permission` to find roles that grant a given permission.")
     if strict_root is not None:
+        cli = observer_access._user_cli(cli, name, True)
         receipt = native_review._receipt(strict_root, native_review.SCOPES[name][1])
         native_review._check_receipt(cli, token, principal, receipt, True)
     result = _write(cli, deployment, token, project, "create", "repo", "canary")
@@ -245,7 +255,7 @@ def run(root, project, *, require_hidden=False, require_sanitized_s3=False):
                  "read_preflight_failed")
     cli, deployment, admin = native_pilot._admin(root)
     version = observer_access._version(cli, require_sanitized_s3=require_sanitized_s3)
-    sessions = _sessions(root, cli, deployment)
+    sessions = _sessions(root, cli, deployment, strict=require_sanitized_s3)
     projects = [row["project"]["name"] for row in native_setup._objects(
         auth._read(cli, "list", "project", "--raw", token=admin))]
     _require("default" in projects and project not in projects, "fresh_project_required")
@@ -267,7 +277,7 @@ def run(root, project, *, require_hidden=False, require_sanitized_s3=False):
         _grants(cli, admin, project, sessions, require_hidden=require_hidden)
         _require(_head(cli, admin, project, _S3) == target, "changed_head")
     _require(native_pilot._admin(root) == (cli, deployment, admin)
-             and _sessions(root, cli, deployment) == sessions, "session_changed")
+             and _sessions(root, cli, deployment, strict=require_sanitized_s3) == sessions, "session_changed")
     result = dict(schema=1, status="verified", version=version, project=project, sentinel=target,
                   checks=checks, controls=["create_repo", "pfs_put", "s3_put"],
                   unchanged=True, viewer_removed=True, writer_revoked=True, dispatch_authorized=False)

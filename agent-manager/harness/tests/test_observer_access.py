@@ -13,6 +13,32 @@ from pach_harness import observer_access as audit
 
 
 class PublicDenialTests(unittest.TestCase):
+    def test_current_project_is_independent_of_inspect_and_download_targets(self):
+        calls = []
+
+        def run(cmd, *, cwd, env, **kwargs):
+            config = json.loads(Path(env["PACH_CONFIG"]).read_text())
+            self.assertEqual(env, {"HOME": cwd, "PACH_CONFIG": str(Path(cwd) / "config")})
+            ctx = config["v2"]["contexts"]["pam"]
+            calls.append((ctx.get("project"), ctx.get("session_token"), cmd))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(audit.auth.subprocess, "run", side_effect=run):
+            for name, token in TOKENS.items():
+                cli = audit._user_cli(Path("/bin/pachctl"), name, True)
+                own = audit.native_review.SCOPES[name][1]
+                audit.auth._read(cli, "inspect", "project", audit._PROJECT, "--raw", token=token)
+                audit.native_access._download(cli, token, "data@master:/report.md", audit._PROJECT)
+                self.assertEqual(calls[-2:], [
+                    (own, token, ["/bin/pachctl", "--no-color", "inspect", "project", audit._PROJECT, "--raw"]),
+                    (own, token, ["/bin/pachctl", "--no-color", "get", "file", "data@master:/report.md",
+                                  "--project", audit._PROJECT]),
+                ])
+                audit.auth._read(cli, "inspect", "cluster", "--raw")
+                self.assertEqual(calls[-1][:2], (None, None))
+                audit.auth._read(Path("/bin/pachctl"), "auth", "whoami", token=token)
+                self.assertEqual(calls[-1][:2], (None, token))
+
     def test_fork_inspect_wrappers_are_command_specific(self):
         project = ("inspect", "project", "sample", "--raw")
         repo = ("inspect", "repo", "data", "--project", "sample", "--raw")
@@ -97,6 +123,14 @@ class ObserverAccessTests(unittest.TestCase):
                     sha256=hashlib.sha256(CONTENT).hexdigest())
 
     def pachctl(self, cli, *args, token=None):
+        if isinstance(cli, audit.auth._ObserverCLI):
+            if token:
+                name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+                self.assertEqual(cli.project, audit.native_review.SCOPES[name][1])
+                if args == ("inspect", "project", cli.project, "--raw"):
+                    viewer = dict(roles=["projectViewer"], permissions=["PROJECT_LIST_REPO"])
+                    return json.dumps(dict(project=dict(name=cli.project), auth_info=viewer))
+            cli = cli.path
         self.assertEqual(cli, self.root / "bin/pachctl")
         if args == ("inspect", "cluster", "--raw"):
             return json.dumps(self.pin)
@@ -178,7 +212,7 @@ class ObserverAccessTests(unittest.TestCase):
 
     def hidden(self, cli, *args, token=None):
         if token == TOKENS["peer"]:
-            if args[:2] in (("inspect", "project"), ("inspect", "repo")):
+            if args[:2] in (("inspect", "project"), ("inspect", "repo")) and audit._PROJECT in args:
                 raise audit.auth.MetadataDenied("metadata_denied")
             project = dict(name=audit.native_review.SCOPES["peer"][1])
             if args == ("list", "project", "--raw"):
@@ -250,6 +284,15 @@ class ObserverAccessTests(unittest.TestCase):
         self.assertEqual(report["schema"], 3)
         self.assertEqual(report["version"], "2.12.2-pam.ac6ffec0f923")
         self.assertEqual(report["server_git_commit"], FORK["git_commit"])
+        # Include whoami, grant and catalog reads, plus every pinned file read.
+        for invocation in self.read.call_args_list:
+            if token := invocation.kwargs.get("token"):
+                name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+                self.assertEqual(invocation.args[0].project, audit.native_review.SCOPES[name][1])
+        for invocation in self.files.call_args_list:
+            cli, token = invocation.args[:2]
+            name = "reviewer" if token == TOKENS["reviewer"] else "peer"
+            self.assertEqual(cli.project, audit.native_review.SCOPES[name][1])
         self.assertIs(report["sanitized_s3_required"], True)
         self.assertIs(report["foreign_metadata_visible"], False)
         self.assertEqual([row["profile"] for row in report["checks"]], list(TOKENS))

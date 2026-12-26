@@ -108,6 +108,7 @@ def _download(cli, token, ref, project):
     # _read intentionally discards errors. A negative control needs raw stderr to
     # recognize one exact permission failure. Neither stream enters the report.
     context = {"pachd_address": "grpc://127.0.0.1:30650", "session_token": token}
+    cli = auth._configure_cli(cli, context)
     config = {"v2": {"active_context": "pam", "metrics": False, "contexts": {"pam": context}}}
     with tempfile.TemporaryDirectory(prefix="pam-read-") as home:
         path = Path(home) / "config"

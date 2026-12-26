@@ -45,6 +45,16 @@ def _targets():
     return targets
 
 
+def _user_cli(cli, name, strict):
+    return auth._ObserverCLI(cli, native_review.SCOPES[name][1]) if strict else cli
+
+
+def _check_current_project(cli, token):
+    info = auth._object(auth._read(cli, "inspect", "project", cli.project, "--raw", token=token))
+    auth._require(info.get("project") == dict(name=cli.project), "wrong_receipt_project")
+    auth._permissions(info, "projectViewer", {"PROJECT_LIST_REPO"})
+
+
 def _permissions(cli, token, *resource, viewer=False):
     # auth check without a subject requests the caller's own GetPermissions.
     # Match the complete two-line output, rejecting any additional grant.
@@ -106,7 +116,10 @@ def _sample(root, cli, pin, name, targets, *, require_hidden=False, require_sani
     email = name + "@pam.local"
     user = "user:" + email
     profile = root / "native" / f"{name}-session.json"
+    cli = _user_cli(cli, name, require_sanitized_s3)
     token = local_login._session(cli, pin["deployment_id"], profile, email)
+    if require_sanitized_s3:
+        _check_current_project(cli, token)
 
     viewer = name == "reviewer"
     if require_hidden and not viewer:

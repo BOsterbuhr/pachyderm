@@ -91,6 +91,16 @@ class ObserverMutationTests(unittest.TestCase):
             self.revoked = True
 
     def read(self, cli, *args, token=None):
+        if self.helper and token in USERS:
+            name = "reviewer" if token == VIEWER else "peer"
+            own = probe.native_review.SCOPES[name][1]
+            self.assertEqual(cli, probe.auth._ObserverCLI(self.cli, own))
+            cli = cli.path
+            if args == ("inspect", "project", own, "--raw"):
+                grants = dict(roles=["projectViewer"], permissions=["PROJECT_LIST_REPO"])
+                if self.fault == "missing_viewer":
+                    grants = {}
+                return json.dumps(dict(project=dict(name=own), auth_info=grants))
         self.assertEqual(cli, self.cli)
         if args[:2] == ("auth", "whoami"):
             expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%d %b %y %H:%M UTC")
@@ -106,8 +116,6 @@ class ObserverMutationTests(unittest.TestCase):
                 server = dict(fork, git_tree_modified="true")
             return json.dumps(client) + json.dumps(server)
         if self.helper and token in USERS:
-            name = "reviewer" if token == VIEWER else "peer"
-            own = probe.native_review.SCOPES[name][1]
             if args == ("list", "project", "--raw"):
                 return json.dumps(dict(project=dict(name=own)))
             if args == ("list", "repo", "--all-projects", "--raw"):
@@ -176,8 +184,10 @@ class ObserverMutationTests(unittest.TestCase):
 
     def write(self, args, *, cwd, env, input=None, stdin=None, capture_output, timeout):
         self.assertEqual(env, {"HOME": cwd, "PACH_CONFIG": str(Path(cwd) / "config")})
-        token = json.loads(Path(env["PACH_CONFIG"]).read_text())["v2"]["contexts"]["pam"]["session_token"]
+        ctx = json.loads(Path(env["PACH_CONFIG"]).read_text())["v2"]["contexts"]["pam"]
+        token = ctx["session_token"]
         if self.helper and args[0] == str(self.helper):
+            self.assertNotIn("project", ctx)
             name = {WRITER: "writer", VIEWER: "reviewer", PEER: "peer"}[token]
             self.assertEqual(args, [str(self.helper), PROJECT, name])
             self.assertEqual((stdin, input, capture_output, timeout), (subprocess.DEVNULL, None, True, 10))
@@ -200,6 +210,11 @@ class ObserverMutationTests(unittest.TestCase):
                                                b"error" if self.fault == "stderr" else b"")
         self.assertEqual(args[:2], [str(self.cli), "--no-color"])
         self.assertEqual(args[-2:], ["--project", PROJECT])
+        if self.helper:
+            name = "reviewer" if token == VIEWER else "peer"
+            self.assertEqual(ctx["project"], probe.native_review.SCOPES[name][1])
+        else:
+            self.assertNotIn("project", ctx)
         self.assertNotIn(token, str(args))
         self.mutations.append((token, args[2]))
         if token == WRITER:
@@ -313,6 +328,9 @@ class ObserverMutationTests(unittest.TestCase):
         for self.fault in ("stock_cli", "stock", "dirty"):
             with self.assertRaisesRegex(probe.auth.Blocked, "version_mismatch"):
                 probe.run(self.root, PROJECT, **STRICT)
+        self.fault = "missing_viewer"
+        with self.assertRaisesRegex(probe.auth.Blocked, "scope_mismatch"):
+            probe.run(self.root, PROJECT, **STRICT)
         self.fault = None
         self.preflight.return_value["status"] = "blocked"
         with self.assertRaisesRegex(probe.auth.Blocked, "read_preflight_failed"):
