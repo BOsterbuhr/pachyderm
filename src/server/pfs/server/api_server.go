@@ -460,10 +460,13 @@ func (a *apiServer) InspectCommitSetInTransaction(ctx context.Context, txnCtx *t
 // InspectCommitSet implements the protobuf pfs.InspectCommitSet RPC
 func (a *apiServer) InspectCommitSet(request *pfs.InspectCommitSetRequest, server pfs.API_InspectCommitSetServer) (retErr error) {
 	var count int
-	if err := a.inspectCommitSet(server.Context(), request.CommitSet, request.Wait, func(ci *pfs.CommitInfo) error {
+	if err := a.inspectCommitSet(server.Context(), request.GetCommitSet(), request.GetWait(), func(ci *pfs.CommitInfo) error {
 		count++
 		return server.Send(ci)
 	}); err != nil {
+		if a.env.RestrictMetadata && (errors.Is(err, errCommitSetMetadataDenied) || errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{})) {
+			return errCommitSetMetadataDenied
+		}
 		return err
 	}
 	if count == 0 {
@@ -474,7 +477,7 @@ func (a *apiServer) InspectCommitSet(request *pfs.InspectCommitSetRequest, serve
 
 // ListCommitSet implements the protobuf pfs.ListCommitSet RPC
 func (a *apiServer) ListCommitSet(request *pfs.ListCommitSetRequest, serv pfs.API_ListCommitSetServer) (retErr error) {
-	return a.listCommitSet(serv.Context(), request.Project, func(commitSetInfo *pfs.CommitSetInfo) error {
+	return a.listCommitSet(serv.Context(), request.GetProject(), func(commitSetInfo *pfs.CommitSetInfo) error {
 		return errors.EnsureStack(serv.Send(commitSetInfo))
 	})
 }
