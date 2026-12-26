@@ -1,5 +1,7 @@
 """Synthetic sidecar for manager-db.sh. Only the disposable Linux Unix socket."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from tempfile import TemporaryDirectory
 import os
 from pathlib import Path
 import stat
@@ -47,6 +49,65 @@ def session(login):
 
 class Interrupted(BaseException):
     """Simulate abrupt exit before completion was recorded."""
+
+
+def bridge_trial():
+    # Import only the offline transport fixtures. No binary or cluster calls.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harness/tests"))
+    from test_registration_bridge import Fixture, PROJECT as project
+    from pach_harness.live_pach import PachError, _sha
+
+    def store():
+        return PostgresStore("synthetic", project, lambda: session("tenant_synthetic"))
+
+    with TemporaryDirectory() as root, closing(Fixture(Path(root) / "case", store())) as fx:
+        def command(*args, **kw):
+            if args[:2] == ("put", "file"):
+                digest = _sha((fx.case / "binding.json").read_bytes())
+                with session("tenant_synthetic") as db:
+                    row = db.execute("""SELECT request_sha256 FROM pam.runs
+                                        WHERE project=%s AND request_id=%s::uuid""",
+                                     (project, fx.pach.dispatch["dispatch_id"])).fetchone()
+                require(row == (digest,) and not store().search("pending"))
+            return fx.cluster(*args, **kw)
+
+        fx.pach._cmd = command
+        fx.bridge.submit(fx.pach)
+        fx.register()
+        fx.bridge.verify(fx.pach)
+        require(not store().search("pending"))
+        fx.restart(store())
+        delivery = fx.bridge.execute(fx.reader(), fx.shell, uuid4())
+        require(delivery.state == "confirmed" and delivery.fence == 1)
+        require(delivery.payload_sha256 == _sha((fx.case / "release.json").read_bytes()))
+        require(delivery.receipt_sha256 == _sha((fx.case / "execution.json").read_bytes()))
+        fx.restart(store())
+        require(fx.bridge.status() == "confirmed")
+        try:
+            fx.bridge.execute(fx.reader(), fx.shell, uuid4())
+        except PachError:
+            pass
+        else:
+            raise RuntimeError("duplicate bridge execution")
+        require(fx.shell.run.call_count == 1 and fx.cluster.commands.count(("put", "file")) == 1)
+
+    with TemporaryDirectory() as root, closing(Fixture(Path(root) / "failed", store())) as fx:
+        def ambiguous(*args, **kw):
+            if args[:2] in (("put", "file"), ("get", "file")):
+                raise PachError("unconfirmed packet")
+            return fx.cluster(*args, **kw)
+        fx.cluster.count = 1
+        fx.pach._cmd = ambiguous
+        try:
+            fx.bridge.submit(fx.pach)
+        except PachError:
+            pass
+        else:
+            raise RuntimeError("accepted an unverified packet")
+        fx.restart(store())
+        require((fx.case / "pin.json").is_file() and fx.bridge.status() == "upload_hold")
+        require(not store().search("pending") and not fx.shell.run.called)
+    print("registration bridge verified")
 
 
 def run():
@@ -121,6 +182,7 @@ def run():
     for item in (uncertain, abandoned):
         refused("conflict", peer.dispatch, item.delivery_id, uuid4(), attempt)
     require(len(observed) == 1)
+    bridge_trial()
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)

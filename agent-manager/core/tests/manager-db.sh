@@ -25,11 +25,11 @@ if [[ $sidecar == 1 ]]; then
     [[ -z $(ls -A "$socket") ]]
     login=$(pgtool id -un)
     [[ $login =~ ^[A-Za-z0-9_-]+$ ]]
-    for role in tenant_a tenant_b; do
+    for role in tenant_a tenant_b tenant_synthetic; do
         echo "pam_probe $login $role" >>"$scratch/db/pg_ident.conf"
     done
     {
-        echo 'local pam_manager tenant_a,tenant_b peer map=pam_probe'
+        echo 'local pam_manager tenant_a,tenant_b,tenant_synthetic peer map=pam_probe'
         cat "$scratch/db/pg_hba.conf"
     } >"$scratch/db/peer.conf"
     mv "$scratch/db/peer.conf" "$scratch/db/pg_hba.conf"
@@ -69,6 +69,8 @@ refuse P0001 admin -f core/migrations/002_delivery.sql
 admin <<'SQL'
 CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
+CREATE ROLE tenant_synthetic LOGIN IN ROLE pam_runtime;
+INSERT INTO pam.tenants VALUES ('synthetic','tenant_synthetic'::regrole);
 CREATE ROLE unmapped LOGIN IN ROLE pam_runtime;
 CREATE ROLE "Tenant_A" LOGIN IN ROLE pam_runtime;
 CREATE ROLE "Reviewer.Local" LOGIN IN ROLE pam_runtime;
