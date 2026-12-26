@@ -479,7 +479,7 @@ func (a *apiServer) listBranch(ctx context.Context, reverse bool, cb func(*pfs.B
 	return sendBis()
 }
 
-func (a *apiServer) listBranchInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, repo *pfs.Repo, reverse bool, cb func(*pfs.BranchInfo) error) error {
+func (a *apiServer) checkListBranchInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, repo *pfs.Repo) error {
 	// Validate arguments
 	if repo == nil {
 		return errors.New("repo cannot be nil")
@@ -497,17 +497,27 @@ func (a *apiServer) listBranchInTransaction(ctx context.Context, txnCtx *txncont
 			return errors.EnsureStack(err)
 		}
 	}
+	return nil
+}
+
+func branchListOrder(reverse bool) []pfsdb.OrderByBranchColumn {
 	order := pfsdb.SortOrderDesc
 	if reverse {
 		order = pfsdb.SortOrderAsc
 	}
-	orderBys := []pfsdb.OrderByBranchColumn{
+	return []pfsdb.OrderByBranchColumn{
 		{Column: pfsdb.BranchColumnCreatedAt, Order: order},
 		{Column: pfsdb.BranchColumnID, Order: order},
 	}
+}
+
+func (a *apiServer) listBranchInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, repo *pfs.Repo, reverse bool, cb func(*pfs.BranchInfo) error) error {
+	if err := a.checkListBranchInTransaction(ctx, txnCtx, repo); err != nil {
+		return err
+	}
 	return errors.Wrap(pfsdb.ForEachBranch(ctx, txnCtx.SqlTx, &pfs.Branch{Repo: repo}, func(branch pfsdb.Branch) error {
 		return cb(branch.BranchInfo)
-	}, orderBys...), "list branch in transaction")
+	}, branchListOrder(reverse)...), "list branch in transaction")
 }
 
 func (a *apiServer) listRepoBranches(ctx context.Context, txnCtx *txncontext.TransactionContext, repo *pfs.RepoInfo) ([]*pfs.BranchInfo, error) {
