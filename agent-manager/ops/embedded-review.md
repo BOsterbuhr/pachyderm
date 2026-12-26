@@ -8,7 +8,19 @@ Open [Console](http://localhost:4000) or [the six-agent review](http://localhost
 
 The deployed review uses a closed copy of the synthetic checkpoint with live grant checks. Chromium followed the Dex redirect and returned to the review. It showed six agents and 26 events. Selection and search worked. Anonymous and peer requests returned 403. Revoking only the fresh browser token removed the protected content and returned the browser to sign-in. A separate request verified three jobs and six file references without file bodies. A rolling update renewed the proxy identity and replaced the pod successfully. The one local mTLS chain lasts 30 days. The relay uses neither a Kubernetes token nor a saved user session.
 
-The pilot has a single project and returns full snapshots on polling. Other tenants, resumable incremental delivery and browser behavior during a native project grant change still need qualification.
+The [installed API test](../evidence/console-role.json) removed only the synthetic reviewer's projectViewer grant on the six-agent example. The same authenticated session was denied with HTTP 403 and an empty body while WhoAmI still succeeded. After restoring the exact original grant, the response matched byte for byte. The peer stayed denied. This checks the API directly. The separate Chromium test above covered session revocation. Other tenants, resumable incremental delivery and browser behavior during a project grant change still need qualification.
+
+## Check the installed project role
+
+Confirm the [prepared workstation](native-auth.md), private deployment pin, session files and the local Console forward to the trusted proxy. Never forward another process on port 4000. Run from the standalone root.
+
+```sh
+export RUNTIME="$PWD/.runtime"
+cd harness
+python3 -B -S -W error -m pach_harness.console_role_probe --runtime "$RUNTIME" check
+```
+
+The default check here is read-only. During an exclusive pilot test, use `withdraw-and-restore` in place of `check` to temporarily interrupt reviewer access to this example. The helper requires the exact baseline of a root owner and the one reviewer. It attempts restoration in a finally block, even after a timeout. A process kill or server outage can prevent restoration. If interrupted, use the dedicated operator context to inspect the original project and restore only the missing projectViewer grant for the prepared reviewer if the owner is unchanged. Investigate any unexpected binding before acting. Run the read-only check again. No credentials or access tokens should enter the report.
 
 ## Configure the loopback test
 

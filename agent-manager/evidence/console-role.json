@@ -1,0 +1,16 @@
+{
+  "agents": 6,
+  "anonymous_denied": true,
+  "denial_during_withdrawal": 403,
+  "events": 26,
+  "file_references": 6,
+  "jobs": 3,
+  "peer_denied_before_and_after": true,
+  "project": "pam-tree-59958b9891",
+  "same_session": true,
+  "schema": 1,
+  "status": "verified",
+  "target_effect": "unknown",
+  "unchanged_review": true,
+  "viewer_role_withdrawn_and_restored": true
+}
