@@ -1,11 +1,40 @@
 #!/bin/sh
 # This local pilot owns one namespace on Docker Desktop. Call only between runs.
-set -eu
+set -efu
 root=$(cd "$1" && pwd -P)
 action=$2
 ns=pam-e237-pilot
 pilotctl() {
   "$root/bin/kubectl" --kubeconfig "$root/kube/config" --context docker-desktop --namespace "$ns" "$@"
+}
+bound_dispatch() {
+  # dispatch_demo.save writes one canonical object before publishing the packet.
+  # Never print its contents or trust a path derived from an arbitrary RC.
+  python3 -I -B -S - "$root" "$1" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+match = re.fullmatch(r"replicationcontroller/(pam-d-[0-9a-f]{10})-review-notes-v1", sys.argv[2])
+if not match:
+    sys.exit(1)
+project = match.group(1)
+path = Path(sys.argv[1]) / project / "binding.json"
+try:
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        sys.exit(1)
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    canonical = json.dumps(record, ensure_ascii=False, allow_nan=False,
+                           sort_keys=True, separators=(",", ":")).encode()
+    if (raw != canonical or not isinstance(record, dict) or set(record) != {"binding", "packet"}
+            or not isinstance(record["binding"], dict) or record["binding"].get("project") != project
+            or not isinstance(record["packet"], dict) or record["packet"].get("project", project) != project):
+        sys.exit(1)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+PY
 }
 release=$(pilotctl get deployment/pachd -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}')
 [ "$release" = "$ns" ] || { echo "Unexpected Helm release" >&2; exit 1; }
@@ -13,15 +42,22 @@ case "$action" in
   pause)
     # Leave jobs, PVCs, Helm state and node storage in place. Reject unknown workers.
     controllers=$(pilotctl get rc -o name)
+    to_scale=""
     for worker in $controllers; do
       case "$worker" in
-        replicationcontroller/pam-live-0[123]-review-notes-v1|replicationcontroller/pam-proof02-review-notes-v1) ;;
+        replicationcontroller/pam-live-0[123]-review-notes-v1|replicationcontroller/pam-proof02-review-notes-v1)
+          to_scale="$to_scale $worker" ;;
+        replicationcontroller/pam-d-*-review-notes-v1)
+          bound_dispatch "$worker" || { echo "Unrecognized dispatch. Inspect it before pausing." >&2; exit 1; }
+          counts=$(pilotctl get "$worker" -o 'jsonpath={.spec.replicas}{":"}{.status.replicas}')
+          [ "$counts" = "0:0" ] || { echo "Dispatch not confirmed stopped. Inspect it before pausing." >&2; exit 1; }
+          ;;
         *) echo "Additional pipeline found. Inspect it before pausing." >&2; exit 1;;
       esac
     done
     pilotctl scale deployment/pachd --replicas=0
     pilotctl rollout status deployment/pachd --timeout=2m
-    for worker in $controllers; do
+    for worker in $to_scale; do
       pilotctl scale "$worker" --replicas=0
     done
     pilotctl scale deployment/pg-bouncer --replicas=0
