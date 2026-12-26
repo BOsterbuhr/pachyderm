@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	cliHash     = "f201ff63bd41f63af7736ca09c42d42c42e062c5b04c29b6952cc31b02fbd56a"
-	cliRevision = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+	cliHash     = "3db9569977885538ff3180c8ad52d74584f0e59f5ab2da6c73a0fec2a8d9b31a"
+	cliRevision = "23ebd2e584d49fcefac989a76971d35ec025db9b"
 	cliProject  = "pam-tree-0123456789"
 	cliReceipt  = "pam-d-9876543210"
 	cliToken    = "00000000000000000000000000000000"
@@ -41,7 +41,7 @@ type cliAdmin struct{ admin.UnimplementedAPIServer }
 // whose current project is hidden, even with an explicit --project target.
 func (cliAdmin) InspectCluster(ctx context.Context, req *admin.InspectClusterRequest) (*admin.ClusterInfo, error) {
 	v := req.GetClientVersion()
-	if v.Canonical() != "v2.12.2-pam.ac6ffec0f923" || v.GetGitCommit() != cliRevision || v.GetGitTreeModified() != "false" {
+	if v.Canonical() != "v2.12.2-pam.23ebd2e584d4" || v.GetGitCommit() != cliRevision || v.GetGitTreeModified() != "false" {
 		return nil, status.Error(codes.InvalidArgument, "unexpected client version")
 	}
 	info := &admin.ClusterInfo{DeploymentId: "aabbccddaabbccddaabbccddaabbccdd", WarningsOk: true}

@@ -102,7 +102,7 @@ class SmokeTests(unittest.TestCase):
                              Labels={"org.opencontainers.image.revision": image.binary.REVISION})
         self.info = dict(Id=self.config, Architecture="arm64", Os="linux", Config=self.settings)
         self.runner = {}
-        self.result = b"arm64\nlinux\n2.12.2-pam.ac6ffec0f923\n"
+        self.result = b"arm64\nlinux\n2.12.2-pam.23ebd2e584d4\n"
         self.run = self.enterContext(patch.object(image.subprocess, "run", side_effect=self.fake))
 
     def fake(self, command, *, check, capture_output, timeout):
