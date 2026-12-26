@@ -6,13 +6,15 @@
   "mode": "isolated",
   "production_authorized": false,
   "schema": 1,
-  "source": "4b76b0cb2e7344785c9073c96708b2c49933904e",
+  "source": "23ebd2e584d49fcefac989a76971d35ec025db9b",
   "stage_authorized": false,
   "status": "verified",
-  "suite_sha256": "fb47131d87bc700acf9e43439eb4a58594c91b46039bd905c5e0841c4c6005a8",
+  "suite_sha256": "40c810124f0b673ab13e4699b52ed54f912da2cd84d8694d7f615a186c7a6c9e",
   "tests": [
     "TestRestrictedFileReader",
-    "TestRestrictedS3FileReader"
+    "TestRestrictedS3FileReader",
+    "TestMetadataFlagOff",
+    "TestRestrictedCommitSetWait"
   ],
   "toolchain": "go1.24.2"
 }
