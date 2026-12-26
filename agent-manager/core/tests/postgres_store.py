@@ -2,13 +2,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from tempfile import TemporaryDirectory
+import json
 import os
 from pathlib import Path
 import stat
 import sys
 from threading import Barrier
 from time import monotonic, sleep
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 
@@ -76,6 +77,14 @@ def bridge_trial():
         fx.bridge.submit(fx.pach)
         fx.register()
         fx.bridge.verify(fx.pach)
+        run = UUID(json.loads((fx.case / "pin.json").read_bytes())["run_id"])
+        request = UUID(fx.pach.dispatch["dispatch_id"])
+        digest = _sha((fx.case / "binding.json").read_bytes())
+        for wrong in ((uuid4(), request, digest), (run, uuid4(), digest), (run, request, PAYLOAD)):
+            refused("denied", store().enqueue_existing, *wrong, uuid4(), PAYLOAD)
+        with session("tenant_synthetic") as db:
+            require(db.execute("SELECT run_id FROM pam.runs WHERE project=%s", (project,)).fetchall()
+                    == [(run,)])
         require(not store().search("pending"))
         fx.restart(store())
         delivery = fx.bridge.execute(fx.reader(), fx.shell, uuid4())

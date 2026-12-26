@@ -87,8 +87,8 @@ class Offline:
     def fetchone(self):
         return (self.run_id,)
 
-    def enqueue(self, request, digest, call, payload):
-        if (request, PROJECT, digest) != self.bound or self.delivery:
+    def enqueue_existing(self, run_id, request, digest, call, payload):
+        if run_id != self.run_id or (request, PROJECT, digest) != self.bound or self.delivery:
             raise ValueError("Invalid delivery")
         self.delivery = Delivery(self.run_id, uuid4(), request, call, digest, payload, "queued", 0, None)
         return self.delivery
@@ -235,6 +235,43 @@ class BridgeTests(unittest.TestCase):
             fx.bridge.execute(fx.reader(), fx.shell, uuid4())
         self.assertIsNone(self.store.delivery)
         fx.shell.run.assert_not_called()
+
+    def test_reconnected_store_missing_original_run_cannot_enqueue(self):
+        fx = self.fx
+        self.submit()
+        fx.bridge.verify(fx.pach)
+        reader = fx.reader()
+        recover = reader.recover_release
+
+        def changed(*args, **kwargs):
+            proof = recover(*args, **kwargs)
+            self.store.run_id = uuid4()
+            return proof
+
+        reader.recover_release = changed
+        with self.assertRaisesRegex(ValueError, "Invalid delivery"):
+            fx.bridge.execute(reader, fx.shell, uuid4())
+        self.assertIsNone(self.store.delivery)
+        self.assertEqual(fx.bridge.ledger.inspect(fx.pach.dispatch)["claims"], 0)
+        fx.shell.run.assert_not_called()
+
+    def test_detached_proof_cannot_supply_delivery_identity(self):
+        fx = self.fx
+        self.submit()
+        fx.bridge.verify(fx.pach)
+        path = fx.case / "native.json"
+        raw = path.read_bytes()
+        altered = _encode(dict(json.loads(raw), delivery_id=uuid4().hex))
+        path.write_bytes(altered)
+        with self.assertRaises(PachError):
+            fx.bridge.execute(fx.reader(), fx.shell, uuid4())
+        self.assertIsNone(self.store.delivery)
+        fx.shell.run.assert_not_called()
+        path.write_bytes(raw)
+        self.assertEqual(fx.bridge.execute(fx.reader(), fx.shell, uuid4()).state, "confirmed")
+        path.write_bytes(altered)
+        with self.assertRaises(PachError):
+            fx.bridge.status()
 
     def test_substituted_postgres_delivery_cannot_consume_the_claim(self):
         fx = self.fx

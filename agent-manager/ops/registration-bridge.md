@@ -32,6 +32,11 @@ The bridge starts no service and accepts no untrusted requests.
    Only then does the host enqueue one PostgreSQL delivery. Its call UUID
    is the registration attempt ID, its payload digest pins the full release
    proof, and its delivery UUID is distinct from the SQLite release ID.
+   The detached native record must match the release exactly after removing
+   only the release's delivery ID. The native record cannot supply an ID.
+   The enqueue statement checks the original tenant, project, run UUID,
+   request UUID and hash in the same transaction. A reconnected database
+   missing that intent cannot create a replacement run or queue work.
 5. The callback verifies the in-flight delivery before the broker consumes
    the SQLite claim. The host saves the execution receipt, checks its exact
    identity and ledger completion, then records its digest in PostgreSQL.
@@ -62,7 +67,8 @@ For real SQL, follow the [disposable sidecar procedure](manager-db.md#rehearse-w
 Use the full harness directory including the bridge and native command
 fixtures in the Python container. The shell runner adds a local
 `tenant_synthetic` login. The test checks the committed pin from another
-session before the first simulated upload. It reopens both stores, verifies
+session before the first simulated upload. Mismatched run IDs, request IDs
+and digests must leave no queued delivery. It reopens both stores, verifies
 one completed attempt, rejects a duplicate, and checks that an interrupted
 upload creates no eligible delivery.
 

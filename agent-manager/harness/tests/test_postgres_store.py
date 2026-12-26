@@ -44,6 +44,21 @@ class PostgresStoreTests(unittest.TestCase):
         db.commit.assert_called_once()
         db.close.assert_called_once()
 
+    def test_only_a_matching_prebound_run_can_enqueue(self):
+        missing = session(None)
+        with self.assertRaisesRegex(StoreError, "^denied$"):
+            store(missing).enqueue_existing(RUN, *REQUEST_ARGS)
+        missing.rollback.assert_called_once()
+        missing.commit.assert_not_called()
+        calls = missing.cur.execute.call_args_list
+        self.assertFalse(any("open_run" in c.args[0] for c in calls))
+        self.assertEqual(calls[-1].args[1], (CALL, PAYLOAD, "alpha", "review", RUN, REQUEST, DIGEST))
+        bad = session((DELIVERY,), (uuid4(), *row("queued")[1:]))
+        with self.assertRaisesRegex(StoreError, "^conflict$"):
+            store(bad).enqueue_existing(RUN, *REQUEST_ARGS)
+        bad.rollback.assert_called_once()
+        bad.commit.assert_not_called()
+
     def test_second_insert_failure_rolls_back_and_redacts(self):
         db = session((RUN,), RuntimeError("private database message"))
         with self.assertRaisesRegex(StoreError, "^unavailable$"):

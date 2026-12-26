@@ -110,7 +110,9 @@ class RegistrationBridge:
     def _proof(self, binding, proof):
         _, reservation, delivery = broker_step._verify(binding, proof)
         native = _read(self.case, "native.json")
-        _require(_encode(proof) == _encode(dict(native, delivery_id=delivery)), "Native proof changed")
+        broker_step._verify_native(binding, native)
+        detached = {key: value for key, value in proof.items() if key != "delivery_id"}
+        _require(_encode(detached) == _encode(native), "Native proof changed")
         return reservation, delivery
 
     def _release(self, binding, proof):
@@ -135,7 +137,7 @@ class RegistrationBridge:
         if unconfirmed:
             _durable(self.case, "release.json", proof)
         call, payload = UUID(binding["attempt_id"]), _sha(_encode(proof))
-        record = self.store.enqueue(*request, call, payload)
+        record = self.store.enqueue_existing(run_id, *request, call, payload)
         _require(record.run_id == run_id and record.state == "queued", "Delivery held")
         _durable(self.case, "delivery.json", dict(delivery_id=record.delivery_id.hex))
 

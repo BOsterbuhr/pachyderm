@@ -128,6 +128,25 @@ class PostgresStore:
             delivery_id, = cur.fetchone()
             return self._delivery(cur, delivery_id)
 
+    def enqueue_existing(self, run_id: UUID, request_id: UUID, request_sha256: str,
+                         call_id: UUID, payload_sha256: str) -> Delivery:
+        """Only a matching pre-upload intent can create this outbox row."""
+        _require(type(run_id) is UUID and type(request_id) is UUID and type(call_id) is UUID
+                 and _digest(request_sha256) and _digest(payload_sha256))
+        with self._transaction() as cur:
+            # Never call open_run here. A reconnected server may have lost
+            # the original binding, even if an earlier inspection succeeded.
+            cur.execute("""SELECT pam.enqueue(run_id,%s::uuid,%s::pam.sha256)
+                           FROM pam.runs WHERE tenant_id=%s::text AND project=%s::text
+                           AND run_id=%s::uuid AND request_id=%s::uuid AND request_sha256=%s::pam.sha256""",
+                        (call_id, payload_sha256, self.tenant, self.project, run_id, request_id, request_sha256))
+            row = cur.fetchone()
+            _require(row, "denied")
+            item = self._delivery(cur, row[0])
+            _require((item.run_id, item.request_id, item.request_sha256, item.call_id, item.payload_sha256)
+                     == (run_id, request_id, request_sha256, call_id, payload_sha256), "conflict")
+            return item
+
     def inspect(self, delivery_id: UUID) -> Delivery:
         _require(type(delivery_id) is UUID)
         with self._transaction() as cur:
