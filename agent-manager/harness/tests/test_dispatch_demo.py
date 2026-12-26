@@ -1,0 +1,75 @@
+"""Validate local setup, cleanup and example credentials without a Kubernetes context."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from pach_harness.dispatch_demo import PilotCluster, SCOPE, certificates, expect_denial
+from pach_harness.dispatch_pach import DispatchClient
+from pach_harness.live_pach import PachError, _encode
+
+
+PROJECT = "pam-d-0123456789"
+DEPLOYMENT = _encode({"metadata": {"annotations": {"meta.helm.sh/release-name": SCOPE}},
+                      "status": {"readyReplicas": 1}})
+
+
+class FixtureTests(unittest.TestCase):
+    def test_only_the_dedicated_release_is_accepted(self):
+        with patch.object(PilotCluster, "call", return_value=DEPLOYMENT) as call:
+            with self.assertRaises(PachError):
+                PilotCluster(Path("."), "default")
+            call.assert_not_called()
+            call.return_value = DEPLOYMENT.replace(SCOPE.encode(), b"other")
+            with self.assertRaises(PachError):
+                PilotCluster(Path("."), PROJECT)
+
+    def test_preexisting_or_replaced_resources_survive(self):
+        with patch.object(PilotCluster, "call", return_value=DEPLOYMENT) as call:
+            cluster = PilotCluster(Path("."), PROJECT)
+            call.side_effect = [b"own-uid", b"different-uid"]
+            with self.assertRaisesRegex(PachError, "identity changed"), ExitStack() as cleanup:
+                cluster.create(cleanup, "Service")
+            self.assertFalse(any(c.args[0] == "delete" for c in call.call_args_list))
+            call.side_effect = PachError("Already exists")
+            with self.assertRaises(PachError), ExitStack() as cleanup:
+                cluster.create(cleanup, "Secret")
+            self.assertEqual(call.call_args.args[0], "create")
+
+    def test_role_separation_and_mount_scope(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(PilotCluster, "call") as call:
+            root = Path(tmp)
+            pins = certificates(root, PROJECT)
+            self.assertEqual(len(set(pins.values())), 3)
+            DispatchClient(root / "manager")
+            subprocess.run(["openssl", "verify", "-CAfile", "ca.crt", "service/tls.crt",
+                            "worker/tls.crt", "manager/tls.crt"], check=True, capture_output=True, cwd=root)
+            call.return_value = DEPLOYMENT
+            cluster = PilotCluster(root, PROJECT)
+            call.return_value = b"own-uid"
+            with ExitStack() as cleanup:
+                cluster.install(cleanup, root, pins)
+            items = [json.loads(c.kwargs["data"]) for c in call.call_args_list if c.args[0] == "create"]
+            private = [i for i in items if i["kind"] == "Secret"]
+            self.assertEqual([i["metadata"]["name"] for i in private],
+                             [PROJECT + "-service", PROJECT + "-worker"])
+            for item in private:
+                self.assertTrue(item["immutable"])
+                self.assertEqual(set(item["data"]), {"ca.crt", "tls.crt", "tls.key"})
+            pod = next(i["spec"] for i in items if i["kind"] == "Pod")
+            self.assertFalse(pod["automountServiceAccountToken"])
+            self.assertEqual([v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v],
+                             [PROJECT + "-service"])
+            self.assertEqual(sum(c.args[0] == "delete" for c in call.call_args_list), len(items))
+
+    def test_network_failure_is_not_a_denial(self):
+        def unavailable(*args):
+            raise PachError("outcome unknown")
+
+        with self.assertRaises(PachError):
+            expect_denial(unavailable, "claim", {}, 403)
+        with self.assertRaises(RuntimeError):
+            expect_denial(lambda *args: {}, "claim", {}, 403)
