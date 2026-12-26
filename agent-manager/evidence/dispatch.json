@@ -1,0 +1,75 @@
+{
+  "binding": {
+    "attempt_id": "6b1ef8fdee1f4ac2a348ba5d4eee31c3",
+    "dispatch_id": "c4136c3215ae429098a1daf9351d8769",
+    "input_commit": "34b2bbb69b3a4bc981619772b90d1627",
+    "packet_sha256": "76fed0aca95635cabae6898eac6a075bcfcefafad9dc947285189b2edd82eb14",
+    "project": "pam-d-31ea01b58e",
+    "schema": 1,
+    "spec_commit": "f020e419702647ea87be8cd702f4fa99",
+    "tenant": "synthetic"
+  },
+  "execution": {
+    "deleted": true,
+    "delivery_id": "f0be5cc0712b4928b192a82fec2e7ee9",
+    "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+    "result": {
+      "decision": "HOLD",
+      "shortfall_m": 100
+    },
+    "sandbox_id": "b5505839-2c0f-4bdc-bc75-71fa6fe969ca"
+  },
+  "packet": {
+    "attempt_id": "6b1ef8fdee1f4ac2a348ba5d4eee31c3",
+    "dispatch_id": "c4136c3215ae429098a1daf9351d8769",
+    "project": "pam-d-31ea01b58e",
+    "schema": 1,
+    "task_sha256": "2d15c6117ae1017509d789205679d7f9122118a01c09cd76d176a1e7829cc89a",
+    "tenant": "synthetic"
+  },
+  "proof": {
+    "commit": "34b2bbb69b3a4bc981619772b90d1627",
+    "data_processed": 1,
+    "data_total": 1,
+    "delivery_id": "f0be5cc0712b4928b192a82fec2e7ee9",
+    "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+    "input_path": "/task.json",
+    "job": "34b2bbb69b3a4bc981619772b90d1627",
+    "output": {
+      "attempt_id": "6b1ef8fdee1f4ac2a348ba5d4eee31c3",
+      "dispatch_id": "c4136c3215ae429098a1daf9351d8769",
+      "input_commit": "34b2bbb69b3a4bc981619772b90d1627",
+      "packet_sha256": "76fed0aca95635cabae6898eac6a075bcfcefafad9dc947285189b2edd82eb14",
+      "project": "pam-d-31ea01b58e",
+      "reservation_id": "9e408e8a418f4dc1aef927aa3c2dcf79",
+      "schema": 1,
+      "spec_commit": "f020e419702647ea87be8cd702f4fa99",
+      "tenant": "synthetic"
+    },
+    "output_commit": "34b2bbb69b3a4bc981619772b90d1627",
+    "output_path": "/receipt.json",
+    "pipeline": "review-notes",
+    "pipeline_version": 1,
+    "project": "pam-d-31ea01b58e",
+    "repo": "tasks",
+    "sha256": "7fffc9255040a980cd5718b754423446288c53cd3d088bea331584a8004d74ec",
+    "spec_commit": "f020e419702647ea87be8cd702f4fa99"
+  },
+  "state": {
+    "claims": 1,
+    "deliveries": 1,
+    "receipt": {
+      "attempt_id": "6b1ef8fdee1f4ac2a348ba5d4eee31c3",
+      "dispatch_id": "c4136c3215ae429098a1daf9351d8769",
+      "input_commit": "34b2bbb69b3a4bc981619772b90d1627",
+      "packet_sha256": "76fed0aca95635cabae6898eac6a075bcfcefafad9dc947285189b2edd82eb14",
+      "project": "pam-d-31ea01b58e",
+      "reservation_id": "9e408e8a418f4dc1aef927aa3c2dcf79",
+      "schema": 1,
+      "spec_commit": "f020e419702647ea87be8cd702f4fa99",
+      "tenant": "synthetic"
+    },
+    "reservations": 1,
+    "state": "claimed"
+  }
+}
