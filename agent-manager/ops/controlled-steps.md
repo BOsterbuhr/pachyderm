@@ -3,7 +3,8 @@
 Submit one run through the [companion CLI](companion.md), give a parent and
 child three [Manager v1 steps](tool-service.md), then export the result.
 Both listeners use the same run ID and SQLite database. The simulation
-contacts no model, cluster or deployment target.
+contacts no model, cluster or deployment target. An authorized reader can
+[follow the same run in the read-only Console](controlled-view.md).
 
 **Before upgrading an existing database**, stop every reader and writer and
 back up the private database. Start the updated companion server first.
