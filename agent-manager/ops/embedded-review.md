@@ -2,7 +2,15 @@
 
 The development fork includes a project navigation entry and a read-only route. It is disabled by default. One local installation selects one approved pilot project. The browser's live Pachyderm session must match a user in the project review policy. A second check requires a trusted backend certificate. Neither authentication method alone can open the review.
 
-## Configure the local pilot
+## Running installation
+
+Open [Console](http://localhost:4000) or [the six-agent review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). Use the local reviewer identity in the private runtime. The [fork runbook](https://github.com/BOsterbuhr/pachyderm/tree/development/console/local-pilot) covers the ARM64 builds, sign-in, port forwarding, certificate renewal and rollback. Dex received a dedicated client. The original provider Secret and existing PVC remain in place. No API or native permission changes were required.
+
+The deployed review uses a closed copy of the synthetic checkpoint with live grant checks. Chromium followed the Dex redirect and returned to the review. It showed six agents and 26 events. Selection and search worked. Anonymous and peer requests returned 403. Revoking only the fresh browser token removed the protected content and returned the browser to sign-in. A separate request verified three jobs and six file references without file bodies. A rolling update renewed the proxy identity and replaced the pod successfully. The one local mTLS chain lasts 30 days. The relay uses neither a Kubernetes token nor a saved user session.
+
+The pilot has a single project and returns full snapshots on polling. Other tenants, resumable incremental delivery and browser behavior during a native project grant change still need qualification.
+
+## Configure the loopback test
 
 Run the backend and the Python relay in the same trusted network namespace. Use only the prepared Docker Desktop pilot with the private runtime, trusted pachd forward and existing project policy. Use a dedicated certificate authority. Configure the relay with a loopback server certificate for 127.0.0.1 and the proxy with a client certificate whose only URI is `spiffe://pam.local/synthetic/PROJECT/observer`. Replace PROJECT with the approved project name. Each TLS directory contains `ca.crt`, `tls.crt` and `tls.key`. Keep the CA signing key offline, and keep private keys, credentials, cookies and session files out of browser configuration and logs.
 
@@ -33,4 +41,4 @@ From the manager root, run the following with the two prepared test accounts, tr
 python3 -B -S core/tests/console-proxy.py --runtime "$RUNTIME" --backend "$TRUSTED_CONSOLE_BACKEND"
 ```
 
-The native six-agent fixture returned 26 events, three jobs and six file references. Missing and wrong-user sessions were denied. Revoking the proxy certificate denied the next read. This check covers the handler and native relay. A deployed browser sign-in, revocation of a real project grant while viewing, and the independent reviewer study remain separate. To disable the feature, remove the flag on the backend and frontend, stop the local relay, revoke the proxy and restart Console. This does not retract earlier exports.
+The native six-agent fixture returned 26 events, three jobs and six file references. Missing and wrong-user sessions were denied. Revoking the proxy certificate denied the next read. This check covers the handler and native relay. The deployed browser check above is separate from this handler test. To disable the feature, remove the flag on the backend and frontend, stop the local relay, revoke the proxy and restart Console. This does not retract earlier exports.
