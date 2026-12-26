@@ -56,7 +56,7 @@ class DispatchIntegrationTests(unittest.TestCase):
                 thread.join(timeout=3)
                 self.assertFalse(thread.is_alive())
 
-    def lose_reply(self, server, client, operation):
+    def lose_reply(self, server, client, operation, request):
         # Drop the HTTP response after the store commits. Observe the original
         # response here only to compare it with the result after restart.
         replies = []
@@ -67,16 +67,23 @@ class DispatchIntegrationTests(unittest.TestCase):
 
         with (patch.object(server.RequestHandlerClass, "_reply", drop),
               self.assertRaisesRegex(PachError, f"{operation} outcome unknown")):
-            client(operation, BINDING)
+            client(operation, request)
         self.assertEqual(len(replies), 1)
         status, body = replies[0]
         self.assertEqual(status, 200)
         return json.loads(body)
 
+    def released_claim(self, binding):
+        self.manager("bind", binding)
+        receipt = self.worker("register", binding)
+        delivery = self.manager("release", dict(binding=binding, receipt=receipt))
+        return dict(binding=binding, reservation_id=receipt["reservation_id"],
+                    delivery_id=delivery["delivery_id"])
+
     def test_lost_registration_and_duplicate_delivery_across_restarts(self):
         with self.serve() as server:
             self.assertEqual(self.manager("bind", BINDING), {"state": "bound"})
-            original = self.lose_reply(server, self.worker, "register")
+            original = self.lose_reply(server, self.worker, "register", BINDING)
         with self.serve():
             receipt = self.worker("register", BINDING)
             self.assertEqual(receipt, original)
@@ -89,26 +96,47 @@ class DispatchIntegrationTests(unittest.TestCase):
             ident = delivery["delivery_id"]
             self.assertRegex(ident, "^[a-f0-9]{32}$")
             self.assertEqual(delivery, dict(state="released", delivery_id=ident))
+            claim = dict(binding=BINDING, reservation_id=receipt["reservation_id"], delivery_id=ident)
         with self.serve():
             self.assertEqual(self.manager("release", release), delivery)
-            self.assertEqual(self.manager("claim", BINDING), dict(claimed=True, delivery_id=ident))
+            self.assertEqual(self.manager("claim", claim), dict(claimed=True, delivery_id=ident))
         with self.serve():
             self.assertEqual(self.worker("register", BINDING), receipt)
             self.assertEqual(self.manager("release", release), delivery)
-            self.assertEqual(self.manager("claim", BINDING), dict(claimed=False, delivery_id=ident))
+            self.assertEqual(self.manager("claim", claim), dict(claimed=False, delivery_id=ident))
             self.assertEqual(self.manager("inspect", BINDING), dict(
                 state="claimed", receipt=receipt, reservations=1, deliveries=1, claims=1))
 
     def test_lost_claim_is_never_granted_again(self):
         with self.serve() as server:
-            self.manager("bind", BINDING)
-            receipt = self.worker("register", BINDING)
-            delivery = self.manager("release", dict(binding=BINDING, receipt=receipt))
-            granted = self.lose_reply(server, self.manager, "claim")
-            self.assertEqual(granted, dict(claimed=True, delivery_id=delivery["delivery_id"]))
+            claim = self.released_claim(BINDING)
+            granted = self.lose_reply(server, self.manager, "claim", claim)
+            self.assertEqual(granted, dict(claimed=True, delivery_id=claim["delivery_id"]))
         with self.serve():
-            self.assertEqual(self.manager("claim", BINDING), dict(granted, claimed=False))
+            self.assertEqual(self.manager("claim", claim), dict(granted, claimed=False))
             self.assertEqual(self.manager("inspect", BINDING)["claims"], 1)
+
+    def test_missing_or_substituted_fields_do_not_consume_claim(self):
+        with self.serve():
+            claim = self.released_claim(BINDING)
+            other = self.released_claim(dict(BINDING, dispatch_id="1" * 32, attempt_id="2" * 32,
+                                             input_commit="3" * 32, packet_sha256="4" * 64))
+            for field in ("binding", "reservation_id", "delivery_id"):
+                with self.subTest(missing=field):
+                    incomplete = claim.copy()
+                    del incomplete[field]
+                    with self.assertRaisesRegex(PachError, r"claim rejected \(400\)"):
+                        self.manager("claim", incomplete)
+                    self.assertEqual(self.manager("inspect", BINDING)["claims"], 0)
+                with self.subTest(substituted=field):
+                    with self.assertRaisesRegex(PachError, r"claim rejected \(409\)"):
+                        self.manager("claim", claim | {field: other[field]})
+                    self.assertEqual(self.manager("inspect", BINDING)["claims"], 0)
+                    self.assertEqual(self.manager("inspect", other["binding"])["claims"], 0)
+            self.assertEqual(self.manager("claim", claim),
+                             dict(claimed=True, delivery_id=claim["delivery_id"]))
+            self.assertEqual(self.manager("inspect", BINDING)["claims"], 1)
+            self.assertEqual(self.manager("inspect", other["binding"])["claims"], 0)
 
     def test_wrong_role_or_binding_cannot_advance_dispatch(self):
         with self.serve():
@@ -129,12 +157,14 @@ class DispatchIntegrationTests(unittest.TestCase):
             wrong = dict(receipt, reservation_id="0" * 32)
             with self.assertRaisesRegex(PachError, r"release rejected \(409\)"):
                 self.manager("release", dict(release, receipt=wrong))
+            claim = dict(binding=BINDING, reservation_id=receipt["reservation_id"],
+                         delivery_id="0" * 32)
             with self.assertRaisesRegex(PachError, r"claim rejected \(409\)"):
-                self.manager("claim", BINDING)
-            self.manager("release", release)
+                self.manager("claim", claim)
+            claim["delivery_id"] = self.manager("release", release)["delivery_id"]
             with self.assertRaisesRegex(PachError, r"claim rejected \(403\)"):
-                self.worker("claim", BINDING)
+                self.worker("claim", claim)
             with self.assertRaisesRegex(PachError, r"claim rejected \(409\)"):
-                self.manager("claim", dict(BINDING, packet_sha256="0" * 64))
+                self.manager("claim", dict(claim, binding=dict(BINDING, packet_sha256="0" * 64)))
             self.assertEqual(self.manager("inspect", BINDING), dict(
                 state="released", receipt=receipt, reservations=1, deliveries=1, claims=0))
