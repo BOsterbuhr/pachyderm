@@ -54,7 +54,7 @@ func (a *validatedAPIServer) FinishCommitInTransaction(ctx context.Context, txnC
 
 // InspectFile implements the protobuf pfs.InspectFile RPC
 func (a *validatedAPIServer) InspectFile(ctx context.Context, request *pfs.InspectFileRequest) (response *pfs.FileInfo, retErr error) {
-	if err := validateFile(request.File); err != nil {
+	if err := a.validateFile(ctx, request.File); err != nil {
 		return nil, err
 	}
 	if err := a.auth.CheckRepoIsAuthorized(ctx, request.File.Commit.Repo, auth.Permission_REPO_INSPECT_FILE); err != nil {
@@ -65,7 +65,7 @@ func (a *validatedAPIServer) InspectFile(ctx context.Context, request *pfs.Inspe
 
 // ListFile implements the protobuf pfs.ListFile RPC
 func (a *validatedAPIServer) ListFile(request *pfs.ListFileRequest, server pfs.API_ListFileServer) (retErr error) {
-	if err := validateFile(request.File); err != nil {
+	if err := a.validateFile(server.Context(), request.File); err != nil {
 		return err
 	}
 	if err := a.auth.CheckRepoIsAuthorized(server.Context(), request.File.Commit.Repo, auth.Permission_REPO_LIST_FILE); err != nil {
@@ -76,7 +76,7 @@ func (a *validatedAPIServer) ListFile(request *pfs.ListFileRequest, server pfs.A
 
 // GetFileSet implements the protobuf pfs.GetFileSet RPC
 func (a *validatedAPIServer) GetFileSet(ctx context.Context, req *pfs.GetFileSetRequest) (resp *pfs.CreateFileSetResponse, retErr error) {
-	if err := checkCommit(req.Commit); err != nil {
+	if err := a.validateFileCommit(ctx, req.Commit); err != nil {
 		return nil, err
 	}
 	return a.apiServer.GetFileSet(ctx, req)
@@ -86,7 +86,7 @@ func (a *validatedAPIServer) GetFileSet(ctx context.Context, req *pfs.GetFileSet
 func (a *validatedAPIServer) WalkFile(request *pfs.WalkFileRequest, server pfs.API_WalkFileServer) (retErr error) {
 	file := request.File
 	// Validate arguments
-	if err := validateFile(file); err != nil {
+	if err := a.validateFile(server.Context(), file); err != nil {
 		return err
 	}
 	if err := a.auth.CheckRepoIsAuthorized(server.Context(), file.Commit.Repo, auth.Permission_REPO_READ, auth.Permission_REPO_LIST_FILE); err != nil {
@@ -99,7 +99,7 @@ func (a *validatedAPIServer) WalkFile(request *pfs.WalkFileRequest, server pfs.A
 func (a *validatedAPIServer) GlobFile(request *pfs.GlobFileRequest, server pfs.API_GlobFileServer) (retErr error) {
 	commit := request.Commit
 	// Validate arguments
-	if err := checkCommit(commit); err != nil {
+	if err := a.validateFileCommit(server.Context(), commit); err != nil {
 		return err
 	}
 	if err := a.auth.CheckRepoIsAuthorized(server.Context(), commit.Repo, auth.Permission_REPO_READ, auth.Permission_REPO_LIST_FILE); err != nil {
@@ -186,14 +186,14 @@ func (a *validatedAPIServer) SquashCommitSet(ctx context.Context, request *pfs.S
 }
 
 func (a *validatedAPIServer) GetFile(request *pfs.GetFileRequest, server pfs.API_GetFileServer) error {
-	if err := validateFile(request.File); err != nil {
+	if err := a.validateFile(server.Context(), request.File); err != nil {
 		return err
 	}
 	return a.apiServer.GetFile(request, server)
 }
 
 func (a *validatedAPIServer) GetFileTAR(request *pfs.GetFileRequest, server pfs.API_GetFileTARServer) error {
-	if err := validateFile(request.File); err != nil {
+	if err := a.validateFile(server.Context(), request.File); err != nil {
 		return err
 	}
 	return a.apiServer.GetFileTAR(request, server)
@@ -231,6 +231,13 @@ func (a *validatedAPIServer) DiffFile(request *pfs.DiffFileRequest, server pfs.A
 	if request.OldFile != nil {
 		if err := checkCommit(request.OldFile.Commit); err != nil {
 			return errors.Wrap(err, "check old file commit")
+		}
+	}
+	for _, file := range []*pfs.File{request.NewFile, request.OldFile} {
+		if file != nil {
+			if err := a.checkSpecCommitMetadata(server.Context(), file.Commit.Repo, file.Commit); err != nil {
+				return err
+			}
 		}
 	}
 	return a.apiServer.DiffFile(request, server)
@@ -358,11 +365,20 @@ func (a *validatedAPIServer) pickBranches(ctx context.Context, tx *pachsql.Tx, p
 	return branches, nil
 }
 
-func validateFile(file *pfs.File) error {
+func (a *validatedAPIServer) validateFile(ctx context.Context, file *pfs.File) error {
 	if file == nil {
 		return errors.New("file cannot be nil")
 	}
-	return checkCommit(file.Commit)
+	return a.validateFileCommit(ctx, file.Commit)
+}
+
+// Public file reads must check the owning output before resolving a spec
+// commit. The underlying file permissions still apply independently.
+func (a *validatedAPIServer) validateFileCommit(ctx context.Context, commit *pfs.Commit) error {
+	if err := checkCommit(commit); err != nil {
+		return err
+	}
+	return a.checkSpecCommitMetadata(ctx, commit.Repo, commit)
 }
 
 // popualtes c.Repo using c.Branch.Repo if necessary
