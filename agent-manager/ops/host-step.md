@@ -17,7 +17,7 @@ python3 -B -S -m pach_harness.host_step --native --runtime "$RUNTIME" \
   --project "$PROJECT" --free-m 400
 ```
 
-Use a separate fresh project for the 600m case. Two new replicas at 250m each require 500m. With 400m free the expected finding is HOLD, short by 100m. With 600m free the expected finding is PASS, leaving 100m. The model supplies the finding. The pipeline verifies packet transport. A completed review alone proves neither the arithmetic nor a change to any service.
+Use a separate fresh project for the 600m case. Two new replicas at 250m each require 500m. With 400m free the expected finding is HOLD, short by 100m. With 600m free the expected finding is PASS, leaving 100m. The host checks the verdict against this calculation. The pipeline verifies packet transport. The explanation remains unverified and no service changes are made.
 
 ## Exchange one JSON line at a time
 
@@ -44,19 +44,25 @@ A short two-agent review can use the following sequence. Select each step only a
 | Coordinator | pfs_get | commit using the job's output_commit, typically c2 |
 | Coordinator | complete | result with finding and limits of the evidence |
 
+The coordinator must have a completed direct child named exactly `Capacity`, its own `/report.md` and a successful `review-notes` job for that report. The host verifies the job during `pps_run` and checks the native records again before returning success. The coordinator's `complete` tool appears only after these requirements are met and every descendant has completed.
+
+Start the Capacity result, coordinator report and coordinator result with the same uppercase verdict, either `HOLD` or `PASS` as required by the case. The report can begin with a single Markdown heading such as `# CHG-1842 capacity review` followed by the verdict on a new line. Avoid mentioning the opposite verdict. The host rejects early completion or a conflicting label before reserving a turn or launching a VM.
+
 The remaining operations are list_agents with empty arguments, wait_agent and cancel_agent with a descendant id. Cancellation leaves the review incomplete. An invalid or stale proposal prints a fixed error followed by the unspent prompt. The CLI accepts up to 64 input lines per process, 32 durable turn reservations per case and 20 accepted steps per agent. A tree has at most ten agents and three levels below the coordinator. Only a1, a4 and a6 can each write one report and run one job against that report. A parent may read a descendant's evidence. Siblings cannot share handles.
 
 The host validates the request before it enters the VM. The pinned guest executes only a packaged validator against the proposal and allowed values. The host checks the exact response, image, policy, step digest, fresh sandbox ID, disposal and current lease before applying a tool. It resolves aliases to native IDs locally. Each native operation gets a fresh temporary robot with scoped grants that are removed after the operation. Waiting for input uses no writer session.
 
 ## Pause and recover
 
-End stdin between proposals to pause. On normal exit the host stops the pipeline. Keep the same project, free quota, deployment and private directory. To resume a paused 400m case, run
+End stdin between proposals to pause. On normal exit the host stops the pipeline. Ctrl-C returns a hold with reason `interrupted_check_original_case` and exit code 130. Check the original case for outstanding work before resuming. Keep the same project, free quota, deployment and private directory. To resume a paused 400m case, run
 
 ```sh
 python3 -B -S -m pach_harness.host_step --native --runtime "$RUNTIME" \
   --project "$PROJECT" --free-m 400 --resume
 ```
 
-The CLI checks the case metadata, checkpoint, call journal, native revision and published bindings before continuing. It restarts a stopped pipeline only for that verified case. A stale proposal cannot spend the next turn. Missing or ambiguous calls, mismatched bindings and outstanding VM work require operator review. Do not retry them under a new ID. After an abrupt exit, verify outstanding grants and pipeline state and use [OpenShell recovery](openshell.md) for the original attempt. A single-host directory lock and local SQLite leases do not provide distributed failover.
+Before showing a resumed prompt, the CLI reconstructs the scope and step ID for each stored turn. It checks the journal's VM receipts, proposal digests, child results and saved observations against the checkpoint. It also checks the case metadata, file contents, native revision and published bindings. These checks assume the private host and journal remain trusted. The CLI restarts a stopped pipeline only for that verified case.
 
-At completion the host performs fresh native readback for the actual report and job set. Check the returned counts and finding. The private case directory contains tree.db, calls.db, host.json, native-tree.json, per-upload binding files, snapshot.json, calls.json and Pachyderm-Live-Console.html. The snapshot links VM receipts to step IDs. Keep these plaintext files private. The six-agent readback command in the fixture guide expects its own fixed inventory.
+A stale proposal cannot spend the next turn. Missing or ambiguous calls, mismatched bindings and outstanding VM work require operator review. Do not retry them under a new ID. After an abrupt exit, verify outstanding grants and pipeline state and use [OpenShell recovery](openshell.md) for the original attempt. A single-host directory lock and local SQLite leases do not provide distributed failover.
+
+At completion the host performs fresh native readback for the actual report and job set. Check the returned counts and finding. Prompts and the completion message include `"model_provenance":"unverified"`. The handoff cannot authenticate a model or attribute proposals to one. The private case directory contains tree.db, calls.db, host.json, native-tree.json, per-upload binding files, snapshot.json, calls.json and Pachyderm-Live-Console.html. The snapshot links VM receipts to step IDs. Keep these plaintext files private. The six-agent readback command in the fixture guide expects its own fixed inventory.

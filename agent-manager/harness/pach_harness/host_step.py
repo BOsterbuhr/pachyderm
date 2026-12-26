@@ -1,5 +1,6 @@
 """One line per host-selected proposal in the authenticated synthetic pilot."""
 from contextlib import closing, contextmanager, ExitStack
+from copy import deepcopy
 import fcntl
 import inspect
 import json
@@ -23,7 +24,7 @@ from .pach_auth import _Parser, _read
 from .pilot import IMAGE, TRANSFORM, PilotTree
 from .reconcile import Observer, save_binding
 from .store import Store
-from .tree import _visible
+from .tree import AgentTree, MAX_AGENTS, MAX_DEPTH, TERMINAL, TOOLS, _find, _node, _visible
 
 _LIMIT = 4096
 _WRITERS = {"a1", "a4", "a6"}
@@ -61,6 +62,39 @@ def _agent(row):
     return {k: row[k] for k in ("id", "name", "status", "result")}
 
 
+def _step_id(run_id, actor, turn):
+    return _sha(_encode(dict(schema=1, run=run_id, actor=actor, turn=turn)))[:32]
+
+
+def _finding(text, free_m, *, report=False):
+    """Check a single, leading verdict label. The explanation remains untrusted."""
+    label = "PASS" if free_m >= (5 - 3) * 250 else "HOLD"
+    heading = r"(?:# [^\n]+\n\s*)?" if report else ""
+    if (not re.match(heading + label + r"\b", text.strip())
+            or any(word.upper() != label for word in re.findall(r"\b(?:PASS|HOLD)\b", text, re.I))):
+        raise ValueError("Missing or conflicting capacity verdict")
+
+
+def _ready(snapshot, free_m):
+    agents = snapshot["agents"][1:]
+    capacity = [a for a in agents if a["parent_id"] == "a1" and a["name"] == "Capacity"]
+    reports = [a for a in snapshot["artifacts"] if a["agent_id"] == "a1" and a["path"] == "/report.md"]
+    jobs = [j for j in snapshot["jobs"] if j["agent_id"] == "a1"]
+    if (len(capacity) != 1 or any(a["status"] != "completed" for a in agents)
+            or len(reports) != 1 or len(jobs) != 1):
+        return False
+    _finding(capacity[0]["result"], free_m)
+    _finding(reports[0]["content"], free_m, report=True)
+    job = jobs[0]
+    return (job["status"] == "success" and job["pipeline"] == "review-notes"
+            and job["pipeline_version"] == 1 and job["id"] == job["input_commit"] == job["output_commit"]
+            and job["source_commit"] == reports[0]["commit"] and job["image"] == TRANSFORM
+            and job["data_total"] == job["data_processed"] == 1
+            and any(a["id"] == job["output_commit"] and a["agent_id"] == "a1"
+                    and a["path"] == "/task.json" and a["digest"] == job["sha256"]
+                    for a in snapshot["artifacts"]))
+
+
 def _receipt(receipt, payload):
     expected = dict(driver="vm", gateway="pam-vm", workspace="default", image=IMAGE,
                     version=live_shell.VERSION, deleted=True,
@@ -76,6 +110,56 @@ def _receipt(receipt, payload):
             if key != "result"}
 
 
+def _scope(state, agent, available):
+    actor = agent["id"]
+    scope = _visible(state, agent)
+    files = {f"c{i}": item for i, item in enumerate(state["artifacts"], 1)
+             if item["agent_id"] in scope}
+    jobs = {f"j{i}": item for i, item in enumerate(state["jobs"], 1)
+            if item["agent_id"] in scope}
+    own = [k for k, v in files.items() if v["agent_id"] == actor and v["path"] == "/report.md"]
+    children = sorted(scope - {actor})
+    tools = {name: list(args) for name, args in available.items()}
+    if actor not in _WRITERS or own:
+        tools.pop("pfs_put")
+    if not own or any(j["agent_id"] == actor for j in jobs.values()):
+        tools.pop("pps_run")
+    if not files:
+        tools.pop("pfs_get")
+    if not jobs:
+        tools.pop("pps_inspect")
+    options = dict(pfs_put=dict(path=["/report.md"]), pfs_get=dict(commit=list(files)),
+                   pps_run=dict(pipeline=["review-notes"], commit=own),
+                   pps_inspect=dict(job=list(jobs)))
+    for name in ("inspect_agent", "wait_agent", "cancel_agent"):
+        if children:
+            options[name] = dict(id=children)
+        else:
+            tools.pop(name)
+    return tools, {k: v for k, v in options.items() if k in tools}, files, jobs
+
+
+def _call(packet, handles, available, state, agent, free_m):
+    proposal = _validate(packet)
+    tool, args = proposal["tool"], proposal["args"].copy()
+    if tool == "complete":
+        if agent["id"] == "a1" and not _ready(state, free_m):
+            raise ValueError("Missing capacity evidence")
+        if agent["id"] == "a1" or agent["name"] == "Capacity":
+            _finding(args["result"], free_m)
+    if tool == "pfs_put" and agent["id"] == "a1":
+        _finding(args["content"], free_m, report=True)
+    for field in ("commit", "job"):
+        if field in args:
+            args[field] = handles[args[field]]
+    if tool == "spawn_agent":
+        if args["name"] == "Capacity" and agent["id"] != "a1":
+            raise ValueError("Only the coordinator delegates Capacity")
+        if any(a["name"] == args["name"] for a in state["agents"]):
+            raise ValueError("Duplicate name")
+    return validate_call(dict(tool=tool, args=args, reason=proposal["reason"]), available, live=True)
+
+
 class HostTree(PilotTree):
     """The host controls credentials, scope, native handles and the guest program."""
 
@@ -89,9 +173,11 @@ class HostTree(PilotTree):
         profile = dict(host_step=1, project=pach.project, image=IMAGE, transform=TRANSFORM)
         tree = cls.create(store, goal, pach.project, profile=profile, budget=32)
         tree.journal, tree.shell, tree.pach, tree.access = journal, shell, pach, access
+        tree.free_m, tree.goal = free_m, goal
         return tree
 
     def _view(self):
+        self.verify_artifacts()
         version, context = self.context()
         if context is None:
             return version, None, {}
@@ -100,37 +186,13 @@ class HostTree(PilotTree):
         _require(version == current, "Stale checkpoint")
         agent = context["agent"]
         actor = agent["id"]
-        scope = _visible(state, agent)
-        files = {f"c{i}": item for i, item in enumerate(state["artifacts"], 1)
-                 if item["agent_id"] in scope}
-        jobs = {f"j{i}": item for i, item in enumerate(state["jobs"], 1)
-                if item["agent_id"] in scope}
+        tools, options, files, jobs = _scope(state, agent, context["tools"])
         aliases = {row["id"]: name for name, row in files.items()}
-        own = [k for k, v in files.items() if v["agent_id"] == actor and v["path"] == "/report.md"]
-        children = sorted(scope - {actor})
-        tools = {name: list(args) for name, args in context["tools"].items()}
-        if actor not in _WRITERS or own:
-            tools.pop("pfs_put")
-        if not own or any(j["agent_id"] == actor for j in jobs.values()):
-            tools.pop("pps_run")
-        if not files:
-            tools.pop("pfs_get")
-        if not jobs:
-            tools.pop("pps_inspect")
-        options = dict(pfs_put=dict(path=["/report.md"]), pfs_get=dict(commit=list(files)),
-                       pps_run=dict(pipeline=["review-notes"], commit=own),
-                       pps_inspect=dict(job=list(jobs)))
-        for name in ("inspect_agent", "wait_agent", "cancel_agent"):
-            if children:
-                options[name] = dict(id=children)
-            else:
-                tools.pop(name)
-
-        step_id = _sha(_encode(dict(schema=1, run=self.run_id, actor=actor, turn=version + 1)))[:32]
+        step_id = _step_id(self.run_id, actor, version + 1)
         frame = dict(schema=1, step_id=step_id, turn=version + 1, remaining=context["remaining"],
                      agent=dict(_agent(agent), task=agent["task"]),
                      children=[_agent(a) for a in context["children"]],
-                     tools=tools, options={k: v for k, v in options.items() if k in tools},
+                     tools=tools, options=options,
                      files={k: dict(owner=v["agent_id"], path=v["path"]) for k, v in files.items()},
                      jobs={k: dict(owner=v["agent_id"], status=v["status"],
                                    output_commit=aliases[v["output_commit"]]) for k, v in jobs.items()})
@@ -152,7 +214,12 @@ class HostTree(PilotTree):
         return version, frame, {k: v["id"] for k, v in (files | jobs).items()}
 
     def prompt(self):
-        return self._view()[1]
+        frame = self._view()[1]
+        if frame is not None:
+            frame["model_provenance"] = "unverified"
+            if frame["agent"]["id"] == "a1" and not _ready(self.snapshot(), self.free_m):
+                frame["tools"].pop("complete", None)
+        return frame
 
     def step(self, proposal):
         version, frame, handles = self._view()
@@ -160,16 +227,8 @@ class HostTree(PilotTree):
             raise ValueError("Completed tree")
         packet = dict(step_id=frame["step_id"], tools=frame["tools"], options=frame["options"],
                       proposal=proposal)
-        _validate(packet)
-        args = proposal["args"].copy()
-        for field in ("commit", "job"):
-            if field in args:
-                args[field] = handles[args[field]]
-        if proposal["tool"] == "spawn_agent":
-            if any(a["name"] == args["name"] for a in self.snapshot()["agents"]):
-                raise ValueError("Duplicate name")
-        call = validate_call(dict(tool=proposal["tool"], args=args, reason=proposal["reason"]),
-                             self.context()[1]["tools"], live=True)
+        call = _call(packet, handles, self.context()[1]["tools"], self.snapshot(),
+                     frame["agent"], self.free_m)
         with self.store.claim(self.run_id, version, duration=900) as lease:
             _require(lease, "Stale or busy turn")
             self.lease, self.owner, self.turn = lease, frame["agent"]["id"], version + 1
@@ -225,6 +284,72 @@ def _session(root, project, deployment, tool, readers):
                                principal=subject, session_token=token)
 
 
+def _observation(tree, prior, actor, call, artifacts, jobs):
+    """Rebuild a history entry locally. No PilotTree dispatch, credentials or writes."""
+    tool, args = call["tool"], call["args"]
+    if tool == "pfs_get":
+        return _find(prior["artifacts"], args["commit"])
+    if tool == "pps_inspect":
+        return _find(prior["jobs"], args["job"])
+    if tool in ("pfs_put", "pps_run"):
+        item = next(artifacts, None)
+        _require(item and item["agent_id"] == actor["id"], "Missing output")
+        prior["artifacts"].append(item)
+        if tool == "pfs_put":
+            _require(item["content"] == args["content"] and item["path"] == args["path"],
+                     "Changed report")
+            return dict(repo=item["repo"], commit=item["commit"], path=item["path"], sha256=item["digest"])
+        job = next(jobs, None)
+        _require(job and job["agent_id"] == actor["id"] and job["source_commit"] == args["commit"]
+                 and job["id"] == item["commit"] and job["sha256"] == item["digest"]
+                 and job["spec_commit"] == tree.pach._spec_id and job["image"] == TRANSFORM,
+                 "Changed job")
+        prior["jobs"].append(job)
+        return dict(job=job["id"], output_commit=job["id"], status="success")
+    # The base tree implements local control transitions on the supplied copy.
+    return AgentTree._operation(tree, prior, actor, tool, args)[0]
+
+
+def _check_steps(tree, snapshot, digests):
+    """Reconstruct each bounded guest envelope from its own historical scope."""
+    with tree.journal._lock:
+        rows = tree.journal._db.execute("""
+            SELECT call_id, receipt FROM call_events WHERE tenant='pilot' AND run_id=?
+              AND tool='sandbox' AND status='completed'""", (tree.run_id,)).fetchall()
+    guests = {row["call_id"]: parse_json(row["receipt"]) for row in rows}
+    version, state = tree.store.load(tree.run_id)
+    _require(version == len(snapshot["events"]) and state["goal"] == tree.goal, "Changed checkpoint")
+    prior = dict(agents=[_node("a1", "Coordinator", tree.goal)], artifacts=[], jobs=[],
+                 waiting={}, cursor=0, history={"a1": []})
+    artifacts, jobs = iter(state["artifacts"]), iter(state["jobs"])
+    for seq, (event, receipt) in enumerate(zip(snapshot["events"], snapshot["sandbox_receipts"],
+                                               strict=True), 1):
+        actor = tree._next(prior)
+        _require(actor and event["agent_id"] == actor["id"] and event["seq"] == seq, "Wrong turn")
+        aid = actor["id"]
+        available = TOOLS.copy()
+        if actor["depth"] >= MAX_DEPTH or len(prior["agents"]) >= MAX_AGENTS:
+            available.pop("spawn_agent")
+        if any(a["parent_id"] == aid and a["status"] not in TERMINAL for a in prior["agents"]):
+            available.pop("complete")
+        tools, options, files, visible_jobs = _scope(prior, actor, available)
+        handles = {k: v["id"] for k, v in (files | visible_jobs).items()}
+        key, step = f"{seq}/sandbox", _step_id(tree.run_id, aid, seq)
+        guest = guests[key]
+        packet = dict(step_id=step, tools=tools, options=options, proposal=guest["result"])
+        digest = _sha(_encode(dict(source=_sha(_VALIDATOR.encode()), payload=packet)))
+        _require(digest == digests[key] and _encode(receipt) == _encode(dict(
+            _receipt(guest, packet), agent_id=aid, seq=seq, step_id=step)), "Changed VM step")
+        call = _call(packet, handles, available, prior, actor, tree.free_m)
+        _require((call["tool"], call["reason"]) == (event["tool"], event["detail"]), "Changed event")
+        prior["waiting"].pop(aid, None)
+        actor.update(status="running", sandbox_id=receipt["sandbox_id"], sandbox_deleted=True)
+        observed = _observation(tree, prior, actor, call, artifacts, jobs)
+        prior["history"][aid].append(dict(call, result=deepcopy(observed)))
+        prior["cursor"] = (prior["agents"].index(actor) + 1) % len(prior["agents"])
+    _require(_encode(prior) == _encode({key: state[key] for key in prior}), "Changed tree history")
+
+
 def _check_journal(tree):
     """Recovery accepts only fully checkpointed turns with complete host receipts."""
     snapshot = tree.snapshot()
@@ -238,13 +363,18 @@ def _check_journal(tree):
                 event["tool"], []):
             expected[f"{seq}/{operation}"] = (actor, operation)
     events = tree.journal.events("pilot", tree.run_id)
+    intents = {e["call_id"]: (e["delivery_id"], e["args_sha256"]) for e in events if e["status"] == "intent"}
     for status in ("intent", "completed"):
         seen = {e["call_id"]: (e["actor"], e["tool"]) for e in events if e["status"] == status}
         _require(seen == expected and len(events) == 2 * len(expected), "Unresolved journal")
+    _require(all(intents[e["call_id"]] == (e["delivery_id"], e["args_sha256"]) for e in events),
+             "Mismatched journal outcome")
+    _check_steps(tree, snapshot, {key: value[1] for key, value in intents.items()})
 
 
 def _readback(directory, tree):
     """Verify exact native bindings and repopulate the volatile transport cache."""
+    tree.verify_artifacts()
     snapshot = tree.snapshot()
     reports = [a for a in snapshot["artifacts"] if a["path"] == "/report.md"]
     readers = {"review-notes", "tasks"} | {a["repo"] for a in reports}
@@ -369,7 +499,8 @@ def run(root, project, free_m, resume, stream):
             return dict(status="paused")
         _check_journal(tree)
         snapshot = tree.snapshot()
-        _require(not _review(_public(snapshot))["gaps"], "Incomplete review")
+        _require(_ready(snapshot, free_m) and not _review(_public(snapshot))["gaps"], "Incomplete review")
+        _finding(snapshot["agents"][0]["result"], free_m)
         _readback(directory, tree)
         save(directory / "snapshot.json", snapshot)
         with (directory / "calls.json").open("x", encoding="utf-8") as output:
@@ -378,6 +509,7 @@ def run(root, project, free_m, resume, stream):
             output.write(render(snapshot))
         return dict(status="completed", turns=len(snapshot["events"]), jobs=len(snapshot["jobs"]),
                     agents=len(snapshot["agents"]), result=snapshot["agents"][0]["result"],
+                    model_provenance="unverified",
                     native_readback=bool(snapshot["artifacts"]), target_effect="unknown")
 
 
@@ -392,6 +524,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = run(args.runtime.resolve(strict=True), args.project, args.free_m, args.resume, sys.stdin.buffer)
+    except KeyboardInterrupt:
+        print('{"status":"hold","reason":"interrupted_check_original_case"}', flush=True)
+        return 130
     except (RuntimeError, OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError):
         print('{"status":"hold","reason":"unconfirmed_host_or_native_state"}', flush=True)
         return 1

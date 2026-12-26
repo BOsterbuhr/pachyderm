@@ -4,6 +4,7 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -66,9 +67,73 @@ class HostTests(unittest.TestCase):
         self.tree.step(proposal)
         return proposal
 
+    def rejected(self, tool, **args):
+        before = self.tree.prompt()
+        remaining = self.store.remaining(self.tree.run_id)
+        count = len(self.guest.packets)
+        with self.assertRaises(ValueError):
+            self.step(tool, **args)
+        self.assertEqual(before, self.tree.prompt())
+        self.assertEqual(remaining, self.store.remaining(self.tree.run_id))
+        self.assertEqual(count, len(self.guest.packets))
+
+    def test_completion_requires_capacity_report_and_job_before_vm(self):
+        self.start()
+        self.assertNotIn("complete", self.tree.prompt()["tools"])
+        self.rejected("complete", result="PASS")
+        self.rejected("complete", result="HOLD")
+        self.step("spawn_agent", name="Capacity", task="Check quota")
+        for wrong in ("PASS", "HOLD or pass", "No decision", "HOLDING"):
+            self.rejected("complete", result=wrong)
+        self.step("complete", result="HOLD. Need 500m.")
+        self.rejected("complete", result="HOLD")
+        for wrong in ("PASS", "HOLD. PASS.", "# PASS\n\nHOLD.", "See attached"):
+            self.rejected("pfs_put", path="/report.md", content=wrong)
+        self.step("pfs_put", path="/report.md", content="# CHG-1842 capacity review\n\nHOLD. Short 100m.")
+        self.rejected("complete", result="HOLD")
+        self.step("pps_run", pipeline="review-notes", commit="c1")
+        self.assertIn("complete", self.tree.prompt()["tools"])
+        for change in (dict(status="failed"), dict(source_commit="0" * 32),
+                       dict(output_commit="0" * 32), dict(data_processed=0)):
+            snapshot = self.tree.snapshot()
+            snapshot["jobs"][0].update(change)
+            self.assertFalse(host._ready(snapshot, 400))
+        self.rejected("complete", result="PASS")
+        self.rejected("complete", result="HOLD. Actually pass.")
+        self.step("complete", result="HOLD")
+        self.assertIsNone(self.tree.prompt())
+
+    def test_report_and_verified_job_cannot_replace_capacity_child(self):
+        self.start(free=600)
+        self.rejected("complete", result="PASS")
+        self.step("spawn_agent", name="Reviewer", task="Check quota")
+        self.rejected("spawn_agent", name="Capacity", task="Check quota")
+        self.step("complete", result="PASS")
+        self.rejected("pfs_put", path="/report.md", content="HOLD")
+        self.step("pfs_put", path="/report.md", content="PASS")
+        self.step("pps_run", pipeline="review-notes", commit="c1")
+        self.rejected("complete", result="PASS")
+        self.step("spawn_agent", name="Capacity", task="Check quota")
+        self.rejected("complete", result="HOLD")
+        self.step("complete", result="PASS")
+        self.rejected("complete", result="HOLD")
+        self.step("complete", result="PASS for capacity.")
+
+    def test_artifacts_verified_before_prompt_and_readback(self):
+        self.start()
+        self.step("pfs_put", path="/report.md", content="HOLD")
+        _, state = self.store.load(self.tree.run_id)
+        state["artifacts"][0]["content"] = "HOLD. Altered."
+        with patch.object(self.store, "load", return_value=(1, state)), patch.object(self.tree, "access") as access:
+            with self.assertRaises(ValueError):
+                self.tree.prompt()
+            with self.assertRaises(ValueError):
+                host._readback(self.root, self.tree)
+            access.assert_not_called()
+
     def test_scope_and_aliases(self):
         self.start()
-        self.step("pfs_put", path="/report.md", content="Synthetic report")
+        self.step("pfs_put", path="/report.md", content="HOLD. Synthetic report")
         spawned = self.step("spawn_agent", name="Capacity", task="Check quota")
         frame = self.tree.prompt()
         self.assertEqual(frame["agent"]["id"], "a2")
@@ -91,11 +156,11 @@ class HostTests(unittest.TestCase):
     def test_untrusted_or_stale_input_denied_before_vm_and_in_guest(self):
         self.start()
         frame = self.tree.prompt()
-        request = dict(call("pfs_put", path="/report.md", content="Synthetic"), step_id=frame["step_id"])
+        request = dict(call("pfs_put", path="/report.md", content="HOLD. Synthetic"), step_id=frame["step_id"])
         for change in (dict(step_id="1" * 32), dict(actor="a1"), dict(tool="deploy"),
                        dict(reason="Bearer demo"), dict(reason="https://example.invalid"),
                        dict(reason="1" * 32), dict(reason="abc\nxyz"),
-                       dict(args=dict(path="../report.md", content="Data")),
+                       dict(args=dict(path="../report.md", content="HOLD. Data")),
                        dict(args=dict(path="/report.md", content="API_KEY=hidden")),
                        dict(args=dict(request["args"], project="other"))):
             proposal = request | change
@@ -116,7 +181,7 @@ class HostTests(unittest.TestCase):
                 self.start()
                 self.guest.overrides = change
                 with self.assertRaises(PachError):
-                    self.step("pfs_put", path="/report.md", content="Synthetic only")
+                    self.step("pfs_put", path="/report.md", content="HOLD. Synthetic only")
                 self.assertFalse(self.tree.snapshot()["events"])
                 self.assertFalse(self.cluster.files)
 
@@ -131,7 +196,7 @@ class HostTests(unittest.TestCase):
 
         self.guest.run = cancel
         with self.assertRaises(RuntimeError):
-            self.step("pfs_put", path="/report.md", content="Synthetic")
+            self.step("pfs_put", path="/report.md", content="HOLD. Synthetic")
         self.assertFalse(self.cluster.files)
 
     def offline(self):
@@ -211,14 +276,27 @@ class HostTests(unittest.TestCase):
         ], resume=True)
         self.assertEqual(frames[-1], continued[0])
         self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["model_provenance"], "unverified")
+        self.assertEqual(frames[0]["model_provenance"], "unverified")
         self.assertEqual((result["agents"], result["turns"], result["jobs"]), (2, 8, 1))
         self.assertTrue(result["native_readback"])
         self.assertEqual(self.cluster.commands.count(("start", "commit")), 2)
         self.assertEqual(len({p["step_id"] for p in self.guest.packets}), 8)
         self.assertEqual(self.principals, ["issue", "revoke"] * 7)
         snapshot = json.loads((self.case / "snapshot.json").read_bytes())
+        self.assertEqual(set(snapshot), {"run_id", "mode", "project", "events", "sandbox_receipts",
+                                         "agents", "goal", "jobs", "artifacts"})
         self.assertFalse(host._review(host._public(snapshot))["gaps"])
         self.assertEqual(self.stop.call_count, 2)
+
+    def test_cli_rejects_a_single_pass_without_spending_the_turn(self):
+        self.offline()
+        result, frames = self.drive([call("complete", result="PASS")], free=600)
+        self.assertEqual(result, {"status": "paused"})
+        self.assertEqual(frames[1], {"error": "invalid_or_stale_proposal"})
+        self.assertEqual(frames[0], frames[2])
+        self.assertFalse(self.guest.packets)
+        self.assertFalse((self.case / "snapshot.json").exists())
 
     def test_quota_pass_and_duplicate_input(self):
         self.offline()
@@ -232,19 +310,75 @@ class HostTests(unittest.TestCase):
         result, frames = self.drive([
             call("spawn_agent", name="Capacity", task="Review the 600m available quota"),
             call("complete", result="PASS. 100m remains."),
-            call("pfs_put", path="/report.md", content="PASS"),
+            call("pfs_put", path="/report.md", content="# CHG-1842 capacity review\n\nPASS. 100m remains."),
             call("pps_run", pipeline="review-notes", commit="c1"),
-            call("complete", result="PASS. Synthetic check only."),
+            call("complete", result="PASS for capacity. Synthetic check only."),
         ], free=600, resume=True)
         self.assertIn("600m", frames[0]["agent"]["task"])
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["jobs"], 1)
 
+    def test_resume_stops_before_prompt_on_changed_turn_or_result(self):
+        self.offline()
+        self.drive([call("spawn_agent", name="Capacity", task="Check quota"),
+                    call("complete", result="HOLD. Short by 100m."),
+                    call("inspect_agent", id="a2")])
+        changes = [
+            (("sandbox_receipts", 0, "step_id"), "0" * 32),
+            (("sandbox_receipts", 1, "step_sha256"), "0" * 64),
+            (("agents", 1, "result"), "HOLD. Forged."),
+            (("history", "a2", 0, "args", "result"), "HOLD. Forged."),
+            (("history", "a1", 1, "result", "result"), "HOLD. Forged."),
+            (("agents", 1, "task"), "Changed task"),
+        ]
+        with closing(sqlite3.connect(self.case / "tree.db", isolation_level=None)) as db:
+            original = db.execute("SELECT state FROM runs").fetchone()[0]
+            for keys, value in changes:
+                with self.subTest(keys=keys):
+                    state = target = json.loads(original)
+                    for key in keys[:-1]:
+                        target = target[key]
+                    target[keys[-1]] = value
+                    db.execute("UPDATE runs SET state=?", (json.dumps(state),))
+                    with self.assertRaises(PachError):
+                        self.drive([], resume=True)
+            db.execute("UPDATE runs SET state=?", (original,))
+        with closing(sqlite3.connect(self.case / "calls.db", isolation_level=None)) as db:
+            query = "WHERE call_id='2/sandbox' AND status='completed'"
+            raw = json.loads(db.execute("SELECT receipt FROM call_events " + query).fetchone()[0])
+            raw["result"]["args"]["result"] = "HOLD. Forged."
+            db.execute("UPDATE call_events SET receipt=? " + query, (json.dumps(raw),))
+            with self.assertRaises(PachError):
+                self.drive([], resume=True)
+        self.assertEqual(self.principals, ["issue", "revoke"])
+        self.assertEqual(len(self.guest.packets), 3)
+
+    def test_pause_and_resume_after_wait_and_child_completion(self):
+        self.offline()
+        _, frames = self.drive([call("spawn_agent", name="Capacity", task="Check quota"),
+                                call("list_agents"), call("wait_agent", id="a2"),
+                                call("complete", result="HOLD")])
+        _, resumed = self.drive([], resume=True)
+        self.assertEqual(resumed[0], frames[-1])
+        self.assertEqual(resumed[0]["last"]["agent"]["result"], "HOLD")
+
+    def test_ctrl_c_reports_interruption_after_cleanup(self):
+        self.offline()
+        with patch.object(host.sys, "stdin") as stdin, redirect_stdout(StringIO()) as output:
+            stdin.buffer.readline.side_effect = KeyboardInterrupt
+            code = host.main(["--native", "--runtime", str(self.root), "--project", self.project,
+                              "--free-m", "400"])
+        self.assertEqual(code, 130)
+        self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),
+                         dict(status="hold", reason="interrupted_check_original_case"))
+        self.assertFalse(self.guest.packets)
+        self.stop.assert_called_once()
+
     def test_unknown_outcome_blocks_resume(self):
         self.offline()
         self.guest.overrides = {"deleted": False}
         with self.assertRaises(PachError):
-            self.drive([call("pfs_put", path="/report.md", content="Data")])
+            self.drive([call("pfs_put", path="/report.md", content="HOLD. Data")])
         with self.assertRaises(PachError):
             self.drive([], resume=True)
         self.assertEqual(len(self.guest.packets), 1)
