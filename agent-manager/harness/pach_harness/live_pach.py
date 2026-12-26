@@ -84,9 +84,6 @@ class LivePach:
         match = re.fullmatch(r"grpc://127\.0\.0\.1:([1-9][0-9]{0,4})", endpoint)
         _require(match and int(match[1]) <= 65535, "Expected an explicit loopback gRPC endpoint")
         _require(re.fullmatch(r"pam-[a-z0-9-]{0,27}[a-z0-9]", project), "Expected a new pam- project")
-        _require(re.fullmatch(r"(?:docker\.io/)?(?:library/)?busybox"
-                              r"(?::[0-9][a-z0-9.\-]*|@sha256:[0-9a-f]{64})", image),
-                 "Expected a BusyBox version or digest")
         _require(node is None or re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", node),
                  "Invalid worker hostname")
         _require(type(timeout) in (float, int) and 0 < timeout <= 3600, "Invalid timeout")
@@ -96,8 +93,7 @@ class LivePach:
         self._pipeline = {"name": _PIPELINE, "project": {"name": project}}
         self._spec = {
             "pipeline": self._pipeline,
-            "transform": {"image": image, "cmd": ["/bin/sh", "-ec",
-                                                  "cp /pfs/tasks/task.json /pfs/out/task.json"]},
+            "transform": self._transform(),
             "input": {"pfs": {"project": project, "repo": _TASKS, "repoType": "user",
                               "name": _TASKS, "branch": "master", "glob": _TASK}},
             "parallelismSpec": {"constant": "1"},
@@ -114,6 +110,20 @@ class LivePach:
         self._evidence_repos = set()
         self._evidence_bytes = 0
         self._bindings = {}  # (repo, commit) -> (length, SHA-256), recorded before finish
+
+    def _transform(self):
+        image = self.image
+        _require(re.fullmatch(r"(?:docker\.io/)?(?:library/)?busybox"
+                              r"(?::[0-9][a-z0-9.\-]*|@sha256:[0-9a-f]{64})", image),
+                 "Expected a BusyBox version or digest")
+        return {"image": image, "cmd": ["/bin/sh", "-ec",
+                                         "cp /pfs/tasks/task.json /pfs/out/task.json"]}
+
+    def _job_transform(self):
+        return self._spec["transform"]
+
+    def _output(self, commit, binding):
+        return _TASK, binding
 
     def _cmd(self, *args, data=b""):
         # Never read user contexts, credentials, proxies, transactions or metrics settings.
@@ -291,9 +301,10 @@ class LivePach:
             expected = dict(self._spec["input"]["pfs"], commit=commit)
             expected["repo_type"] = expected.pop("repoType")
             _require(details.get("input") == {"pfs": expected}
-                     and details.get("transform") == self._spec["transform"],
+                     and details.get("transform") == self._job_transform(),
                      "Job input or transform changed")
-            info, result = self._read(_PIPELINE, commit, _TASK, binding)
+            path, expected_output = self._output(commit, binding)
+            info, result = self._read(_PIPELINE, commit, path, expected_output)
             parents = info.get("direct_provenance")
             _require(isinstance(parents, list) and len(parents) == 2, "Missing direct provenance")
             refs = [self._identity(parent) for parent in parents]
@@ -305,7 +316,7 @@ class LivePach:
                     "image": details["transform"]["image"], "data_total": int(job["data_total"]),
                     "data_processed": int(job["data_processed"]),
                     "spec_commit": self._spec_id, "job": job["job"]["id"], "output_commit": commit,
-                    "output_path": _TASK, "sha256": _sha(result), "output": _json(result)}
+                    "output_path": path, "sha256": _sha(result), "output": _json(result)}
 
     def run(self, packet: dict) -> dict:
         return self.wait(self.publish(packet))
