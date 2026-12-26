@@ -46,6 +46,28 @@ class NativeReviewTests(unittest.TestCase):
             self.authenticate(self.user, **self.scope)
         self.grants.assert_not_called()
 
+    def test_audit_requires_a_decision_from_this_read(self):
+        with review.closing(review.Store(self.policy.parent / "runs.sqlite")) as store:
+            run = review.create_review_tree(store, review.GOAL, "own", tenant="private", project="pam-a")
+        token = "b" * 32
+
+        def probe(expected):
+            review._denied(self.policy.parent / "runs.sqlite", self.policy, self.authenticate,
+                           run.run_id, token, expected)
+
+        self.mapping["revoked"] = [self.user]
+        self.policy.write_text(json.dumps(self.mapping))
+        probe("revoked")
+        with self.assertRaisesRegex(review.pach_auth.Blocked, "review_denial_unconfirmed"):
+            probe("foreign")
+        self.identity.side_effect = TimeoutError()
+        with self.assertRaisesRegex(review.pach_auth.Blocked, "review_denial_unconfirmed"):
+            probe("revoked")
+        self.identity.side_effect = None
+        self.policy.unlink()
+        with self.assertRaisesRegex(review.pach_auth.Blocked, "review_denial_unconfirmed"):
+            probe("revoked")
+
     def test_inherited_permissions_do_not_match_observer(self):
         self.identity.return_value = json.dumps(dict(project=dict(name="pam-a"),
             auth_info=dict(roles=["projectOwner"], permissions=["PROJECT_LIST_REPO"])))

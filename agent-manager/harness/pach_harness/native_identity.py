@@ -31,6 +31,10 @@ class IdentityDenied(PermissionError):
     """Fixed error safe for a caller to report without disclosing claims."""
 
 
+class _Revoked(IdentityDenied):
+    """Internal signal for a validated policy denying a known subject."""
+
+
 @dataclass(frozen=True, repr=False)
 class Principal:
     subject: str
@@ -83,7 +87,7 @@ def _mapping(path, subject):
              and isinstance(policy["principals"], list) and isinstance(policy["revoked"], list))
     revoked = policy["revoked"]
     _require(all(isinstance(s, str) and _SUBJECT.fullmatch(s) for s in revoked)
-             and len(revoked) == len(set(revoked)) and subject not in revoked)
+             and len(revoked) == len(set(revoked)))
     subjects, names = {}, set()
     for row in policy["principals"]:
         _require(isinstance(row, dict)
@@ -97,6 +101,8 @@ def _mapping(path, subject):
         subjects[entry.subject] = entry
         names.add(entry.principal.lower())
     _require(subject in subjects)
+    if subject in revoked:
+        raise _Revoked("native_identity_denied")
     return subjects[subject]
 
 

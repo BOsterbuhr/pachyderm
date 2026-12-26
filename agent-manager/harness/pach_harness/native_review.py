@@ -10,7 +10,7 @@ import tempfile
 
 from . import local_login, local_provider, native_access, pach_auth
 from .live_pach import _encode
-from .native_identity import Principal, _mapping
+from .native_identity import Principal, _mapping, _Revoked
 from .native_pilot import _admin, _private
 from .pach_auth import _read, _require
 from .recovery_demo import _case
@@ -70,10 +70,26 @@ def _receipt(root, project):
                 commit=proof["output_commit"], sha256=proof["sha256"])
 
 
-def _denied(feed, run, token):
+def _denied(db, policy, authenticate, run, token, reason):
+    # The public feed deliberately hides authentication and storage failures.
+    # Count only a decision observed inside this specific read as denial evidence.
+    observed = []
+
+    def trace(credential, **scope):
+        try:
+            return authenticate(credential, **scope)
+        except _Revoked:
+            observed.append("revoked")
+            raise
+        except pach_auth.Blocked as exc:
+            if exc.args == ("scope_denied",):
+                observed.append("foreign")
+            raise
+
     try:
-        feed.read(run, token)
+        ReviewFeed(db, policy, trace).read(run, token)
     except PermissionError:
+        _require(observed == [reason], "review_denial_unconfirmed")
         return
     raise ValueError("Unexpected access")
 
@@ -100,7 +116,8 @@ def exercise(root):
                 tree = create_review_tree(store, GOAL, name, tenant=tenant, project=project)
                 tree.run(TreeFixture())
                 runs[project] = tree.run_id
-        feed = ReviewFeed(db, policy, NativeReviewer(cli, pin, policy))
+        authenticate = NativeReviewer(cli, pin, policy)
+        feed = ReviewFeed(db, policy, authenticate)
         for name, (tenant, project) in SCOPES.items():
             policy.write_bytes(_encode(dict(schema=1, principals=principals, revoked=[])))
             email = name + "@pam.local"
@@ -114,13 +131,13 @@ def exercise(root):
             _require(html and token not in html, "unsafe_view")
             foreign, = (p for p in runs if p != project)
             _grants(cli, token, foreign, own=False)
-            _denied(feed, runs[foreign], token)
+            _denied(db, policy, authenticate, runs[foreign], token, "foreign")
             for pr, expected in [(project, "verified"), (foreign, "forbidden")]:
                 target = _receipt(root, pr)
                 _require(native_access._pfs(cli, token, user, target, pr == project) == expected
                          and native_access._s3(token, user, target) == expected, "read_matrix_mismatch")
             policy.write_bytes(_encode(dict(schema=1, principals=principals, revoked=[user])))
-            _denied(feed, runs[project], token)
+            _denied(db, policy, authenticate, runs[project], token, "revoked")
             records.append(dict(reviewer=name, project=project, tenant=tenant,
                                 own_receipt=["pfs", "s3"], foreign_denied=["pfs", "s3", "tree"],
                                 policy_revocation_denied=True, fixture_events=cursor))
