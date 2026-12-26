@@ -1,6 +1,8 @@
 # Manager v1 step service
 
-The trusted host uses the [generated client](../api/client.py) to call `POST /manager/v1/step` on a separate loopback mTLS process. Each listener serves one bounded simulation. The server runs the existing HostAdapter and its ten tree operations. PFS files and PPS jobs in this service are simulated. The listener grants no Pachyderm role, exposes no action route and starts no model.
+The trusted host uses the [generated client](../api/client.py) to call `POST /manager/v1/step` on a separate loopback mTLS process. Each listener serves one bounded simulation. The standalone listener uses HostAdapter and its ten tree operations. PFS files and PPS jobs in this service are simulated. The listener grants no Pachyderm role, exposes no action route and starts no model.
+
+To use the companion’s run ID, budget and suspension controls, follow [Run a simulated review under companion control](controlled-steps.md). The standalone example below keeps its own case directory.
 
 ## Admit a run
 

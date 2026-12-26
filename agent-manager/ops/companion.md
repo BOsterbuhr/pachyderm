@@ -53,7 +53,7 @@ pam_control suspend "$RUN_ID"
 pam_control inspect "$RUN_ID"
 ```
 
-Active and suspended runs return HTTP 202 and `"status":"pending"`. The CLI exits successfully without creating a file or polling. A suspended run stays suspended. Only a separate trusted controller can record completion after verifying its receipt. The listener exposes no completion route. For a completed run, export returns HTTP 200 and writes a new private file without replacing anything. The file contains scope, run ID, revision, state, budget and remaining count. It excludes goals, credentials, attempts and receipt bodies.
+Active and suspended runs return HTTP 202 and `"status":"pending"`. The CLI exits successfully without creating a file or polling. A suspended run stays suspended. The companion has no completion route. A trusted controller can publish a verified receipt, or the [step service](controlled-steps.md) can complete a bound simulation when all its actors finish successfully. For a completed run, export returns HTTP 200 and writes a new private file without replacing anything. The file contains scope, run ID, revision, state, budget and remaining count. It excludes goals, credentials, attempts and receipt bodies.
 
 Run control uses `/control/v1/`. The redacted export always reports unsigned integrity and unknown target effect. The [Manager v1 signed export](envelopes.md) is separate. For independent archive checks, use [offline review](archive.md).
 
