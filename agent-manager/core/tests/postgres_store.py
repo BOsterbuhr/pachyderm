@@ -15,6 +15,7 @@ import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harness"))
 from pach_harness.postgres_store import PostgresStore, StoreError
+from dispatch_postgres import dispatch_trial
 
 
 SHARE = Path("/tmp/pam-b06-share")
@@ -199,6 +200,7 @@ def run():
         refused("conflict", peer.dispatch, item.delivery_id, uuid4(), attempt)
     require(len(observed) == 1)
     bridge_trial()
+    dispatch_trial(session)
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)

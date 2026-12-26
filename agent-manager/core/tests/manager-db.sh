@@ -66,6 +66,8 @@ admin -f core/migrations/001_manager.sql
 refuse 42883 admin -f core/migrations/startup.sql
 admin -f core/migrations/002_delivery.sql
 refuse P0001 admin -f core/migrations/002_delivery.sql
+admin -f core/migrations/dispatch.sql
+refuse 42P07 admin -f core/migrations/dispatch.sql
 admin <<'SQL'
 CREATE ROLE tenant_a LOGIN IN ROLE pam_runtime;
 CREATE ROLE tenant_b LOGIN IN ROLE pam_runtime;
@@ -88,6 +90,11 @@ refuse 42501 alpha 'SELECT * FROM pam.tenants'
 refuse 42501 alpha 'UPDATE pam.migrations SET version=3'
 refuse 42501 alpha 'INSERT INTO pam.events DEFAULT VALUES'
 refuse 42501 alpha 'DELETE FROM pam.outbox'
+refuse 42501 alpha 'SELECT * FROM pam.dispatch_ledgers'
+refuse 42501 alpha 'SELECT * FROM pam.dispatch_bindings'
+refuse 42501 alpha 'SELECT * FROM pam.dispatch_events'
+refuse 55000 admin -c 'DELETE FROM pam.dispatch_events'
+refuse 55000 admin -c 'TRUNCATE pam.dispatch_bindings, pam.dispatch_events'
 
 request=00000000-0000-4000-8000-000000000001
 call=00000000-0000-4000-8000-000000000002
