@@ -162,6 +162,12 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - The simulated gateway received one conditional patch. After a lost reply and a lost database acknowledgement, another controller recovered the original delivery as unknown. A replacement call from either project was refused. The [test record](../evidence/signed-scale.json) does not establish a target write count.
 - Product review kept B23, B24 and B26 offline partial and B25 blocked. Independent signer custody, live roles, recovery across hosts and reconciliation against independent target evidence remain open.
 
+## Reviewing an uncertain delivery
+
+- State and evidence engineering added a [separate PostgreSQL auditor](../ops/scale-settlement.md) for the synthetic shop case. QA tested the login boundaries, required approval coordinates and two transactions that rolled back. The lead recovered a committed observation after a lost reply and verified the original delivery history stayed intact.
+- The [signed exercise](../evidence/scale-settlement.json) returned unknown for a current export with a coverage gap. Distinct valid observations produced permanent conflict. No evidence reopened the delivery.
+- B26 remains offline partial. The trial used one host and one process controlled all three disposable keys. Independent custody, current export pins, target counts, readiness and multi-host recovery remain separate gates.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
