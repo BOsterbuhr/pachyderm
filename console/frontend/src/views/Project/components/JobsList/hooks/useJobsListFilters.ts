@@ -1,4 +1,4 @@
-import {useEffect, useMemo} from 'react';
+import {useEffect, useMemo, useRef} from 'react';
 import {useForm} from 'react-hook-form';
 
 import {JobInfo} from '@dash-frontend/api/pps';
@@ -75,7 +75,8 @@ const useJobsListFilters = ({jobs = []}: useJobsFiltersProps) => {
     },
   });
 
-  const {watch} = formCtx;
+  const {watch, setValue} = formCtx;
+  const initialSteps = useRef(searchParams.pipelineStep);
   const sortFilter = watch('sortBy');
   const jobStatusFilters = watch('jobStatus');
   const jobIdFilters = watch('jobIds');
@@ -83,6 +84,13 @@ const useJobsListFilters = ({jobs = []}: useJobsFiltersProps) => {
   const pipelineVersionsFilters = watch('pipelineVersions');
 
   useEffect(() => {
+    // Apply the deep link before the empty form replaces the URL. Keep the
+    // default empty so Clear removes this filter like any other selection.
+    if (initialSteps.current) {
+      setValue('pipelineSteps', initialSteps.current);
+      initialSteps.current = undefined;
+      return;
+    }
     const {selectedPipelines, selectedJobs} = searchParams;
     getNewSearchParamsAndGo({
       sortBy: sortFilter,
@@ -100,6 +108,7 @@ const useJobsListFilters = ({jobs = []}: useJobsFiltersProps) => {
     pipelineStepsFilters,
     pipelineVersionsFilters,
     searchParams,
+    setValue,
     sortFilter,
   ]);
 

@@ -1,4 +1,7 @@
-import {AGENTS_PROJECT} from '@dash-frontend/views/Project/constants/projectPaths';
+import {
+  AGENTS_PROJECT,
+  CHAT_PROJECT,
+} from '@dash-frontend/views/Project/constants/projectPaths';
 
 import {getHeaders} from './utils/requestHeaders';
 
@@ -175,11 +178,12 @@ export type ConversationNode = {
   finished_at: number | null;
   native?: {
     project: string;
-    repo?: string;
-    pipeline?: string;
+    repo: string;
+    pipeline: string;
+    verified?: boolean;
     commit?: string;
     job?: string;
-    path?: string;
+    path: string;
   };
 };
 
@@ -218,6 +222,82 @@ export const getConversations = async (signal: AbortSignal) => {
   return conversations;
 };
 
+const pipelineRole = (node: ConversationNode) => {
+  switch (node.id.slice(node.id.indexOf(':') + 1)) {
+    case 'plan':
+      return 'coordinator';
+    case 'coder':
+      return 'python';
+    case 'sandbox':
+      return 'sandbox';
+    case 'answer':
+      return 'assistant';
+    case 's1':
+    case 's2':
+    case 's3':
+      if (
+        /^(Analyst|Reviewer|Planner|Designer|Engineer|Tester|Writer|Editor|Teacher)$/.test(
+          node.label,
+        )
+      )
+        return node.label.toLowerCase();
+  }
+};
+
+// Each commit set fans out across multiple PPS jobs. Bind links to this
+// conversation, topology and agent before exposing the underlying resources.
+const validPipelines = (turn: ConversationTurn, id: string) => {
+  let topology: string | undefined;
+  let commit: string | undefined;
+  const pipelines = new Set<string>();
+  for (const node of turn.nodes) {
+    const ref = node.native;
+    if (!ref) continue;
+    if (
+      ref.project !== CHAT_PROJECT ||
+      typeof ref.pipeline !== 'string' ||
+      [ref.job, ref.commit].some(
+        (value) =>
+          value !== undefined && (typeof value !== 'string' || !validId(value)),
+      )
+    )
+      return false;
+    if (node.id === turn.id + ':pipeline') {
+      // A backfilled turn can also retain the original turn-level publication.
+      if (
+        ref.pipeline !== 'run-' + id.slice(0, 16) ||
+        ref.repo !== 'in-' + id.slice(0, 16) ||
+        ref.path !== '/turn.json'
+      )
+        return false;
+    } else {
+      const role = pipelineRole(node);
+      const suffix = ref.pipeline.slice(-10);
+      if (
+        !role ||
+        !/^[a-f0-9]{10}$/.test(suffix) ||
+        ref.pipeline !== [role, id.slice(0, 8), suffix].join('-') ||
+        ref.repo !== ref.pipeline ||
+        ref.path !== '/agent.json' ||
+        (topology && topology !== suffix) ||
+        pipelines.has(ref.pipeline) ||
+        (ref.verified !== undefined && typeof ref.verified !== 'boolean') ||
+        (ref.verified && (!ref.job || !ref.commit))
+      )
+        return false;
+      topology = suffix;
+      commit ??= ref.commit ?? ref.job;
+      if (
+        (ref.job && ref.job !== commit) ||
+        (ref.commit && ref.commit !== commit)
+      )
+        return false;
+    }
+    pipelines.add(ref.pipeline);
+  }
+  return true;
+};
+
 export const getConversation = async (id: string, signal: AbortSignal) => {
   if (!validId(id)) throw new StudioError('Invalid conversation ID.');
   const result = await request<Conversation>('/conversations/' + id, signal);
@@ -243,6 +323,10 @@ export const getConversation = async (id: string, signal: AbortSignal) => {
       )
         throw new StudioError('Could not verify graph dependencies.');
       seen.add(node.id);
+    }
+    if (!validPipelines(turn, id)) {
+      // Keep the recorded chat available if its publication cannot be linked.
+      for (const node of turn.nodes) delete node.native;
     }
   }
   return result;

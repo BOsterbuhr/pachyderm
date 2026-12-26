@@ -13,6 +13,7 @@ import {
   mockGetEnterpriseInfo,
   mockGetAllJobs,
   EDGES_JOB_INFO_1D,
+  MONTAGE_JOB_INFO_1D,
   MONTAGE_JOB_INFO_5C,
   mockEmptyJob,
 } from '@dash-frontend/mocks';
@@ -39,6 +40,33 @@ describe('JobSet SubJobs List', () => {
   });
 
   afterAll(() => server.close());
+
+  it('preserves the pipeline from a deep link within a shared job set until cleared', async () => {
+    const job = '1dc67e479f03498badcc6180be4ee6ce';
+    window.history.replaceState(
+      '',
+      '',
+      '/project/default/jobs/subjobs?selectedJobs=' +
+        job +
+        '&pipelineStep=montage',
+    );
+    server.use(
+      rest.post<ListJobRequest, Empty, JobInfo[]>(
+        '/api/pps_v2.API/ListJob',
+        (_req, res, ctx) =>
+          res(ctx.json([EDGES_JOB_INFO_1D, MONTAGE_JOB_INFO_1D])),
+      ),
+    );
+    render(<JobSetList />);
+    expect(await screen.findByTestId('JobsList__row')).toHaveTextContent(
+      '@montage',
+    );
+    expect(window.location.search).toContain('pipelineStep=montage');
+    await click(screen.getByRole('button', {name: 'Clear'}));
+    expect(await screen.findAllByTestId('JobsList__row')).toHaveLength(2);
+    expect(window.location.search).toContain('selectedJobs=' + job);
+    expect(window.location.search).not.toContain('pipelineStep');
+  });
 
   it('should display jobs details', async () => {
     render(<JobSetList />);

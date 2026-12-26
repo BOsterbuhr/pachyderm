@@ -245,7 +245,7 @@
   min-width: 21rem;
   margin: 0 auto;
 }
-.nodes svg {
+.nodes > svg {
   position: absolute;
   inset: 0;
   fill: none;
@@ -273,6 +273,29 @@
   font-size: 0.8rem;
   gap: 0.45rem 0.85rem;
   margin-top: 0.7rem;
+}
+.stepState {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 0.25rem;
+}
+.stepState svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: var(--pachyderm-plum);
+}
+.links + .links {
+  border-top: 1px solid var(--border-grey);
+  padding-top: 0.7rem;
+}
+.links a:first-child {
+  font-weight: 600;
+}
+.verified {
+  color: #167362;
+  font-size: 0.75rem;
 }
 .links a {
   text-decoration: underline;

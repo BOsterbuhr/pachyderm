@@ -61,6 +61,41 @@ const nodes = [
   node('answer', 'Assistant', 'Three cubed is 27.', 'sandbox'),
   {...node('pipeline', 'PPS', 'Verified job', 'answer'), native},
 ];
+const agentResource = (role: string) => {
+  const pipeline = role + '-' + id.slice(0, 8) + '-0123456789';
+  return {
+    project: 'pam-chat',
+    repo: pipeline,
+    pipeline,
+    path: '/agent.json',
+    job: native.job,
+    commit: native.job,
+    verified: true,
+  };
+};
+const agents = [
+  nodes[0],
+  {
+    ...node('plan', 'Coordinator', 'Choose', 'input'),
+    native: agentResource('coordinator'),
+  },
+  {
+    ...node('s1', 'Analyst', 'Compare', 'plan'),
+    native: agentResource('analyst'),
+  },
+  {
+    ...node('s2', 'Reviewer', 'Review', 'plan'),
+    native: agentResource('reviewer'),
+  },
+  {
+    ...nodes[1],
+    parents: [turn + ':s1', turn + ':s2'],
+    native: agentResource('python'),
+  },
+  {...nodes[2], native: agentResource('sandbox')},
+  {...nodes[3], native: agentResource('assistant')},
+  node('pipeline', 'Verify pipelines', 'Checked all steps', 'answer'),
+];
 const conversation = (items = nodes): Conversation => ({
   ...summary,
   turns: [
@@ -169,6 +204,132 @@ describe('conversation DAG', () => {
     expect(screen.getByText('27')).toBeInTheDocument();
     inspect(/Follow latest/);
     expect(screen.getByText('Verified job')).toBeInTheDocument();
+  });
+
+  it('matches each agent to its own pipeline, filtered subjob and output in a shared commit set', async () => {
+    request
+      .mockResolvedValueOnce(reply(list))
+      .mockResolvedValueOnce(reply(conversation(agents)));
+    open();
+    const inspector = within(await screen.findByLabelText('Node details'));
+    expect(inspector.getAllByText('Verified')).toHaveLength(6);
+    for (const step of agents.slice(1, -1)) {
+      const pipeline = step.native?.pipeline;
+      const button = screen.getByRole('button', {name: new RegExp(step.label)});
+      expect(button).toHaveAttribute('title', pipeline);
+      fireEvent.click(button);
+      expect(inspector.getAllByRole('link')).toHaveLength(3);
+      expect(inspector.getByRole('link', {name: pipeline})).toHaveAttribute(
+        'href',
+        '/lineage/pam-chat/pipelines/' + pipeline,
+      );
+      expect(inspector.getByRole('link', {name: /Subjobs/})).toHaveAttribute(
+        'href',
+        '/project/pam-chat/jobs/subjobs?selectedJobs=' +
+          native.job +
+          '&pipelineStep=' +
+          pipeline,
+      );
+      expect(inspector.getByRole('link', {name: /agent.json/})).toHaveAttribute(
+        'href',
+        '/project/pam-chat/repos/' +
+          pipeline +
+          '/commit/' +
+          native.job +
+          '/agent.json/',
+      );
+    }
+    fireEvent.click(screen.getByRole('button', {name: /Turn 1/}));
+    expect(inspector.getAllByRole('link', {name: /Subjobs/})).toHaveLength(6);
+  });
+
+  it('retains the original aggregate on backfilled turns without confusing it with an agent pipeline', async () => {
+    request
+      .mockResolvedValueOnce(reply(list))
+      .mockResolvedValueOnce(
+        reply(conversation([...agents.slice(0, -1), nodes[4]])),
+      );
+    open();
+    expect(
+      await screen.findByRole('link', {name: native.pipeline}),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: /Reviewer/}));
+    expect(
+      screen.queryByRole('link', {name: /run-|turn.json/}),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('link', {name: /reviewer-/})).toBeInTheDocument();
+  });
+
+  it('updates the selected agent as its job starts and verification finishes', async () => {
+    jest.useFakeTimers();
+    const coder = agentResource('python');
+    const pending = {
+      ...coder,
+      commit: undefined,
+      job: undefined,
+      verified: false,
+    };
+    for (const resource of [pending, {...coder, verified: false}, coder]) {
+      request
+        .mockResolvedValueOnce(reply(list))
+        .mockResolvedValueOnce(
+          reply(conversation([nodes[0], {...nodes[1], native: resource}])),
+        );
+    }
+    open();
+    expect(
+      await screen.findByRole('link', {name: coder.pipeline}),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', {name: /Subjobs/}),
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(
+      await screen.findByRole('link', {name: /Subjobs/}),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', {name: /agent.json/}),
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(
+      await screen.findByRole('link', {name: /agent.json/}),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Verified')).toBeInTheDocument();
+  });
+
+  it.each([
+    {project: 'other'},
+    {path: '/turn.json'},
+    {repo: 'in-' + id.slice(0, 16)},
+    {job: 'bad'},
+    {commit: 'f'.repeat(32)},
+    {job: 'f'.repeat(32), commit: 'f'.repeat(32)},
+    agentResource('editor'),
+    agentResource('../analyst'),
+    {
+      pipeline: 'analyst-bbbbbbbb-0123456789',
+      repo: 'analyst-bbbbbbbb-0123456789',
+    },
+    {
+      pipeline: 'analyst-aaaaaaaa-bbbbbbbbbb',
+      repo: 'analyst-aaaaaaaa-bbbbbbbbbb',
+    },
+  ])('withholds inconsistent or foreign resources %j', async (fields) => {
+    const items = agents.map((step, i) =>
+      i === 2
+        ? {...step, native: {...agentResource('analyst'), ...fields}}
+        : step,
+    );
+    request
+      .mockResolvedValueOnce(reply(list))
+      .mockResolvedValueOnce(reply(conversation(items)));
+    open();
+    expect(await screen.findByText('Checked all steps')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Native pipelines')).not.toBeInTheDocument();
   });
 
   it('renders fan-out, join and follow-up edges across turns', async () => {

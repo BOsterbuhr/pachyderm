@@ -12,6 +12,7 @@ import {
   jobRoute,
   pipelineRoute,
 } from '@dash-frontend/views/Project/utils/routes';
+import {PipelineSVG} from '@pachyderm/components';
 
 import {dateTime} from '../Agents/RunDetails';
 
@@ -23,54 +24,76 @@ export const Status = ({status}: {status: ConversationNode['status']}) => (
   </span>
 );
 
-const NativeLinks = ({turn, id}: {turn: ConversationTurn; id: string}) => {
-  const native = turn.nodes.find((n) => n.native?.pipeline)?.native;
-  if (
-    !native ||
-    native.project !== CHAT_PROJECT ||
-    native.pipeline !== 'run-' + id.slice(0, 16)
-  )
-    return null;
+const NativeLinks = ({
+  turn,
+  node,
+}: {
+  turn: ConversationTurn;
+  node: ConversationNode;
+}) => {
   const projectId = CHAT_PROJECT;
-  const pipelineId = native.pipeline;
+  const all =
+    node.id.endsWith(':input') ||
+    node.id.endsWith(':pipeline') ||
+    !turn.nodes.some((item) => item.native?.path === '/agent.json');
+  const linked = (all ? turn.nodes : [node]).flatMap((item) =>
+    item.native ? [{id: item.id, label: item.label, native: item.native}] : [],
+  );
+  if (!linked.length) return null;
   return (
-    <div className={styles.links}>
-      <Link to={pipelineRoute({projectId, pipelineId}, false)}>
-        {pipelineId}
-      </Link>
-      {native.job && /^[0-9a-f]{32}$/.test(native.job) && (
-        // Completed jobs survive scale-down even when the worker logs do not.
-        <Link
-          to={
-            jobRoute({projectId}, false) +
-            new URLSearchParams({
-              selectedJobs: native.job,
-              pipelineStep: pipelineId,
-            })
-          }
-        >
-          Job {native.job.slice(0, 8)} · Subjobs
-        </Link>
-      )}
-      {native.repo === 'in-' + id.slice(0, 16) &&
-        native.path === '/turn.json' &&
-        native.commit &&
-        /^[0-9a-f]{32}$/.test(native.commit) && (
-          <Link
-            to={fileBrowserRoute(
-              {
-                projectId,
-                repoId: native.repo,
-                commitId: native.commit,
-                filePath: 'turn.json',
-              },
-              false,
-            )}
+    <section aria-label="Native pipelines">
+      <h4>
+        {linked.length === 1 ? 'Pachyderm pipeline' : 'Pachyderm pipelines'}
+      </h4>
+      {linked.map((item) => {
+        const {
+          pipeline: pipelineId,
+          repo,
+          job,
+          commit,
+          path,
+          verified,
+        } = item.native;
+        const filePath = path.slice(1);
+        return (
+          <div
+            key={item.id}
+            className={styles.links}
+            role="group"
+            aria-label={item.label + ' pipeline'}
           >
-            turn.json · {native.commit.slice(0, 8)}
-          </Link>
-        )}
-    </div>
+            <Link to={pipelineRoute({projectId, pipelineId}, false)}>
+              {pipelineId}
+            </Link>
+            {verified && <span className={styles.verified}>Verified</span>}
+            {job && (
+              // Completed jobs survive scale-down even when the worker logs do not.
+              <Link
+                to={
+                  jobRoute({projectId}, false) +
+                  new URLSearchParams({
+                    selectedJobs: job,
+                    pipelineStep: pipelineId,
+                  })
+                }
+              >
+                Job {job.slice(0, 8)} · Subjobs
+              </Link>
+            )}
+            {commit && verified !== false && (
+              <Link
+                to={fileBrowserRoute(
+                  {projectId, repoId: repo, commitId: commit, filePath},
+                  false,
+                )}
+              >
+                {filePath} · {commit.slice(0, 8)}
+              </Link>
+            )}
+          </div>
+        );
+      })}
+    </section>
   );
 };
 
@@ -213,12 +236,21 @@ const ConversationGraph = ({conversation}: {conversation: Conversation}) => {
                       width: cell.width / 4 + '%',
                       height: BOX_HEIGHT,
                     }}
+                    title={item.native?.pipeline}
                     onClick={() => pin(item.id)}
                   >
                     <strong>
                       {input ? 'Turn ' + (cell.index + 1) : item.label}
                     </strong>
-                    <Status status={item.status} />
+                    <span className={styles.stepState}>
+                      <Status status={item.status} />
+                      {item.native && (
+                        <PipelineSVG
+                          aria-label="Pachyderm pipeline"
+                          role="img"
+                        />
+                      )}
+                    </span>
                   </button>
                 );
               })}
@@ -256,7 +288,7 @@ const ConversationGraph = ({conversation}: {conversation: Conversation}) => {
                 </div>
               )}
               {turn.error && <p role="alert">{turn.error}</p>}
-              <NativeLinks turn={turn} id={conversation.id} />
+              <NativeLinks turn={turn} node={node} />
               <h4>Message</h4>
               <p>{turn.prompt}</p>
               {!node.id.endsWith(':input') && (
