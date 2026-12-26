@@ -8,7 +8,7 @@ From the Agent Manager root on the [prepared pilot](#prepare-the-pilot-once), ru
 
 The launcher uses `python3` if it is Python 3.11 or newer. Otherwise it checks versioned Python commands on your path, then the latest installed Python 3 in pyenv. It leaves your shell’s Python selection unchanged.
 
-This opens a private chat tab using Llama 3.1 8B Instruct on your Mac. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. Completed answers automatically trigger native publication. For a chat without Console or PFS publication, use `./pam chat --local-only`.
+This opens a private chat tab using Llama 3.1 8B Instruct on your Mac. By default, each chat keeps one native Pachyderm DAG. Each submitted message creates a new input commit that starts work on that DAG. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. For a chat without Console, PFS or PPS workers, use `./pam chat --local-only`.
 
 The launcher starts a private llama.cpp process on loopback with an ephemeral key, one CPU inference slot and an 8,192-token context. It stops the server when you quit. The model runs on the Mac, the sandbox runs in Docker and Pachyderm owns the pipelines. The separate saved-agent service in Console keeps its own model configuration. To reopen older Qwen chats, start `./pam chat --model qwen-local`. Both models' published conversations remain visible in Console.
 
@@ -19,16 +19,17 @@ Keep the terminal open. If the browser does not appear, open the link printed th
 1. Choose **Run in a sandbox** or select **Code** and send “Write Python to print the sum of the squares of integers 1 through 5. Use range(1,6).” Select **Python agent** to see the generated program, then **Python sandbox** to check the exit code and actual output. Expect `55`. Check the program yourself if the model makes a mistake.
 2. Click **Console ↗** in the chat header or open [Conversations](http://localhost:4000/project/pam-chat/conversations). Keep the hostname `localhost` for Dex. Sign in as `reviewer@pam.local` with the password in the operator's private `.runtime/native/oidc/reviewer.json`. Select your chat. The visible page polls about once a second. Select a node to inspect its task and output, then **Follow latest** to resume tracking.
 3. Select an agent. Open its **output.txt** link for the exact response in its output commit or **agent.json** for the structured record. The pipeline link opens its native DAG, and **Subjobs** selects the agent’s job. **Verify pipelines** lists the results for the turn. **Project DAG** shows all native pipelines and repositories.
-4. Send a follow-up in **Team** mode. The Coordinator feeds two specialist pipelines, whose outputs feed the Assistant pipeline. Matching agent graphs reuse their pipelines with fresh jobs. **New chat** starts a separate graph. The [saved agents](console-agents.md) in `pam-agents` have separate histories and approval controls.
+4. In the same chat, choose **Team** and send “Review the program and suggest two edge cases.” Watch the Coordinator and two specialists join the DAG. Compare the Assistant’s output commits for the two messages. They share a pipeline name and have different commit IDs. The Python pipelines forward the second message without running code.
+5. Choose **Direct** and ask “Summarize your findings in one sentence.” Only the Assistant calls the model. **New chat** starts a separate DAG. The [saved agents](console-agents.md) in `pam-agents` have separate histories and approval controls.
 
 ## When code runs
 
 | Mode | Behavior |
 | --- | --- |
 | Code | A Python agent writes one program, the sandbox runs it and the assistant explains the result. |
-| Auto | An explicit Python request takes the Code route. Otherwise a coordinator selects up to three specialists. |
-| Team | A coordinator chooses two specialists. An explicit Python request also runs a program before the final answer. |
-| Direct | The assistant answers without running code or calling specialists. Native publication still applies. |
+| Auto | An explicit Python request takes the Code route. Otherwise the harness selects up to three specialists with the model. |
+| Team | The harness selects two specialists with the model. An explicit Python request also runs a program before the final answer. |
+| Direct | The assistant answers without running code or calling specialists. The turn still gets its own commit in native mode. |
 
 In **Auto** or **Team**, begin with “Run Python”, “Execute Python”, “Use Python” or “Write and run Python” to request execution. In any execution mode you can supply one fenced Python block to run your program directly. For example, paste this whole message into **Auto**.
 
@@ -39,23 +40,43 @@ print(sum(i*i for i in range(1, 6)))
 ```
 ````
 
-Each run uses a fresh, non-root Python 3.12 container on Docker Desktop. It has a read-only root, 16 MiB of temporary storage, no network access, host mounts or cluster credentials. Limits include half a CPU, 128 MiB of memory, 32 processes, 10 seconds of execution and 16 KiB of combined output. Use the standard library and print results. The harness checks removal after the run. Containers share the Docker host kernel. Reserve this setup for a trusted local pilot.
+Each Python program runs in a fresh, non-root Python 3.12 container on Docker Desktop. It has a read-only root, 16 MiB of temporary storage, no network access, host mounts or cluster credentials. Limits include half a CPU, 128 MiB of memory, 32 processes, 10 seconds of execution and 16 KiB of combined output. Use the standard library and print results. The harness checks removal after the run. Containers share the Docker host kernel. Reserve this setup for a trusted local pilot.
 
-Model calls run sequentially. The prompt limit is 4,000 characters. The model sees up to six recent completed exchanges, sometimes shortened. Llama has 15 minutes per turn for generation and sandbox execution. Other providers have five minutes. Publication can take longer.
+Model calls run sequentially. The prompt limit is 4,000 characters. The model sees up to six recent completed exchanges, sometimes shortened. Llama has 15 minutes per turn. Other providers have five minutes. The deadline includes waiting for PPS workers, model generation and sandbox execution.
 
 The Python agent defaults to 4,096 tokens on Llama, 2,048 on Qwen and 512 on explicit providers. Override the budget with `./pam chat --code-tokens N` using an integer from 128 to 4,096. The model's context window, turn deadline and 16 KiB source limit still apply. A cut-off program stays in the conversation as a failed step. The harness never runs it or retries it automatically.
 
 For parallel job simulations the Python agent gets guidance on reusing the same workload, scheduling jobs on the next free worker, and checking units and totals. Specify other assumptions in the prompt if needed. Inspect the sandbox's actual output to check that the model printed every requested result.
 
-For a six-pipeline test, choose **Team** and start your prompt with “Run Python” followed by a description of the task. The coordinator selects two specialists, the Python agent writes the program, the sandbox runs it and the assistant reports the result. **Auto** routes an explicit Python request straight to the coding steps. Pasting a complete Python block skips code generation.
+For a test with **six active agents**, choose **Team** and send the prompt below without a Python code block. Watch the Coordinator, two specialists, Python agent, Python sandbox and Assistant. **Auto** routes an explicit Python request straight to the coding steps.
 
-For a repeatable workload, paste [the 1,000-job benchmark](chat-benchmark.txt) into **Team**. On macOS, run `pbcopy < ops/chat-benchmark.txt` from the Agent Manager root. It includes the Python program, so this test uses five pipelines. Two specialists and the sandbox feed the assistant. Open the sandbox’s `output.txt` to check all six rows directly. The simulation assigns each job to the next free worker, counts failures after processing, and assumes enough memory for each job. It chooses the shortest runtime within 5% of single-worker cost. These are simulated costs and times.
+> Run Python to simulate 1,000 jobs with random durations of 1 to 120 seconds using seed 42. Use the same jobs for 1, 2, 4, 8, 16 and 32 workers. Assign each job to the next available worker. Print elapsed seconds and total cost at $0.10 per worker-hour for each configuration. Recommend the fastest configuration within 5% of single-worker cost using the actual results.
+
+For a repeatable workload, paste [the 1,000-job benchmark](chat-benchmark.txt) into **Team**. On macOS, run `pbcopy < ops/chat-benchmark.txt` from the Agent Manager root. It includes the Python program, so five agents run and code generation is skipped. Open the sandbox’s `output.txt` to check all six rows directly. The simulation assigns each job to the next free worker, counts failures after processing, and assumes enough memory for each job. It chooses the shortest runtime within 5% of single-worker cost. These are simulated costs and times.
+
+## How one chat grows
+
+The chat ID determines the repository and pipeline names in `pam-chat`. The first eight characters and the next twelve form a stable suffix shared by every role. For example, a chat ID starting with `0123456789abcdef0123` uses input repository `in-01234567-89abcdef0123` and Assistant pipeline `assistant-01234567-89abcdef0123`. Open the input repository’s commit history to follow the conversation.
+
+1. **Select roles.** Team and non-code Auto turns make an extra structured model call before submission to choose specialists. This can incur provider charges even if submission later fails. The harness adds missing pipelines and updates the inputs of affected downstream pipelines. Existing roles keep their names and commit histories.
+2. **Submit the message.** The host writes `/turn.json` to a single new input commit with the prompt, recent context and active roles. Finishing that commit triggers PPS. A pipeline update can also create maintenance jobs against an older input. These jobs cannot request another model call for that message.
+3. **Run active agents.** Each long-running worker reads its upstream commits. When inputs are ready, the host checks the conversation, role, commit and upstream records. Only then does the agent run. The Coordinator plans tasks for the chosen specialists, whose results flow to later steps. If an installed role has no work this turn, it forwards `/turn.json` without calling the model or executing code.
+4. **Return the answer.** Active roles add their result to `/turn.json` and finish their output commit, triggering the next layer. The Assistant receives the accumulated results and answers the user.
+
+The PPS worker runs a fixed adapter. For each active model step, the Mac starts a fresh offline Docker container that validates the messages and requests one inference over standard input and output. The host checks that request and calls the configured model. The container receives the answer as data and the host verifies the returned text. A separate disposable sandbox runs Python programs. Neither sandbox gets model keys, cluster credentials, network access or host mounts. Chat history persists in commits and the local store. Temporary files disappear with each sandbox.
+
+**Plan for cluster capacity.** Each installed role has one long-running PPS worker per chat. Autoscaling is disabled. Idle workers keep their resource requests even after the browser or launcher closes. Adding roles or starting more chats can leave workers pending on a full cluster. Reuse the chat for follow-ups and check available resources on `desktop-worker` if a turn stalls. Changing inputs can replace a worker pod while preserving the pipeline.
 
 ## What Pachyderm verifies
 
-Each answered turn creates one input commit in `pam-chat`. It triggers a native PPS job for each agent, including the coordinator, specialists, Python author, sandbox and assistant when present. The user message is the graph input. The verification step checks the jobs. Native pipeline names include the role, the first eight characters of the chat ID and a suffix derived from the full conversation ID, roles and edges. A different combination gets a separate graph so unrelated agents stay idle.
+For each active role, inspect the output commit for that specific message. A pass-through job writes only `/turn.json`.
 
-Local inference and isolated Python execution happen first. During publication, the host registers the pipelines in dependency order. Each receives its immediate parents’ PFS outputs. A join checks that all branches carry the same records. Each fixed transform writes its own `/output.txt` with the exact UTF-8 text, `/agent.json` with the structured record, `/agents.jsonl` for downstream processing and `/digest.txt` for verification. The shared records contain the whole set of agent results, visible to project readers. PFS also retains the source `/turn.json` in the input repository.
+| File | Contents |
+| --- | --- |
+| `/output.txt` | The agent’s exact recorded UTF-8 text |
+| `/agent.json` | The structured record for this step |
+| `/turn.json` | The input message, verified upstream results and this role’s result |
+| `/digest.txt` | SHA-256 digests of the other three files |
 
 Jobs share a commit-set ID. The host verifies each pipeline name and revision, job state, direct provenance, output bytes and digests. To read a specific result with an authenticated client, use the full pipeline name and commit ID from Console.
 
@@ -63,14 +84,20 @@ Jobs share a commit-set ID. The host verifies each pipeline name and revision, j
 pachctl get file "${PIPELINE}@${COMMIT}:/output.txt" --project pam-chat
 ```
 
-A verified job confirms what the agent produced. Review the model’s conclusions and any sandbox exit code separately. Older `run-` pipelines retain their original aggregate files. To add per-agent links to one historical turn, use the following command from the Agent Manager root with the original full IDs. It verifies the existing PFS receipt. Add `--apply` to create native outputs from those records without rerunning inference or Python. Repeating the same import verifies the existing commits.
+A verified job confirms what the agent produced. Review the model’s conclusions and any sandbox exit code separately.
+
+**Stop** cancels queued or active work before **Publishing**, the final verification stage. Cancellation of outstanding PPS jobs is best effort. Existing commits remain visible, and providers may bill for work already started. The harness never retries a submitted turn automatically. After an interruption, inspect the original input commit and jobs in Console before sending another message. If the input is still open or jobs are still running, the harness can block further submissions. Restart the command after a pod replacement to reconnect and resume syncing pending Console updates.
+
+### Earlier chats
+
+Historical turns keep their original pipelines and links. Sending a new message in one of those chats starts its persistent DAG. Earlier commits stay in the old graphs.
+
+Older `run-` pipelines retain their original aggregate files. To add per-agent links to one historical turn, use the following command from the Agent Manager root with the original full IDs. It verifies the existing PFS receipt. Add `--apply` to create native outputs from those records without rerunning inference or Python. Repeating the same import verifies the existing commits.
 
 ```sh
 python3 -B -S ops/chat-pipelines.py --runtime "$PWD/.runtime" \
   --conversation "$CONVERSATION" --turn "$TURN" --commit "$ORIGINAL_COMMIT"
 ```
-
-**Stop** cancels queued or active work before **Publishing**. Providers may bill for work already started. If publication is interrupted or uncertain, inspect the original input commit and job before trying again. A job may already exist while the input is still open. Interrupted turns are never replayed automatically. Restart the command after a pod replacement to reconnect and resume syncing pending Console updates.
 
 ## Prepare the pilot once
 
@@ -82,7 +109,7 @@ From the Agent Manager root, prepare the Mac server once. This needs the local O
 python3 -B -S ops/prepare-chat-model.py --runtime "$PWD/.runtime"
 ```
 
-Cache the pinned sandbox image locally. The harness never pulls it during a turn.
+Cache the pinned sandbox image locally, including for native Direct mode. The Docker sandbox requires a local copy. Kubernetes also needs access to the pinned worker image on `desktop-worker`.
 
 ```sh
 docker --context desktop-linux pull --platform linux/arm64 python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
