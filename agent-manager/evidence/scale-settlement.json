@@ -1,0 +1,81 @@
+{
+  "ticket": "B26",
+  "checks": [
+    "T07",
+    "T09"
+  ],
+  "status": "verified",
+  "scope": "Synthetic offline settlement on one disposable PostgreSQL host",
+  "source": "13048fc66109676da5b91dec681d7cd6d638d926",
+  "source_repository": "BOsterbuhr/pachyderm-agent-manager",
+  "inputs": {
+    "core/migrations": "a8627cfaebabc33470a593f04e69b902be4c74bf",
+    "core/tests": "8e964bc2585a9f999ed8b933e36271cb22e80e9b",
+    "harness/pach_harness": "94c24d3bbd18fe760a782b947a83b088870c0c1a",
+    "harness/tests": "715597c55b0bd145f68a9d03ba86a9078303fef1"
+  },
+  "database_image": "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+  "client_image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+  "runner": "core/tests/postgres-containers.py",
+  "markers": [
+    "registration bridge verified",
+    "PostgreSQL dispatch verified",
+    "manager dispatch import verified",
+    "PostgreSQL companion control verified",
+    "manager subtree adapter verified",
+    "manager stale suspension snapshot verified",
+    "manager worker death after durable begin verified",
+    "manager suspension races verified",
+    "manager PostgreSQL adapter verified",
+    "manager local suspension checks verified (23)",
+    "manager database verified",
+    "manager scale admission races verified",
+    "manager signed scale and lost acknowledgements verified",
+    "manager local scale checks verified (22)",
+    "manager settlement permissions and rollback race verified",
+    "manager signed settlement and persistent conflict verified",
+    "manager local settlement checks verified (13)"
+  ],
+  "permissions": {
+    "dispatcher_can_observe": false,
+    "auditor_can_lease": false,
+    "auditor_direct_manager_tables": false
+  },
+  "signed_trial": {
+    "fixture": "CHG-1842",
+    "keys": "three disposable local P-256 keys",
+    "transport": "memory",
+    "callback_count": 1,
+    "original_history": [
+      "queued",
+      "leased",
+      "in_flight",
+      "unknown"
+    ],
+    "original_history_preserved": true,
+    "provisional_observations_visible": false,
+    "stale_snapshot": "40001",
+    "acknowledgement": "lost after audit commit",
+    "first_observation": 200,
+    "historical_outcome": "applied",
+    "incomplete_current_export": "unknown",
+    "contradictory_responses": [
+      409,
+      429
+    ],
+    "final_outcome": "conflict",
+    "replay_after_conflict": "conflict",
+    "replacement_authorized": false,
+    "target_write_count": null,
+    "target_health": "unknown"
+  },
+  "limitations": [
+    "One host with distinct database logins under a single OS identity",
+    "One process controls test keys",
+    "No live audit, independent custody, cross-host recovery or readiness result"
+  ],
+  "live_cluster": false,
+  "external_actions": false,
+  "stage_authorized": false,
+  "production_authorized": false
+}

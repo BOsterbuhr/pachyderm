@@ -7,6 +7,10 @@ generate both exports, two disposable signing keys and a local ledger. This
 exercises the B03 input contract and B15 decision logic. Independent custody,
 a live audit feed and completeness of that feed remain unverified.
 
+For a signed approval on the optional PostgreSQL extension, see the
+[settlement exercise](scale-settlement.md). It uses an independent database
+login and retains the original dispatch history.
+
 ## Run from the repository root
 
 Use Python 3.11 or later and OpenSSL. Run the synthetic cases without credentials.

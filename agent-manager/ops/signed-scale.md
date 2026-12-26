@@ -57,6 +57,9 @@ can also leave an uncertain result. Neither outcome proves a target change.
   live settlement or automatic retry. The earlier [SQLite gateway](stage-gateway.md)
   and its reconciliation ledger are separate.
 
+The [independent review rehearsal](scale-settlement.md) adds a signed
+response record to an uncertain delivery. It never reopens the slot.
+
 ## Run and inspect
 
 Use the [isolated Docker Desktop procedure](suspension.md#repeat-the-checks)
