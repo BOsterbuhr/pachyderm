@@ -48,6 +48,11 @@ def _binding(value, scope):
 def _arguments(raw, operation, scope):
     value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
                        parse_float=_reject_number, parse_constant=_reject_number)
+    if operation == "claim":
+        if (not isinstance(value, dict) or value.keys() != {"binding", "reservation_id", "delivery_id"}
+                or not _matches(_ID, value["reservation_id"]) or not _matches(_ID, value["delivery_id"])):
+            raise ValueError("Invalid claim")
+        return _binding(value["binding"], scope), value["reservation_id"], value["delivery_id"]
     if operation != "release":
         return (_binding(value, scope),)
     if not isinstance(value, dict) or value.keys() != {"binding", "receipt"}:

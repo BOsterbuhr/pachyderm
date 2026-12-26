@@ -24,6 +24,7 @@ BINDING = dict(schema=1, tenant="pilot", project="pam-test", dispatch_id="a" * 3
                packet_sha256="e" * 64)
 RECEIPT = dict(BINDING, reservation_id="f" * 32)
 RELEASE = dict(binding=BINDING, receipt=RECEIPT)
+CLAIM = dict(binding=BINDING, reservation_id=RECEIPT["reservation_id"], delivery_id="7" * 32)
 SETTINGS = dict(tenant="pilot", project="pam-test", worker_sha256="1" * 64, manager_sha256="2" * 64)
 
 
@@ -126,12 +127,30 @@ class DispatchTests(unittest.TestCase):
         self.store.register.return_value = RECEIPT
         self.assertEqual(self.request("worker", "register"), (200, RECEIPT))
         self.store.register.assert_called_once_with(BINDING)
-        for operation in ("bind", "release", "claim", "inspect"):
+        for operation, body, args in (
+            ("bind", BINDING, (BINDING,)),
+            ("release", RELEASE, (BINDING, RECEIPT)),
+            ("claim", CLAIM, (BINDING, CLAIM["reservation_id"], CLAIM["delivery_id"])),
+            ("inspect", BINDING, (BINDING,)),
+        ):
             method = getattr(self.store, operation)
             method.return_value = {"operation": operation}
-            body = RELEASE if operation == "release" else BINDING
             self.assertEqual(self.request("manager", operation, body), (200, method.return_value))
-            method.assert_called_once_with(*(BINDING, RECEIPT) if operation == "release" else (BINDING,))
+            method.assert_called_once_with(*args)
+
+    def test_claim_requires_exact_binding_reservation_and_delivery(self):
+        for bad in (BINDING, RELEASE, None, dict(CLAIM, extra=True),
+                    dict(CLAIM, binding=dict(BINDING, tenant="other")),
+                    dict(CLAIM, binding=dict(BINDING, schema=True))):
+            self.assertEqual(self.request("manager", "claim", bad)[0], 400)
+        for key in ("reservation_id", "delivery_id"):
+            missing = CLAIM.copy()
+            del missing[key]
+            self.assertEqual(self.request("manager", "claim", missing)[0], 400)
+            for bad in ("a" * 31, "a" * 33, "F" * 32, "g" * 32, None):
+                self.assertEqual(self.request("manager", "claim", CLAIM | {key: bad})[0], 400)
+        self.assertEqual(self.request("worker", "claim", CLAIM)[0], 403)
+        self.store.claim.assert_not_called()
 
     def test_required_certificate_and_exact_role_even_under_same_ca(self):
         with self.assertRaises((ssl.SSLError, ConnectionError)):
