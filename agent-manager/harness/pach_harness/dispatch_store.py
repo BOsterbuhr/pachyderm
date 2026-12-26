@@ -1,5 +1,6 @@
 """Tenant-scoped reservations and transactional outbox for the local pilot."""
 
+import json
 import os
 import re
 import sqlite3
@@ -27,6 +28,29 @@ def _binding(value: dict) -> dict:
             or not re.fullmatch("[a-f0-9]{64}", b["packet_sha256"])):
         raise ValueError("Invalid dispatch binding")
     return b
+
+
+def _execution(value: dict, delivery_id: str) -> str:
+    """Keep only the typed broker receipt. The broker verifies the active policy digest."""
+    if type(value) is not dict:
+        raise ValueError("Expected a broker execution receipt")
+    receipt = value.copy()
+    if (receipt.keys() != {"delivery_id", "sandbox_id", "deleted", "policy_sha256", "result"}
+            or type(receipt["delivery_id"]) is not str or receipt["delivery_id"] != delivery_id
+            or type(receipt["sandbox_id"]) is not str
+            or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]{0,127}", receipt["sandbox_id"])
+            or receipt["deleted"] is not True
+            or type(receipt["policy_sha256"]) is not str
+            or not re.fullmatch("[a-f0-9]{64}", receipt["policy_sha256"])
+            or type(receipt["result"]) is not dict):
+        raise ValueError("Invalid broker execution receipt")
+    result = receipt["result"].copy()
+    if (result.keys() != {"decision", "shortfall_m"}
+            or type(result["decision"]) is not str or result["decision"] != "HOLD"
+            or type(result["shortfall_m"]) is not int or result["shortfall_m"] != 100):
+        raise ValueError("Unexpected capacity result")
+    receipt["result"] = result
+    return json.dumps(receipt, sort_keys=True, separators=(",", ":"))
 
 
 def _append_only(db, table, state=None):
@@ -70,7 +94,7 @@ def _initialize(db, ledger_id, initialize):
         _append_only(db, "reservations", "reserved")
         db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
         version = 1
-    elif (app != _APPLICATION_ID or version not in (1, 2, 3)
+    elif (app != _APPLICATION_ID or version not in (1, 2, 3, 4)
           or not {"dispatches", "reservations", "dispatch_events"} <= tables):
         raise ValueError("Incompatible dispatch database")
 
@@ -96,14 +120,24 @@ def _initialize(db, ledger_id, initialize):
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), ledger_id TEXT,
             generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0))""")
         db.execute("INSERT INTO dispatch_ledger VALUES (1, ?, 0)", (ledger_id,))
-        db.execute("PRAGMA user_version = 3")
+        version = 3
     elif "dispatch_ledger" not in tables:
         raise ValueError("Missing dispatch ledger identity")
+
+    if version == 3:
+        db.execute("""CREATE TABLE dispatch_completions (
+            tenant TEXT NOT NULL, dispatch_id TEXT NOT NULL, execution TEXT NOT NULL,
+            PRIMARY KEY (tenant, dispatch_id),
+            FOREIGN KEY (tenant, dispatch_id) REFERENCES dispatch_claims (tenant, dispatch_id))""")
+        _append_only(db, "dispatch_completions", "completed")
+        db.execute("PRAGMA user_version = 4")
+    elif "dispatch_completions" not in tables:
+        raise ValueError("Missing dispatch completion records")
 
     # Reject a partial upgrade that would permit unrecorded or mutable grants.
     triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
     for table in ("dispatches", "reservations", "dispatch_outbox", "dispatch_claims",
-                  "dispatch_events"):
+                  "dispatch_completions", "dispatch_events"):
         required = {f"{table}_no_UPDATE", f"{table}_no_DELETE"}
         if table != "dispatch_events":
             required.add(f"{table}_audit")
@@ -189,11 +223,13 @@ class DispatchStore:
 
     def _lookup(self, b):
         row = self._db.execute("""
-            SELECT d.*, r.reservation_id, o.delivery_id, c.dispatch_id IS NOT NULL AS claimed
+            SELECT d.*, r.reservation_id, o.delivery_id, c.dispatch_id IS NOT NULL AS claimed,
+                   done.execution
             FROM dispatches d
             LEFT JOIN reservations r USING (tenant, dispatch_id)
             LEFT JOIN dispatch_outbox o USING (tenant, dispatch_id)
             LEFT JOIN dispatch_claims c USING (tenant, dispatch_id)
+            LEFT JOIN dispatch_completions done USING (tenant, dispatch_id)
             WHERE d.tenant=:tenant AND d.dispatch_id=:dispatch_id""", b).fetchone()
         if row is None or any(row[k] != b[k] for k in _FIELDS):
             raise ValueError("Unrecognized dispatch binding")
@@ -244,17 +280,21 @@ class DispatchStore:
                     raise ValueError("Dispatch was not released")
         return {"state": "released", "delivery_id": delivery}
 
+    def _released(self, b, reservation_id, delivery_id):
+        row = self._lookup(b)
+        if row["delivery_id"] is None:
+            raise ValueError("Dispatch has not been released")
+        for field, value in (("reservation_id", reservation_id), ("delivery_id", delivery_id)):
+            if (type(value) is not str or not re.fullmatch("[a-f0-9]{32}", value)
+                    or value != row[field]):
+                raise ValueError("Claim does not match released dispatch")
+        return row
+
     def claim(self, binding: dict, reservation_id: str, delivery_id: str, /) -> dict:
         """Grant a delivery once. A lost reply requires reconciliation, never a new grant."""
         b = _binding(binding)
         with self._write():
-            row = self._lookup(b)
-            if row["delivery_id"] is None:
-                raise ValueError("Dispatch has not been released")
-            for field, value in (("reservation_id", reservation_id), ("delivery_id", delivery_id)):
-                if (type(value) is not str or not re.fullmatch("[a-f0-9]{32}", value)
-                        or value != row[field]):
-                    raise ValueError("Claim does not match released dispatch")
+            row = self._released(b, reservation_id, delivery_id)
             granted = not row["claimed"]
             if granted:
                 result = self._db.execute("INSERT INTO dispatch_claims VALUES (?, ?)",
@@ -262,6 +302,23 @@ class DispatchStore:
                 if result.rowcount != 1:
                     raise ValueError("Delivery claim was not recorded")
         return {"delivery_id": row["delivery_id"], "claimed": granted}
+
+    def complete(self, binding: dict, reservation_id: str, delivery_id: str, execution: dict) -> dict:
+        """Record one confirmed execution. An incomplete claim never becomes runnable again."""
+        b = _binding(binding)
+        with self._write():
+            row = self._released(b, reservation_id, delivery_id)
+            if not row["claimed"]:
+                raise ValueError("Delivery has not been claimed")
+            encoded = _execution(execution, delivery_id)
+            if row["execution"] is None:
+                inserted = self._db.execute("INSERT INTO dispatch_completions VALUES (?, ?, ?)",
+                                            (b["tenant"], b["dispatch_id"], encoded))
+                if inserted.rowcount != 1:
+                    raise ValueError("Completion was not recorded")
+            elif row["execution"] != encoded:
+                raise ValueError("Conflicting execution receipt")
+        return {"state": "completed", "delivery_id": delivery_id}
 
     def inspect(self, binding: dict) -> dict:
         b = _binding(binding)
@@ -272,6 +329,9 @@ class DispatchStore:
         state = "reserved" if reservation else "bound"
         if released:
             state = "claimed" if row["claimed"] else "released"
-        return {"state": state, "reservations": int(reservation is not None),
-                "deliveries": int(released), "claims": row["claimed"],
-                "receipt": dict(b, reservation_id=reservation) if reservation else None}
+        result = {"state": state, "reservations": int(reservation is not None),
+                  "deliveries": int(released), "claims": row["claimed"],
+                  "receipt": dict(b, reservation_id=reservation) if reservation else None}
+        if row["execution"] is not None:
+            result.update(state="completed", execution=json.loads(row["execution"]))
+        return result

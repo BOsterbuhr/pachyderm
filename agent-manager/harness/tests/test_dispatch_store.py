@@ -214,6 +214,7 @@ class DispatchTests(unittest.TestCase):
         self.store.close()
         # Recreate the version-one schema in this private test database.
         with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE dispatch_completions")
             db.execute("DROP TABLE dispatch_ledger")
             db.execute("DROP TABLE dispatch_claims")
             db.execute("DROP TABLE dispatch_outbox")
@@ -376,3 +377,123 @@ class LedgerTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(sum(pool.map(replace, range(4))), 1)
         self.assertEqual(self.open_store().inspect(BINDING)["state"], "bound")
+
+    def release(self, store):
+        store.bind(BINDING)
+        receipt = store.register(BINDING)
+        delivery = store.release(BINDING, receipt)["delivery_id"]
+        execution = dict(delivery_id=delivery, sandbox_id="vm-001", deleted=True,
+                         policy_sha256="a" * 64, result=dict(decision="HOLD", shortfall_m=100))
+        return receipt["reservation_id"], delivery, execution
+
+    def test_completed_replay_survives_replacement_and_lost_reply(self):
+        first = self.open_store(initialize=True)
+        reservation, delivery, execution = self.release(first)
+        args = BINDING, reservation, delivery
+        with self.assertRaises(ValueError):
+            first.complete(*args, execution)
+        self.assertTrue(first.claim(*args)["claimed"])
+        self.assertNotIn("execution", first.inspect(BINDING))
+        new = self.open_store()
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            first.complete(*args, execution)
+        self.assertFalse(new.claim(*args)["claimed"])
+        self.assertEqual(new.inspect(BINDING)["state"], "claimed")
+        response = {"state": "completed", "delivery_id": delivery}
+        self.assertEqual(new.complete(*args, execution), response)
+        new.close()
+
+        restarted = self.open_store()
+        reordered = dict(reversed(list(execution.items())))
+        self.assertEqual(restarted.complete(*args, reordered), response)
+        self.assertFalse(restarted.claim(*args)["claimed"])
+        self.assertEqual(restarted.inspect(BINDING), {
+            "state": "completed", "reservations": 1, "deliveries": 1, "claims": 1,
+            "receipt": dict(BINDING, reservation_id=reservation), "execution": execution})
+        with self.assertRaises(ValueError):
+            restarted.complete(*args, dict(execution, sandbox_id="vm-002"))
+        with closing(sqlite3.connect(self.path)) as db:
+            events = list(db.execute("SELECT state FROM dispatch_events ORDER BY seq"))
+            self.assertEqual([row[0] for row in events],
+                             ["bound", "reserved", "released", "claimed", "completed"])
+            for sql in ("DELETE FROM dispatch_completions",
+                        "UPDATE dispatch_completions SET execution='{}'"):
+                with self.assertRaises(sqlite3.IntegrityError), db:
+                    db.execute(sql)
+
+    def test_completion_rejects_untrusted_ids_and_malformed_execution(self):
+        store = self.open_store(initialize=True)
+        reservation, delivery, execution = self.release(store)
+        store.claim(BINDING, reservation, delivery)
+        for binding, rid, did in ((dict(BINDING, tenant="other"), reservation, delivery),
+                                  (BINDING, "2" * 32, delivery), (BINDING, reservation, "3" * 32),
+                                  (BINDING, None, delivery), (BINDING, reservation, 1)):
+            with self.assertRaises(ValueError):
+                store.complete(binding, rid, did, execution)
+        for changes in ({"delivery_id": "1" * 32}, {"delivery_id": None}, {"deleted": 1},
+                        {"deleted": False}, {"sandbox_id": ""}, {"sandbox_id": "x" * 129},
+                        {"sandbox_id": "/vm"}, {"sandbox_id": 1}, {"policy_sha256": None},
+                        {"policy_sha256": "A" * 64}, {"policy_sha256": "0" * 63},
+                        {"extra": True}, {"result": []}, {"result": {}},
+                        {"result": dict(decision="PASS", shortfall_m=100)},
+                        {"result": dict(decision="HOLD", shortfall_m=100.0)},
+                        {"result": dict(decision="HOLD", shortfall_m=True)},
+                        {"result": dict(decision="HOLD", shortfall_m=0)},
+                        {"result": dict(decision="HOLD", shortfall_m=100, extra=True)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                store.complete(BINDING, reservation, delivery, execution | changes)
+        for missing in (None, {}, []):
+            with self.assertRaises(ValueError):
+                store.complete(BINDING, reservation, delivery, missing)
+        self.assertEqual(store.inspect(BINDING)["state"], "claimed")
+        self.assertFalse(store.claim(BINDING, reservation, delivery)["claimed"])
+
+    def test_completion_rollback_keeps_consumed_claim(self):
+        store = self.open_store(initialize=True)
+        reservation, delivery, execution = self.release(store)
+        store.claim(BINDING, reservation, delivery)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("""CREATE TRIGGER refuse_event BEFORE INSERT ON dispatch_events
+                          BEGIN SELECT RAISE(ABORT, 'event failed'); END""")
+            with self.assertRaises(ValueError):
+                store.complete(BINDING, reservation, delivery, execution)
+            db.execute("DROP TRIGGER refuse_event")
+        reopened = self.open_store()
+        self.assertEqual(reopened.inspect(BINDING)["state"], "claimed")
+        self.assertFalse(reopened.claim(BINDING, reservation, delivery)["claimed"])
+        reopened.complete(BINDING, reservation, delivery, execution)
+        self.assertEqual(reopened.inspect(BINDING)["execution"], execution)
+
+    def test_upgrade_preserves_consumed_claim(self):
+        store = self.open_store(initialize=True)
+        reservation, delivery, execution = self.release(store)
+        store.claim(BINDING, reservation, delivery)
+        store.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE dispatch_completions")
+            db.execute("PRAGMA user_version=3")
+        upgraded = self.open_store()
+        self.assertFalse(upgraded.claim(BINDING, reservation, delivery)["claimed"])
+        upgraded.complete(BINDING, reservation, delivery, execution)
+        self.assertEqual(upgraded.inspect(BINDING)["execution"], execution)
+
+    def test_concurrent_conflicting_completions_persist_one_result(self):
+        store = self.open_store(initialize=True)
+        reservation, delivery, execution = self.release(store)
+        store.claim(BINDING, reservation, delivery)
+        ready = Barrier(4, timeout=10)
+
+        def finish(sandbox):
+            ready.wait()
+            try:
+                store.complete(BINDING, reservation, delivery, dict(execution, sandbox_id=sandbox))
+            except ValueError as exc:
+                self.assertIn("Conflicting", str(exc))
+                return None
+            return sandbox
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(finish, ("vm-1", "vm-2", "vm-1", "vm-2")))
+        self.assertEqual(results.count(None), 2)
+        winner = self.open_store().inspect(BINDING)["execution"]["sandbox_id"]
+        self.assertEqual(results.count(winner), 2)
