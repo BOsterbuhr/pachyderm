@@ -13,7 +13,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
     def test_distinct_recovered_jobs(self):
         path = Path(__file__).resolve().parents[2] / "evidence" / "recovery.json"
         data = json.loads(path.read_bytes())
-        self.assertEqual(set(data), {"pod_replacement", "host_resume"})
+        self.assertEqual(set(data), {"pod_replacement", "host_resume", "lost_release_reply"})
         results = set()
         jobs = set()
         deliveries = set()
@@ -47,4 +47,4 @@ class RecoveryEvidenceTests(unittest.TestCase):
                     self.assertEqual(case["review"]["guidance"], "review")
                 else:
                     self.assertEqual(set(case), {"binding", "proof", "readback"})
-        self.assertEqual((len(results), len(jobs), len(deliveries)), (2, 2, 2))
+        self.assertEqual((len(results), len(jobs), len(deliveries)), (3, 3, 3))

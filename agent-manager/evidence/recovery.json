@@ -66,6 +66,73 @@
       "state": "completed"
     }
   },
+  "lost_release_reply": {
+    "binding": {
+      "attempt_id": "60e61022cad240ada4fc3db9d345bf0b",
+      "dispatch_id": "803608d4b5b746a39ad18e8506d99648",
+      "input_commit": "b3fab249335c48359446a34797c24f1e",
+      "packet_sha256": "ac6d3eb14d4802a2c2b34b7b3206c49fd073252a5951e3e6a97ca53f4149066c",
+      "project": "pam-d-7ba1483dc0",
+      "schema": 1,
+      "spec_commit": "1027367e64cc45eaa51ce6e1524119a7",
+      "tenant": "synthetic"
+    },
+    "proof": {
+      "commit": "b3fab249335c48359446a34797c24f1e",
+      "data_processed": 1,
+      "data_total": 1,
+      "delivery_id": "3fc3bf0a2c2f437ca8502cbe78035e28",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "input_path": "/task.json",
+      "job": "b3fab249335c48359446a34797c24f1e",
+      "output": {
+        "attempt_id": "60e61022cad240ada4fc3db9d345bf0b",
+        "dispatch_id": "803608d4b5b746a39ad18e8506d99648",
+        "input_commit": "b3fab249335c48359446a34797c24f1e",
+        "packet_sha256": "ac6d3eb14d4802a2c2b34b7b3206c49fd073252a5951e3e6a97ca53f4149066c",
+        "project": "pam-d-7ba1483dc0",
+        "reservation_id": "b0edfd509c114a598908e9491a3e5279",
+        "schema": 1,
+        "spec_commit": "1027367e64cc45eaa51ce6e1524119a7",
+        "tenant": "synthetic"
+      },
+      "output_commit": "b3fab249335c48359446a34797c24f1e",
+      "output_path": "/receipt.json",
+      "pipeline": "review-notes",
+      "pipeline_version": 1,
+      "project": "pam-d-7ba1483dc0",
+      "repo": "tasks",
+      "sha256": "a5a7e101cff036ba2b73f2fe8150f5a3a09ae3c89ddb176f42471c4785263895",
+      "spec_commit": "1027367e64cc45eaa51ce6e1524119a7"
+    },
+    "readback": {
+      "claims": 1,
+      "deliveries": 1,
+      "execution": {
+        "deleted": true,
+        "delivery_id": "3fc3bf0a2c2f437ca8502cbe78035e28",
+        "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+        "result": {
+          "decision": "HOLD",
+          "shortfall_m": 100
+        },
+        "sandbox_id": "2de041e3-b9db-4dc1-a5d3-16dca2f6bbad"
+      },
+      "receipt": {
+        "attempt_id": "60e61022cad240ada4fc3db9d345bf0b",
+        "dispatch_id": "803608d4b5b746a39ad18e8506d99648",
+        "input_commit": "b3fab249335c48359446a34797c24f1e",
+        "packet_sha256": "ac6d3eb14d4802a2c2b34b7b3206c49fd073252a5951e3e6a97ca53f4149066c",
+        "project": "pam-d-7ba1483dc0",
+        "reservation_id": "b0edfd509c114a598908e9491a3e5279",
+        "schema": 1,
+        "spec_commit": "1027367e64cc45eaa51ce6e1524119a7",
+        "tenant": "synthetic"
+      },
+      "reservations": 1,
+      "state": "completed"
+    }
+  },
   "pod_replacement": {
     "binding": {
       "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
