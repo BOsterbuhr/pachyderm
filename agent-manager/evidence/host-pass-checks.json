@@ -1,0 +1,48 @@
+{
+  "decision": "PASS",
+  "margin_m": 100,
+  "model_provenance": "unverified",
+  "native_readback": {
+    "job_times": [
+      {
+        "job": "253eca2077ce4651b182041244de7339",
+        "job_finished_utc": "2026-12-26T14:03:28.363270635Z",
+        "job_started_utc": "2026-12-26T14:03:27.546532426Z"
+      }
+    ],
+    "jobs": 1,
+    "matched": true,
+    "pipeline_version": 1,
+    "project": "pam-tree-0fe9198965",
+    "reports": 1,
+    "session_revoked": true,
+    "spec_commit": "da900ca49f0f46ff8d301bf9cff9ecbe",
+    "status": "verified",
+    "stopped": true,
+    "target_effect": "unknown"
+  },
+  "observer": {
+    "after_4": 4,
+    "agents": 2,
+    "console": "observer-8.html",
+    "events": 8,
+    "file_roles": [],
+    "files": 2,
+    "foreign_denied": true,
+    "jobs": 1,
+    "profile": "peer",
+    "project": "pam-tree-0fe9198965",
+    "raw_report_denied": [
+      "pfs",
+      "s3"
+    ],
+    "revoked_denied": true,
+    "role": "projectViewer",
+    "version": 8
+  },
+  "project": "pam-tree-0fe9198965",
+  "proposals": "operator host session",
+  "quota_free_m": 600,
+  "resumed_after_turn": 4,
+  "schema": 1
+}

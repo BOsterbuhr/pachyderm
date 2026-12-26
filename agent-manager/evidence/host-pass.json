@@ -1,0 +1,266 @@
+{
+  "agents": [
+    {
+      "depth": 0,
+      "id": "a1",
+      "name": "Coordinator",
+      "parent_id": null,
+      "result": "PASS for capacity. Adding two replicas needs 500m and leaves 100m of the 600m available. The job output points to the recovered report. No deployment was attempted.",
+      "sandbox_deleted": true,
+      "sandbox_id": "3808d492-c49b-445e-8c98-77c40b9a10ad",
+      "status": "completed",
+      "task": "Review synthetic CHG-1842 for stage-01/shop/cart from 3 to 5 replicas, 250m CPU each, 600m free. Delegate a capacity check, publish the review, verify review-notes and report HOLD or PASS. No deployment."
+    },
+    {
+      "depth": 1,
+      "id": "a2",
+      "name": "Capacity",
+      "parent_id": "a1",
+      "result": "PASS. Two added replicas require 500m of the 600m free. The synthetic quota leaves 100m available.",
+      "sandbox_deleted": true,
+      "sandbox_id": "89bd901d-ea3c-40ca-862c-f5e03c71fff1",
+      "status": "completed",
+      "task": "Review a change from three replicas to five at 250m each with 600m available. State the CPU margin and quota decision."
+    }
+  ],
+  "artifacts": [
+    {
+      "agent_id": "a1",
+      "commit": "a76ef0790ae7471b8bfb97cacbca5169",
+      "content": "# CHG-1842 capacity review\n\nPASS. The proposed increase from 3 to 5 cart replicas requires 500m CPU. The simulated 600m free covers this request with 100m remaining. No deployment was attempted.",
+      "digest": "0e8160c736c0c89d06103c906878ff8150ea9505a0045079b5219bb868df284c",
+      "id": "a76ef0790ae7471b8bfb97cacbca5169",
+      "path": "/report.md",
+      "project": "pam-tree-0fe9198965",
+      "repo": "evidence-a1"
+    },
+    {
+      "agent_id": "a1",
+      "commit": "253eca2077ce4651b182041244de7339",
+      "content": "{\"actor\":\"a1\",\"lines\":3,\"repo\":\"evidence-a1\",\"run_id\":\"4bba4c8f-68be-4df9-a6a4-57afd683d86f\",\"schema\":1,\"sha256\":\"0e8160c736c0c89d06103c906878ff8150ea9505a0045079b5219bb868df284c\",\"source_commit\":\"a76ef0790ae7471b8bfb97cacbca5169\",\"turn\":5,\"words\":31}",
+      "digest": "da33026f3a20fc3a291b432f8ad6293e9a6bfb22039bb796f5566f6c6f8297dd",
+      "id": "253eca2077ce4651b182041244de7339",
+      "path": "/task.json",
+      "project": "pam-tree-0fe9198965",
+      "repo": "review-notes"
+    }
+  ],
+  "events": [
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:00:38.336320+00:00",
+      "detail": "Check the proposed scale request independently before recording the review.",
+      "kind": "spawn",
+      "seq": 1,
+      "summary": "Delegated to Capacity",
+      "tool": "spawn_agent"
+    },
+    {
+      "agent_id": "a2",
+      "at": "2026-12-26T14:01:04.352233+00:00",
+      "detail": "The additional replicas fit within the recorded quota.",
+      "kind": "complete",
+      "seq": 2,
+      "summary": "Completed Capacity",
+      "tool": "complete"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:01:27.809401+00:00",
+      "detail": "Check that Capacity completed and compare its figures with the requested replicas.",
+      "kind": "decision",
+      "seq": 3,
+      "summary": "Inspected Capacity",
+      "tool": "inspect_agent"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:02:11.422043+00:00",
+      "detail": "Record the CPU margin and limit the conclusion to the quota check.",
+      "kind": "pfs",
+      "seq": 4,
+      "summary": "Published evidence-a1 at a76ef0790ae7471b8bfb97cacbca5169",
+      "tool": "pfs_put"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:03:29.592982+00:00",
+      "detail": "Run the pipeline once against the existing report recovered after restart.",
+      "kind": "pps",
+      "seq": 5,
+      "summary": "Verified review-notes job 253eca2077ce4651b182041244de7339 for a76ef0790ae7471b8bfb97cacbca5169",
+      "tool": "pps_run"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:03:51.203262+00:00",
+      "detail": "Verify the job completed for the original report and inspect the output reference.",
+      "kind": "pps",
+      "seq": 6,
+      "summary": "Checked job 253eca2077ce4651b182041244de7339",
+      "tool": "pps_inspect"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:04:21.351284+00:00",
+      "detail": "Match the processed packet to the report recovered across the interrupted session.",
+      "kind": "pfs",
+      "seq": 7,
+      "summary": "Read review-notes at 253eca2077ce4651b182041244de7339",
+      "tool": "pfs_get"
+    },
+    {
+      "agent_id": "a1",
+      "at": "2026-12-26T14:04:47.246885+00:00",
+      "detail": "Record the quota finding after matching the job output to its original input.",
+      "kind": "complete",
+      "seq": 8,
+      "summary": "Completed Coordinator",
+      "tool": "complete"
+    }
+  ],
+  "goal": "Review synthetic CHG-1842 for stage-01/shop/cart from 3 to 5 replicas, 250m CPU each, 600m free. Delegate a capacity check, publish the review, verify review-notes and report HOLD or PASS. No deployment.",
+  "jobs": [
+    {
+      "agent_id": "a1",
+      "data_processed": 1,
+      "data_total": 1,
+      "id": "253eca2077ce4651b182041244de7339",
+      "image": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+      "input_commit": "253eca2077ce4651b182041244de7339",
+      "output_commit": "253eca2077ce4651b182041244de7339",
+      "pipeline": "review-notes",
+      "pipeline_version": 1,
+      "project": "pam-tree-0fe9198965",
+      "sha256": "da33026f3a20fc3a291b432f8ad6293e9a6bfb22039bb796f5566f6c6f8297dd",
+      "source_commit": "a76ef0790ae7471b8bfb97cacbca5169",
+      "spec_commit": "da900ca49f0f46ff8d301bf9cff9ecbe",
+      "status": "success"
+    }
+  ],
+  "mode": "live-pilot",
+  "project": "pam-tree-0fe9198965",
+  "run_id": "4bba4c8f-68be-4df9-a6a4-57afd683d86f",
+  "sandbox_receipts": [
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-81112efae64641b",
+      "sandbox_id": "5ce61f18-7448-42b7-9a3f-0083e878f865",
+      "seq": 1,
+      "step_sha256": "a8965d25f4d0fa941088330f4fe4cbd95088a026cb22d269bacb721da5db4e99",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a2",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-b47a9eba15e94f6",
+      "sandbox_id": "89bd901d-ea3c-40ca-862c-f5e03c71fff1",
+      "seq": 2,
+      "step_sha256": "3edcdd80a9a5260b00513dcef2e93ff99cfb67eb09b35db4bf3904e38dd5629d",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-e45a7ccc0c7d43a",
+      "sandbox_id": "64c2ab74-6963-4e24-b052-d4d92c493a94",
+      "seq": 3,
+      "step_sha256": "29235e9b85af08f1d67d88f26eb9918218bed2f270e527137ad673f7cbdd3db4",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-dbd63f08096640c",
+      "sandbox_id": "cb0e0b65-dcfa-4d40-b395-9d7dbf120666",
+      "seq": 4,
+      "step_sha256": "ab90161675a1915b879669a995b1eeedc7874f5a750fff5df001e2c863fbb901",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-d5ca851a4e324fa",
+      "sandbox_id": "2f1ce66d-5be7-474b-aaec-ae4a9941a852",
+      "seq": 5,
+      "step_sha256": "12d109d146ef76be20b9b545cbb6561af39aaf0047b71ed72c77a9460c40e217",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-8c3c57dd18bc452",
+      "sandbox_id": "95ed03e0-a541-4298-b4f2-87fe140b999d",
+      "seq": 6,
+      "step_sha256": "5c42688c34ebc2aa94e64c2861b0f822717b1c42c6b1a66302efb4611e8eeee9",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-f813b8e412bf4ce",
+      "sandbox_id": "02c26451-f79d-4fa7-aab9-47ae76a17dc4",
+      "seq": 7,
+      "step_sha256": "a6d9f6d2a0ebf758adcd4ed47f1a48109835b792071ab02bd8229311317bb964",
+      "version": "0.1.10",
+      "workspace": "default"
+    },
+    {
+      "agent_id": "a1",
+      "deleted": true,
+      "driver": "vm",
+      "gateway": "pam-vm",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+      "revision": 1,
+      "sandbox": "pam-659587fa7713427",
+      "sandbox_id": "3808d492-c49b-445e-8c98-77c40b9a10ad",
+      "seq": 8,
+      "step_sha256": "37cb89410fcab63d148c2f8b206109ec295aa050417fff3924589c0fce1ad99e",
+      "version": "0.1.10",
+      "workspace": "default"
+    }
+  ]
+}
