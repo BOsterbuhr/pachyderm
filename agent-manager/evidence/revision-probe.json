@@ -1,0 +1,47 @@
+{
+  "empty_bootstrap": true,
+  "historical_match": true,
+  "image": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+  "jobs": [
+    {
+      "data_processed": 1,
+      "data_total": 1,
+      "input_commit": "79f28e740c73427fa4729f7a8c1f4227",
+      "job": "79f28e740c73427fa4729f7a8c1f4227",
+      "output_commit": "79f28e740c73427fa4729f7a8c1f4227",
+      "pipeline_version": 1,
+      "sha256": "f028ea0dcb1191ee44f5a89173421543b53003f9a40d6824eaaf63714db33b40",
+      "spec_commit": "ee42812cd40644c4aac4cc6838bb807b",
+      "spec_sha256": "90b40137366e49837f27d1baca8db54207b3b5ecd740d5d2d90983c9a0bd8960"
+    },
+    {
+      "data_processed": 1,
+      "data_total": 1,
+      "input_commit": "fae170a7eaf94fa9b6a826ec17d580d4",
+      "job": "fae170a7eaf94fa9b6a826ec17d580d4",
+      "output_commit": "fae170a7eaf94fa9b6a826ec17d580d4",
+      "pipeline_version": 2,
+      "sha256": "3307f8f08be2b46f4fbf43fd2f21941060ccc9e5801ecb3059954592fad0fec0",
+      "spec_commit": "e0430523de30403d83a11d56cd572874",
+      "spec_sha256": "a454c8d4d520024aca8eaac9c47a7837ea6ad03b10b41b64a2ed3c7cc63a6797"
+    }
+  ],
+  "pipeline": "review-notes",
+  "project": "pam-tree-7e7d8e8838",
+  "reader_update_denied": true,
+  "sessions_revoked": true,
+  "status": "verified",
+  "stopped": true,
+  "target_effect": "unknown",
+  "upgrade_job": {
+    "data_processed": 1,
+    "data_total": 1,
+    "input_commit": "79f28e740c73427fa4729f7a8c1f4227",
+    "job": "e0430523de30403d83a11d56cd572874",
+    "output_commit": "e0430523de30403d83a11d56cd572874",
+    "pipeline_version": 2,
+    "sha256": "f028ea0dcb1191ee44f5a89173421543b53003f9a40d6824eaaf63714db33b40",
+    "spec_commit": "e0430523de30403d83a11d56cd572874",
+    "spec_sha256": "a454c8d4d520024aca8eaac9c47a7837ea6ad03b10b41b64a2ed3c7cc63a6797"
+  }
+}

@@ -2,6 +2,8 @@
 
 Use the [prepared authenticated installation](native-auth.md) on the trusted Docker Desktop workstation. Verify the dedicated context, namespace, release, local 2.12.2 binaries and exclusive gRPC forward to `127.0.0.1:30650`. The probe requires the private operator runtime, the pinned BusyBox image and the `desktop-worker` node. Confirm the pilot pause and resume checks support stopped version 2 workers before running this probe.
 
+The [recorded local exercise](../evidence/revision-probe.json) passed. Both explicit packets produced distinct digests. In addition to an empty bootstrap, the upgrade itself created a version 2 job using the previous input. Its output matched version 1. The two job histories remained readable after the version 2 worker reached zero replicas. Only the description changed. This does not test a change in executable code or a migration during a running job.
+
 ## Run once
 
 Set `RUNTIME` to the absolute private pilot directory. From the standalone repository root generate a fresh name and let the probe create it. Do not run other workloads or change grants in this project.
