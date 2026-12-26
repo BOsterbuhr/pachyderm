@@ -3,7 +3,9 @@ package testing_test
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -27,13 +29,36 @@ func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
 	if os.Getenv("PAM_ISOLATED_AUTH_TEST") != "1" {
 		t.Skip("requires isolated disposable Postgres")
 	}
+	// Check isolation before starting realenv, which immediately migrates
+	// the selected database. A fresh run ID avoids shared development DBs.
+	id := os.Getenv("PAM_AUTH_RUN_ID")
+	if !regexp.MustCompile("^[0-9a-f]{32}$").MatchString(id) {
+		t.Fatal("expected a fresh 32-hex PAM_AUTH_RUN_ID")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal("cannot verify network isolation")
+	}
+	loopback := false
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		if iface.Flags&net.FlagLoopback == 0 {
+			t.Fatal("isolated auth tests require loopback networking only")
+		}
+		loopback = true
+	}
+	if !loopback {
+		t.Fatal("isolated auth tests require an active loopback interface")
+	}
 	// Keep realenv's diagnostic log in the private test directory.
 	t.Setenv("TMPDIR", t.TempDir())
 	env := realenv.NewRealEnv(pctx.TestContext(t), t, func(c *pachconfig.Configuration) {
 		c.PostgresHost, c.PGBouncerHost = "127.0.0.1", "127.0.0.1"
 		c.PostgresPort, c.PGBouncerPort = 5432, 5432
 		c.PostgresUser, c.PostgresPassword = "postgres", ""
-		c.PostgresDBName, c.IdentityServerDatabase = "pamtest", "pamidentity"
+		c.PostgresDBName, c.IdentityServerDatabase = "pamtest_"+id, "pamidentity_"+id
 		c.PFSRestrictMetadata = true
 	})
 	root := env.PachClient
