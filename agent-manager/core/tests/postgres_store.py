@@ -121,6 +121,21 @@ def bridge_trial():
     print("registration bridge verified")
 
 
+def local_suspension_checks():
+    """Run both offline ledgers from the same committed archive as the SQL trial."""
+    import unittest
+
+    tests = Path(__file__).resolve().parents[2] / "harness" / "tests"
+    suite = unittest.TestSuite()
+    for name in ("test_grant_suspension", "test_suspended_gateway", "test_postgres_suspension"):
+        group = unittest.TestLoader().discover(str(tests), pattern=name + ".py")
+        require(group.countTestCases() > 0)
+        suite.addTest(group)
+    result = unittest.TextTestRunner(verbosity=0).run(suite)
+    require(result.wasSuccessful() and not result.skipped and not result.expectedFailures)
+    print(f"manager local suspension checks verified ({result.testsRun})")
+
+
 def run():
     require(len(sys.argv) == 1 and os.geteuid() != 0)
     info = SHARE.lstat()
@@ -207,7 +222,11 @@ def run():
     control_trial(session)
     from suspension_adapter import exercise as adapter_trial
     from suspension_races import run as suspension_trial
+    from suspension_crash import exercise as crash_trial
+    from suspension_snapshot import exercise as snapshot_trial
     adapter_trial(session)
+    snapshot_trial(session)
+    crash_trial(session)
     suspension_trial(session, PostgresStore("alpha", "pam-suspend", lambda: session("tenant_a")))
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
@@ -215,6 +234,7 @@ def run():
     refused("refused", PostgresStore, "alpha", PROJECT, lambda: session("tenant_a"))
     (SHARE / "rejected").touch(exist_ok=False)
     print("manager PostgreSQL adapter verified")
+    local_suspension_checks()
 
 
 if __name__ == "__main__":
