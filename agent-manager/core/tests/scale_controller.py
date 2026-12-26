@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from pach_harness.grants import Principal as Actor, Scale
 from pach_harness.native_identity import Principal
-from pach_harness.postgres_scale import PostgresScale
+from pach_harness.postgres_scale import PostgresScale, ReconciliationRequired
 from pach_harness.postgres_store import PostgresStore, StoreError
 from pach_harness.postgres_suspension import Outstanding, PostgresSuspension
 from pach_harness.run_control import ControlError
@@ -30,7 +30,7 @@ def exercise(connect):
         openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "key")
         openssl("pkey", "-in", "key", "-pubout", "-out", "key.pub")
         _trial(connect, Path(tmp) / "key.pub", lambda raw: openssl("dgst", "-sha256", "-sign", "key", data=raw))
-    print("manager signed scale and lost reply verified")
+    print("manager signed scale and lost acknowledgements verified")
 
 
 def _trial(connect, public, sign):
@@ -40,8 +40,8 @@ def _trial(connect, public, sign):
     roles = {Actor("shop", "fixture", role): role for role in ("requester", "approver", "writer")}
     requester, reviewer, writer = roles
 
-    def host(user=manager):
-        store = PostgresStore(user.tenant, user.project, lambda: connect("tenant_shop"))
+    def host(user=manager, connection=None):
+        store = PostgresStore(user.tenant, user.project, connection or (lambda: connect("tenant_shop")))
         return PostgresScale(PostgresSuspension(store), ScaleVerifier(public, "approver", roles))
 
     primary, other = host(), host(peer)
@@ -128,7 +128,29 @@ def _trial(connect, public, sign):
         observations.append(remote.suspend(manager, root))
         raise TimeoutError
 
-    result = host().simulate(manager, writer, delivery, *proof, Scale(), route=replace(route, send_once=lost))
+    # Drop only the sender's first commit acknowledgement after the callback.
+    # The real commit returns before the synthetic disconnect is raised.
+    dropped = []
+
+    class Connection:
+        def __init__(self):
+            self.connection = connect("tenant_shop")
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def commit(self):
+            self.connection.commit()
+            if sends and not dropped:
+                dropped.append(delivery)
+                raise ConnectionError("synthetic commit acknowledgement loss")
+
+    sender = host(connection=Connection)
+    with check.assertRaises(ReconciliationRequired) as lost_commit:
+        sender.simulate(manager, writer, delivery, *proof, Scale(), route=replace(route, send_once=lost))
+    check.assertEqual(lost_commit.exception.delivery_id, delivery)
+    check.assertEqual(dropped, [delivery])
+    result = host().tree.store.inspect(delivery)
     check.assertEqual((result.state, result.receipt_sha256), ("unknown", None))
     check.assertEqual(sends, [ScalePatch(delivery.hex, (
         b'[{"op":"test","path":"/metadata/uid","value":"U1"},'
@@ -145,8 +167,9 @@ def _trial(connect, public, sign):
     for user, run in ((manager, leaf), (manager, sibling), (peer, foreign)):
         with check.assertRaisesRegex(StoreError, "^conflict$"):
             host(user).authorize(user, *fresh(run, user))
-    with check.assertRaisesRegex(StoreError, "^conflict$"):
+    with check.assertRaises(ReconciliationRequired) as caught:
         host().simulate(manager, writer, delivery, *proof, Scale(), route=route)
+    check.assertEqual(caught.exception.delivery_id, delivery)
     check.assertEqual(host().tree.store.search("held"), [result])
     check.assertFalse(host().tree.store.search("pending"))
     check.assertFalse(other.tree.store.search("pending"))

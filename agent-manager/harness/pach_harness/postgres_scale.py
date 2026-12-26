@@ -13,6 +13,14 @@ from .scale_approval import ScaleVerifier, parse_approval
 from .stage_gateway import SimulatedRoute, _check_route, _send_scale
 
 
+class ReconciliationRequired(StoreError):
+    """Inspect this original delivery before any further decision."""
+
+    def __init__(self, delivery_id: UUID):
+        super().__init__("reconciliation_required")
+        self.delivery_id = delivery_id
+
+
 @dataclass(frozen=True)
 class PostgresScale:
     """Verify signed bytes before admission and again at dispatch."""
@@ -73,6 +81,8 @@ class PostgresScale:
         rejected = not _exact(submitted)
         with self.tree.store._transaction() as cur:
             item = self._match(cur, delivery_id, approval, digest)
+            if item.state in ("in_flight", "unknown"):
+                raise ReconciliationRequired(delivery_id)
             _require(item.state in ("queued", "leased"), "conflict")
             if rejected:
                 cur.execute("SELECT pam.scale_reject(%s::uuid,%s::pam.sha256)", (delivery_id, digest))
@@ -81,7 +91,11 @@ class PostgresScale:
         if rejected:
             raise StoreError("denied")
 
+        begun = False
+
         def attempt(started):
+            nonlocal begun
+            begun = True
             # PostgresStore calls this only after begin_attempt commits.
             # A lost reply or failed final check preserves uncertainty.
             _require(started.delivery_id == delivery_id and started.run_id == item.run_id
@@ -94,4 +108,14 @@ class PostgresScale:
             # Independent evidence is required even for a 200 response.
             return None
 
-        return self.tree.store.dispatch(delivery_id, uuid4(), attempt)
+        try:
+            result = self.tree.store.dispatch(delivery_id, uuid4(), attempt)
+            _require(result.delivery_id == delivery_id and result.state == "unknown"
+                     and result.receipt_sha256 is None, "unavailable")
+            return result
+        except StoreError as error:
+            # A lost commit reply can hide a durable begin. A refused finish
+            # can follow an actual send. Never invite a replacement attempt.
+            if begun or str(error) == "unavailable":
+                raise ReconciliationRequired(delivery_id) from None
+            raise
