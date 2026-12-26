@@ -43,6 +43,8 @@ class BrokerStepTests(unittest.TestCase):
         cluster.files["review-notes@" + commit] = ("/receipt.json", _encode(receipt))
         manager.side_effect = [{"receipt": receipt}, {"state": "released", "delivery_id": DELIVERY}]
         self.proof = client.verify_and_release()
+        self.claim_body = dict(binding=self.binding, reservation_id=receipt["reservation_id"],
+                               delivery_id=DELIVERY)
         self.claim = Mock(return_value={"delivery_id": DELIVERY, "claimed": True})
         self.shell = Mock()
 
@@ -58,7 +60,7 @@ class BrokerStepTests(unittest.TestCase):
         self.claim.side_effect = [dict(delivery_id=DELIVERY, claimed=value) for value in (True, False)]
         with patch.object(live_shell.time, "sleep"):
             outcome = execute(self.claim, shell, self.binding, self.proof)
-        self.claim.assert_called_once_with("claim", self.binding)
+        self.claim.assert_called_once_with("claim", self.claim_body)
         self.assertEqual(outcome, dict(delivery_id=DELIVERY, sandbox_id="opaque-1", deleted=True,
                                        policy_sha256=_sha(_encode(fake.policy)), result=EXPECTED))
         self.assertIsNone(fake.item)
@@ -91,8 +93,31 @@ class BrokerStepTests(unittest.TestCase):
                 reject(self.binding, {**self.proof, field: value})
         receipt = dict(self.proof["output"], tenant="other")
         reject(self.binding, dict(self.proof, output=receipt, sha256=_sha(_encode(receipt))))
+        receipt = dict(self.proof["output"], reservation_id="")
+        reject(self.binding, dict(self.proof, output=receipt, sha256=_sha(_encode(receipt))))
         self.claim.assert_not_called()
         self.shell.run.assert_not_called()
+
+    def test_manager_rejects_substituted_reservation_or_delivery_before_launch(self):
+        def bound_claim(action, body):
+            self.assertEqual(action, "claim")
+            if body != self.claim_body:
+                raise PachError("Claim does not match release")
+            return {"claimed": True, "delivery_id": DELIVERY}
+
+        other = "b" * 32
+        receipt = dict(self.proof["output"], reservation_id=other)
+        cases = {
+            "reservation_id": dict(self.proof, output=receipt, sha256=_sha(_encode(receipt))),
+            "delivery_id": dict(self.proof, delivery_id=other),
+        }
+        for field, proof in cases.items():
+            with self.subTest(field=field):
+                manager = Mock(side_effect=bound_claim)
+                with self.assertRaisesRegex(PachError, "Claim does not match release"):
+                    execute(manager, self.shell, self.binding, proof)
+                manager.assert_called_once_with("claim", {**self.claim_body, field: other})
+                self.shell.run.assert_not_called()
 
     def test_consistent_packet_and_receipt_for_the_wrong_task(self):
         packet = {key: self.binding[key] for key in

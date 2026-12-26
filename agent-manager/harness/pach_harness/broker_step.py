@@ -44,13 +44,15 @@ def _verify(binding, proof):
                   output_commit=commit, output_path="/receipt.json", output=receipt,
                   sha256=_sha(_encode(receipt)), delivery_id=delivery)
     _require(_encode(proof) == _encode(native), "Unexpected registration proof")
-    return expected, delivery
+    return expected, reservation, delivery
 
 
 def execute(manager, shell, binding, proof):
     """Consume one release. A failure after claim requires host reconciliation."""
-    verified, delivery = _verify(binding, proof)
-    claim = _object(manager("claim", verified))
+    verified, reservation, delivery = _verify(binding, proof)
+    # The manager must match both IDs against the release before consuming it.
+    body = dict(binding=verified, reservation_id=reservation, delivery_id=delivery)
+    claim = _object(manager("claim", body))
     _require(_encode(claim) == _encode(dict(delivery_id=delivery, claimed=True)),
              "Delivery is unconfirmed or already claimed")
 
