@@ -43,6 +43,7 @@ class RegistrationPach(LivePach):
                          pachctl=pachctl, node=node, timeout=timeout)
         self.manager = manager
         self._dispatch = None
+        self._recovery_state = None
 
     def _transform(self):
         worker = Path(__file__).with_name("register_worker.py").read_text(encoding="utf-8")
@@ -91,11 +92,17 @@ class RegistrationPach(LivePach):
     def publish(self, packet):
         raise PachError("Submit the host task through submit()")
 
+    def _inspect(self, request):
+        state = self.manager("inspect", request)
+        if self._recovery_state is not None:
+            _require(_encode(state) == self._recovery_state, "Expected one unclaimed release")
+        return state
+
     def _output(self, commit, binding):
         request = self.dispatch
         _require(request["input_commit"] == commit and request["packet_sha256"] == binding[1],
                  "Unbound input")
-        receipt = self.manager("inspect", request).get("receipt")
+        receipt = self._inspect(request).get("receipt")
         _require(isinstance(receipt, dict), "No reservation")
         expected = _encode(dict(request, reservation_id=_id(receipt.get("reservation_id"))))
         _require(_encode(receipt) == expected, "Mismatched reservation")
@@ -105,9 +112,43 @@ class RegistrationPach(LivePach):
         with self._lock:
             request = self.dispatch
             commit = request["input_commit"]
-            _require(self._revision() == request["spec_commit"], "Revision changed")
+            revision = self._revision(allow_stopped=self._recovery_state is not None)
+            _require(revision == request["spec_commit"], "Revision changed")
             self._read("tasks", commit, "/task.json", self._bindings["tasks", commit])
             proof = self.wait(commit)
             result = self.manager("release", dict(binding=request, receipt=proof["output"]))
             _require(result.get("state") == "released", "Release unconfirmed")
             return dict(proof, delivery_id=_id(result.get("delivery_id")))
+
+    def recover_release(self, binding, packet, proof):
+        """Recheck a saved release on a fresh host, without submitting or claiming work."""
+        from .broker_step import _verify
+
+        with self._lock:
+            _require(self._spec_id is None and self._dispatch is None and self._recovery_state is None
+                     and not self._bindings and not self._blocked, "Recovery requires a fresh client")
+            try:
+                request, reservation, _ = _verify(binding, proof)
+                _require(request["project"] == self.project, "Wrong recovery project")
+                expected = _encode(proof)
+                # _verify reconstructs the canonical packet and pins its digest to TASK.
+                raw = _encode(packet)
+                _require(_sha(raw) == request["packet_sha256"], "Wrong recovery packet")
+                self._recovery_state = _encode(dict(
+                    state="released", reservations=1, deliveries=1, claims=0,
+                    receipt=dict(request, reservation_id=reservation)))
+                self._inspect(request)
+                self._spec_id = request["spec_commit"]
+                self._dispatch = request
+                self._bindings["tasks", request["input_commit"]] = (len(raw), request["packet_sha256"])
+                verified = self.verify_and_release()
+                _require(_encode(verified) == expected, "Release changed during recovery")
+                self._inspect(request)
+                return verified
+            finally:
+                # Never leave a partially reconstructed binding available for another operation.
+                self._recovery_state = None
+                self._blocked.add("tasks")
+                self._dispatch = None
+                self._bindings.clear()
+                self._spec_id = None

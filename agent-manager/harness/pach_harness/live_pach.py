@@ -166,12 +166,14 @@ class LivePach:
         # In 2.12 the optional branch is client metadata. Repo includes project + type.
         return {"id": _object(ref).get("id"), "repo": ref.get("repo")}
 
-    def _revision(self):
+    def _revision(self, *, allow_stopped=False):
         info = _json(self._cmd("inspect", "pipeline", _PIPELINE, "--raw"))
         spec = self._identity(info.get("spec_commit"))
         revision = _id(spec["id"])
+        stopped = info.get("stopped", False)
         _require(info.get("version") == "1" and info.get("pipeline") == self._pipeline
-                 and info.get("type") == "PIPELINE_TYPE_TRANSFORM" and not info.get("stopped")
+                 and info.get("type") == "PIPELINE_TYPE_TRANSFORM"
+                 and (stopped is False or (allow_stopped and stopped is True))
                  and spec == self._ref(_PIPELINE, revision, "spec"), "Unexpected pipeline identity")
         # Dry run and effective_spec_json use lowerCamelCase. inspect --raw uses proto field names.
         _require(_json(info.get("effective_spec_json", "")) == self._spec, "Pipeline defaults changed")

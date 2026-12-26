@@ -1,9 +1,10 @@
 """Checks for release at the trusted host and the native job boundary."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
+from pach_harness.broker_step import TASK
 from pach_harness.dispatch_pach import RegistrationPach
-from pach_harness.live_pach import PachError, _encode
+from pach_harness.live_pach import PachError, _encode, _json
 
 if __package__:
     from .test_live_pach import Cluster, PROJECT
@@ -32,8 +33,8 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(body["receipt"], self.receipt)
         return {"state": "released", "delivery_id": "f"*32}
 
-    def submit(self):
-        commit = self.client.submit(b"synthetic", lambda *args: self.history.append("saved"))
+    def submit(self, task=b"synthetic"):
+        commit = self.client.submit(task, lambda *args: self.history.append("saved"))
         self.assertEqual(self.history, ["saved", "bind"])
         self.cluster.job_changes["details"] = {
             "input": {"pfs": dict(project=PROJECT, repo="tasks", repo_type="user", name="tasks",
@@ -42,6 +43,118 @@ class DispatchTests(unittest.TestCase):
         }
         self.cluster.files["review-notes@" + commit] = ("/receipt.json", _encode(self.receipt))
         return commit
+
+    def released(self):
+        commit = self.submit(TASK)
+        binding = self.client.dispatch
+        packet = _json(self.cluster.files["tasks@" + commit][1])
+        proof = self.client.verify_and_release()
+        self.state = dict(state="released", reservations=1, deliveries=1, claims=0,
+                          receipt=proof["output"])
+        self.reply = dict(state="released", delivery_id=proof["delivery_id"])
+        self.cluster.commands.clear()
+        return binding, packet, proof
+
+    def fresh_client(self, project=PROJECT, replies=None):
+        if replies is None:
+            replies = [self.state, self.state, self.reply, self.state]
+        client = RegistrationPach(project=project, manager=Mock(side_effect=replies), pachctl="pachctl")
+        client._cmd = self.cluster
+        return client
+
+    def test_recover_rereads_existing_job_and_delivery_without_writes_or_claim(self):
+        binding, packet, proof = self.released()
+        client = self.fresh_client()
+        self.assertEqual(client.recover_release(binding, packet, proof), proof)
+        inspect = call("inspect", binding)
+        release = call("release", dict(binding=binding, receipt=proof["output"]))
+        self.assertEqual(client.manager.call_args_list, [inspect, inspect, release, inspect])
+        read = [("wait", "commit"), ("list", "file"), ("get", "file")]
+        self.assertEqual(self.cluster.commands,
+                         [("inspect", "pipeline"), *read, ("wait", "job"), *read])
+        for used in (self.client, client):
+            with self.assertRaises(PachError):
+                used.recover_release(binding, packet, proof)
+        with self.assertRaises(PachError):
+            client.submit(TASK, lambda *args: None)
+
+    def test_stopped_pipeline_only_permitted_on_recovery_without_revision_drift(self):
+        material = self.released()
+
+        def stopped(*args, **kwargs):
+            raw = self.cluster(*args, **kwargs)
+            if args[:2] == ("inspect", "pipeline"):
+                return _encode(dict(_json(raw), stopped=True))
+            return raw
+
+        self.client._cmd = stopped
+        with self.assertRaises(PachError):
+            self.client.verify_and_release()
+        client = self.fresh_client()
+        client._cmd = stopped
+        self.assertEqual(client.recover_release(*material), material[2])
+        self.assertNotIn(("start", "pipeline"), self.cluster.commands)
+        self.cluster.spec["outputBranch"] = "other"
+        client = self.fresh_client()
+        client._cmd = stopped
+        with self.assertRaises(PachError):
+            client.recover_release(*material)
+        client.manager.assert_called_once_with("inspect", material[0])
+
+    def test_recovery_rejects_invalid_local_material_before_contact(self):
+        binding, packet, proof = self.released()
+        for changes in ({"binding": dict(binding, schema=True)},
+                        {"packet": dict(packet, schema=True)}, {"packet": None},
+                        {"proof": dict(proof, data_processed=True)}, {"proof": {}},
+                        {"project": "pam-other"}):
+            with self.subTest(changes=list(changes)):
+                client = self.fresh_client(project=changes.get("project", PROJECT))
+                with self.assertRaises(PachError):
+                    client.recover_release(changes.get("binding", binding),
+                                           changes.get("packet", packet), changes.get("proof", proof))
+                client.manager.assert_not_called()
+        self.assertEqual(self.cluster.commands, [])
+
+    def test_recovery_requires_exact_unclaimed_release(self):
+        material = self.released()
+        for state in ({}, dict(self.state, state="reserved"), dict(self.state, claims=False),
+                      dict(self.state, claims=1), dict(self.state, deliveries=0),
+                      dict(self.state, extra=True), dict(self.state, receipt=None),
+                      dict(self.state, receipt=dict(self.receipt, reservation_id="b" * 32))):
+            with self.subTest(state=state):
+                client = self.fresh_client(replies=[state])
+                with self.assertRaises(PachError):
+                    client.recover_release(*material)
+                client.manager.assert_called_once_with("inspect", material[0])
+        self.assertEqual(self.cluster.commands, [])
+
+    def test_recovery_refuses_racing_claim_or_changed_delivery(self):
+        material = self.released()
+        claimed = dict(self.state, state="claimed", claims=1)
+        for replies in ([self.state, claimed],
+                        [self.state, self.state, dict(self.reply, delivery_id="b" * 32)],
+                        [self.state, self.state, self.reply, claimed]):
+            client = self.fresh_client(replies=replies)
+            with self.assertRaises(PachError):
+                client.recover_release(*material)
+            self.assertEqual(client.manager.call_count, len(replies))
+            with self.assertRaises(PachError):
+                client.recover_release(*material)
+            with self.assertRaises(PachError):
+                client.verify_and_release()
+
+    def test_recovery_rechecks_native_evidence_before_confirming_release(self):
+        material = self.released()
+        commit = material[0]["input_commit"]
+        for source, corruption in (
+                (self.cluster.files, {"tasks@" + commit: ("/task.json", b"{}")}),
+                (self.cluster.files, {"review-notes@" + commit: ("/receipt.json", b"{}")}),
+                (self.cluster.job_changes, {"data_failed": "1"}),
+                (self.cluster.output_changes, {"direct_provenance": []})):
+            client = self.fresh_client()
+            with patch.dict(source, corruption), self.assertRaises(PachError):
+                client.recover_release(*material)
+            self.assertTrue(all(c.args == ("inspect", material[0]) for c in client.manager.call_args_list))
 
     def test_release_after_verified_output_only(self):
         commit = self.submit()
