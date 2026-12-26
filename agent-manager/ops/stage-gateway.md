@@ -12,6 +12,9 @@ cd harness
 python3 -B -S -W error -m unittest discover -s tests -p test_stage_gateway.py -v
 ```
 
+The [six-run suspension exercise](suspension.md#local-gateway-exercise) also
+checks descendant holds and prevents a second dispatch after a missing reply.
+
 ## What the fixture enforces
 
 1. Only the `shop` tenant and `fixture` issuer are eligible. A missing route,

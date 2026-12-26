@@ -150,6 +150,12 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - The [four isolated tests](../ops/isolated-auth.md) passed at `23ebd2e584d4`. They include grant withdrawal during a wait and a separate compatibility check with restrictions disabled. The lead checked S3 responses and rebuilt the [image and CLI](../ops/baseline.md) at the same revision. The read-only check on the stock pilot stopped at the version gate.
 - Product retained the live deployment and recovery gates. Qualify cross-project workflows, long transfers, already issued file set handles, graph links and large inventories separately. Deployment, staging and production remain on hold.
 
+## Suspending a run tree
+
+- State engineering and QA reproduced both orders of a worker start racing with a hold on the manager database. A worker exited after its start committed. A new controller kept the attempt visible through expiry and resume without invoking another callback.
+- Action engineering tested a [six-run gateway simulation](../ops/suspension.md). The lead checked manager and project boundaries, stale approval epochs and release IDs. The [recorded run](../evidence/subtree-suspension.json) used separate PostgreSQL and SQLite exercises on one host.
+- B24 remains offline partial. Bind an independently verified approval to a stable target effect and coordinate suspension across hosts before considering any action pilot.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.

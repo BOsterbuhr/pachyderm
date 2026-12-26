@@ -1,0 +1,48 @@
+{
+  "ticket": "B24",
+  "check": "T08",
+  "status": "verified",
+  "scope": "Isolated PostgreSQL and separate local grant simulations on one Docker Desktop host",
+  "source": "2f469dd2f6f0503615a2d114b1e50036eebcb880",
+  "source_repository": "BOsterbuhr/pachyderm-agent-manager",
+  "inputs": {
+    "core/migrations": "fbc4b32aec8c26b1f09314fca2d0ece13551e894",
+    "core/tests": "ee1a170199636295b360f5d273fd3a9acaa0377c",
+    "harness/pach_harness": "9cddab84d3e10155794d7817df82064956dd5a3d",
+    "harness/tests": "f5aa756cec6d1b70868525238dcc0da6e3fa9f2a"
+  },
+  "database_image": "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+  "client_image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+  "runner": "core/tests/postgres-containers.py",
+  "markers": [
+    "registration bridge verified",
+    "PostgreSQL dispatch verified",
+    "manager dispatch import verified",
+    "PostgreSQL companion control verified",
+    "manager subtree adapter verified",
+    "manager stale suspension snapshot verified",
+    "manager worker death after durable begin verified",
+    "manager suspension races verified",
+    "manager PostgreSQL adapter verified",
+    "manager local suspension checks verified (23)",
+    "manager database verified"
+  ],
+  "scenarios": [
+    "Revoke queued and leased deliveries in the selected subtree only",
+    "Serialize worker start and suspension in both orders and roll back on conflict",
+    "Expire an abandoned in-flight lease without replay after worker exit",
+    "Reject delayed resume, stale snapshot and unused approvals from a prior epoch",
+    "Keep nested holds and unaffected sibling approvals",
+    "Verify zero stale sends and one fresh conditional patch on a six-run simulated gateway",
+    "Preserve unknown outcomes across controller restart and resume"
+  ],
+  "limitations": [
+    "Separate ledgers and synthetic principals",
+    "Approval issuance and external effect identity outside the manager trial",
+    "No multi-host recovery or live target audit"
+  ],
+  "live_cluster": false,
+  "external_actions": false,
+  "stage_authorized": false,
+  "production_authorized": false
+}

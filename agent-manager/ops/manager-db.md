@@ -4,6 +4,9 @@ B06 supplies a PostgreSQL database and a transactional outbox for the manager.
 The retained dispatch service uses SQLite. [Native PostgreSQL dispatch](postgres-pilot.md) runs separately with a fresh ledger. No existing pilot data has moved. Do
 not install these migrations on the Pachyderm PostgreSQL server.
 
+The [B24 suspension rehearsal](suspension.md) adds an optional extension for newly
+enrolled runs. Its worker exit and stale transaction checks use the Docker sidecar.
+
 ## Verify in isolation
 
 Use an unprivileged account, a private temporary filesystem and a matching
