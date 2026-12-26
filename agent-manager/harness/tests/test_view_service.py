@@ -283,6 +283,60 @@ poll().then(() => assert.strictEqual(document.body.textContent, "Review unavaila
 """
         subprocess.run(["node"], input=(setup + service._POLL + check).encode(), check=True, timeout=5)
 
+    @unittest.skipUnless(shutil.which("node"), "Node needed to test delayed authorization responses")
+    def test_rapid_tab_switches_cannot_restore_revoked_data(self):
+        setup = """
+const assert = require("assert");
+const requests = [], timers = new Map();
+const setTimeout = (fn, ms) => {timers.set(fn, ms); return fn;};
+const clearTimeout = fn => timers.delete(fn);
+const window = {addEventListener(name, fn){this[name]=fn;}};
+const document = {
+  hidden:false, body:{textContent:"private"},
+  documentElement:{replaceChildren(body){document.body = body;}},
+  createElement: () => ({}),
+  getElementById: () => ({textContent:'{"version":8,"run_id":"run"}'}),
+  addEventListener(name, fn){this[name]=fn;}
+};
+const fetch = (path, opts) => new Promise(resolve => requests.push({resolve, signal:opts.signal}));
+const update = {run_id:"run",version:8,after:8,next:8,events:[],target_effect:"unknown"};
+function visible(show){
+  document.hidden = !show;
+  document.visibilitychange();
+}
+const settle = () => new Promise(resolve=>setImmediate(resolve));
+"""
+        check = """
+(async () => {
+  const first = [...timers.keys()][0];
+  first();
+  let finish;
+  requests[0].resolve({ok:true, json:()=>new Promise(resolve=>{finish=resolve;})});
+  await settle();
+  visible(false); visible(true);
+  assert(requests[0].signal.aborted && document.body.hidden);
+  finish(update);
+  await settle();
+  assert(document.body.hidden);
+  visible(false); visible(true);
+  assert(requests[1].signal.aborted);
+  requests[2].resolve({ok:true,json:async()=>update});
+  await settle();
+  assert(!document.body.hidden);
+  visible(false); visible(true);
+  requests[3].resolve({ok:false});
+  await settle();
+  requests[1].resolve({ok:true,json:async()=>update});
+  await settle();
+  visible(false); visible(true); first();
+  assert.strictEqual(requests.length,4);
+  assert.strictEqual(timers.size,0);
+  assert.strictEqual(document.body.textContent,"Review unavailable. Reload to check access.");
+  assert(!document.body.hidden);
+})().catch(e => {console.error(e);process.exitCode=1;});
+"""
+        subprocess.run(["node"], input=(setup + service._POLL + check).encode(), check=True, timeout=5)
+
     def test_page_size_and_projection(self):
         rows = [dict(seq=n, summary="ok", secret="private") for n in range(1, 50)]
         response = json.loads(service._events(dict(run_id="run", version=49, events=rows), 0))

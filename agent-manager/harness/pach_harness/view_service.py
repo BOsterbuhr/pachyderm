@@ -68,39 +68,57 @@ get("decisions").addEventListener("change", syncFilters);
 _POLL = """
 (() => {
   const {version, run_id} = JSON.parse(document.getElementById("snapshot").textContent);
-  let timer, closed = false, active = false;
-  function clear() {
-    closed = true;
+  let timer, closed = false, active = null;
+  function cancel() {
     clearTimeout(timer);
+    active?.abort();
+    active = null;
+  }
+  function clear() {
+    if (closed) return;
+    closed = true;
+    cancel();
     document.documentElement.replaceChildren(document.createElement("body"));
     document.body.textContent = "Review unavailable. Reload to check access.";
   }
   async function poll() {
     if (closed || active || document.hidden) return;
-    active = true;
     clearTimeout(timer);
+    const request = new AbortController();
+    active = request;
+    const deadline = setTimeout(() => { if (active === request) clear(); }, 30000);
     try {
       const response = await fetch("/events?after=" + version, {
         credentials: "same-origin", cache: "no-store", redirect: "error",
-        signal: AbortSignal.timeout(30000)
+        signal: request.signal
       });
+      if (active !== request) return;
       if (!response.ok) throw new Error();
       const update = await response.json();
-      if (closed) return;
+      if (active !== request) return;
       if (update.run_id !== run_id || update.version !== version) {
         clear();
         location.reload();
         return;
       }
+      if (update.after !== version || update.next !== version || update.target_effect !== "unknown"
+          || !Array.isArray(update.events) || update.events.length) throw new Error();
       document.body.hidden = document.hidden;
       timer = setTimeout(poll, 15000);
-    } catch { clear(); }
-    finally { active = false; }
+    } catch {
+      if (active === request) clear();
+    } finally {
+      clearTimeout(deadline);
+      if (active === request) active = null;
+    }
   }
   window.addEventListener("pagehide", clear);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) document.body.hidden = true;
-    else poll();
+    if (closed) return;
+    if (document.hidden) {
+      document.body.hidden = true;
+      cancel();
+    } else poll();
   });
   document.body.hidden = document.hidden;
   timer = setTimeout(poll, 15000);
