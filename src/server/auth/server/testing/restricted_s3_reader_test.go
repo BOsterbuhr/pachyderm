@@ -222,9 +222,29 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		}
 		proveSession()
 		denied(session, pinned, http.StatusForbidden, "AccessDenied", "Access Denied")
+		createErr := caller.CreateRepo(project, "canary")
+		wantCreate := &auth.ErrNotAuthorized{
+			Subject: principal, Resource: client.NewProject(project).AuthResource(),
+			Required: []auth.Permission{auth.Permission_PROJECT_CREATE_REPO},
+		}
+		if !auth.IsErrNotAuthorized(createErr) || createErr.Error() != "failed to create repo: "+wantCreate.Error() {
+			t.Fatal("expected native observer repo creation denial")
+		}
+		repos, err := root.ListRepo()
+		check("check project inventory", err)
+		var names []string
+		for _, info := range repos {
+			if info.Repo.Project.Name == project {
+				names = append(names, info.Repo.Name)
+			}
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{allowed, sibling}) {
+			t.Fatal("unexpected target repository inventory")
+		}
 		const canary, payload = "/canary.txt", "synthetic canary\n"
 		branch := client.NewCommit(project, allowed, "master", "")
-		err := caller.PutFile(branch, canary, strings.NewReader(payload))
+		err = caller.PutFile(branch, canary, strings.NewReader(payload))
 		want := &auth.ErrNotAuthorized{
 			Subject: principal, Resource: branch.Repo.AuthResource(), Required: []auth.Permission{auth.Permission_REPO_WRITE},
 		}
@@ -260,9 +280,9 @@ func TestRestrictedS3FileReader(t *testing.T) {
 	const writerSubject = "robot:s3-writer"
 	writer := issue(writerSubject)
 	check("grant writer", root.ModifyRepoRoleBinding(root.Ctx(), project, allowed, writerSubject, []string{auth.RepoWriterRole}))
-	_, written := request(http.MethodPut, writer, target, replacement, http.StatusOK)
-	if written == second {
-		t.Fatal("writer did not advance branch")
+	reply, written := request(http.MethodPut, writer, target, replacement, http.StatusOK)
+	if len(reply) != 0 || written == second {
+		t.Fatal("unexpected writer response or unchanged branch")
 	}
 	checkHead(written, replacement)
 	request(http.MethodDelete, writer, target, "", http.StatusNoContent)
