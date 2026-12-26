@@ -72,15 +72,16 @@ case "$action" in
       pilotctl scale "deployment/$service" --replicas=1
       pilotctl rollout status "deployment/$service" --timeout=3m
     done
-    if pilotctl get rc/pam-live-03-review-notes-v1 --ignore-not-found -o name | grep -q 'pam-live-03'; then
-      pilotctl scale rc/pam-live-03-review-notes-v1 --replicas=1
-    fi
+    # PPS owns worker lifecycles. Never wake a stopped pipeline to inspect its evidence.
     ;;
   forward)
     pilotctl port-forward --address=127.0.0.1 svc/pachd 30650:30650
     ;;
+  forward-auth)
+    pilotctl port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600
+    ;;
   status)
     pilotctl get pods,pvc,rc
     ;;
-  *) echo "Choose pause, resume, forward or status" >&2; exit 2 ;;
+  *) echo "Choose pause, resume, forward, forward-auth or status" >&2; exit 2 ;;
 esac

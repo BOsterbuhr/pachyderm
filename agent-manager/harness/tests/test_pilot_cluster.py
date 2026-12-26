@@ -26,7 +26,7 @@ case "$1 $2" in
     [ "$3 $4" = '-o jsonpath={.spec.replicas}{":"}{.status.replicas}' ] || exit 12
     printf '%s' "$COUNTS"
     exit "$COUNT_STATUS" ;;
-  "scale "*|"rollout status") ;;
+  "scale "*|"rollout status"|"port-forward --address=127.0.0.1") ;;
   *) exit 13 ;;
 esac
 """
@@ -116,6 +116,15 @@ class PilotClusterTests(unittest.TestCase):
                 self.pause(LEGACY, controller(project))
         self.bind(PROJECT)
         self.pause(controller(PROJECT), controller(PROJECT).replace("-v1", "-v2"))
+
+    def test_authenticated_readback_only_needs_core_services(self):
+        for action in ("resume", "forward-auth"):
+            subprocess.run(["/bin/sh", SCRIPT, self.root, action], timeout=10, check=True,
+                           env=dict(ROOT=str(self.root), RELEASE="pam-e237-pilot"))
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertIn("scale deployment/pachd --replicas=1", calls)
+        self.assertFalse(any("review-notes" in cmd for cmd in calls))
+        self.assertEqual(calls[-1], "port-forward --address=127.0.0.1 svc/pachd 30650:30650 30600:30600")
 
     def test_release_guard_precedes_controller_reads(self):
         self.assertEqual(len(self.pause(LEGACY, release="other")), 1)
