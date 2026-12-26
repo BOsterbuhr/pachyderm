@@ -200,10 +200,14 @@ class ChildProbeTests(unittest.TestCase):
         self.assertEqual(sum(r["size"] for r in rows.values()), probe._LIMIT)
         for actor, row in rows.items():
             args = self.folder, self.options, None, self.robots["a1"], row["handle_id"]
-            self.assertEqual(probe.resolve(*args)[1], probe._REPORTS[actor])
+            with self.assertRaises(TypeError):
+                probe.resolve(*args, pipeline=False)
+            with self.assertRaises(probe.auth.Blocked):
+                probe.resolve(*args, file_reader=None, pipeline=False)
+            self.assertEqual(probe.resolve(*args, file_reader=False, pipeline=False)[1], probe._REPORTS[actor])
             self.client.files[row["repo"], row["commit"], row["path"]] = b"changed"
             with self.assertRaises(PachError):
-                probe.resolve(*args)
+                probe.resolve(*args, file_reader=False, pipeline=False)
 
     def test_recover_admission_from_private_bytes_and_independent_pin(self):
         folder = self.folder / self.client.project
@@ -215,7 +219,8 @@ class ChildProbeTests(unittest.TestCase):
         restored = probe._restore(folder, pin, self.robots["a1"])
         self.assertEqual(restored, self.options)
         self.assertEqual(probe.resolve(folder, restored, None, self.robots["a1"],
-                                       rows["a4"]["handle_id"])[1], probe._REPORTS["a4"])
+                                       rows["a4"]["handle_id"], file_reader=False, pipeline=False)[1],
+                         probe._REPORTS["a4"])
         with self.assertRaises(probe.auth.Blocked):
             probe._restore(folder, "0"*64, self.robots["a1"])
         with self.assertRaises(probe.auth.Blocked):

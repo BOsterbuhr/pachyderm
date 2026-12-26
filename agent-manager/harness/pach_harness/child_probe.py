@@ -159,8 +159,9 @@ def _restore(directory, pin, parent, *, file_reader=False):
     return dict(data, actors=actors)
 
 
-def resolve(directory, options, cli, parent, handle_id, *, file_reader=False, pipeline=False):
+def resolve(directory, options, cli, parent, handle_id, *, file_reader, pipeline):
     """On every lookup, require both local authority and fresh native access."""
+    _require(type(file_reader) is bool and type(pipeline) is bool, "invalid_reader_mode")
     ledger = ChildHandles(directory / "handles.db", **options)
     row = ledger.resolve(_identity(parent, "a1"), "a1", handle_id)
     client = _client(cli, parent)
