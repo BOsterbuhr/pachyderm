@@ -1,0 +1,72 @@
+{
+  "tickets": [
+    "B23",
+    "B24",
+    "B25",
+    "B26"
+  ],
+  "checks": [
+    "T06",
+    "T07",
+    "T08"
+  ],
+  "status": "verified",
+  "scope": "Isolated synthetic host and PostgreSQL rehearsal",
+  "source": "5b435a03f7d47707f4bc1ba6db2e191ca09a84e4",
+  "source_repository": "BOsterbuhr/pachyderm-agent-manager",
+  "inputs": {
+    "core/migrations": "a19e5a5a5b738686aea79d343f6d8f1931ac48a2",
+    "core/tests": "b84e27c41a55eb1bc58dcb37bfd0b008d499d353",
+    "harness/pach_harness": "8063d2badaee0723d5807bf2ccd61c6d5ee44546",
+    "harness/tests": "980c7aed763058f896aae6719d999f72c3fe97b7"
+  },
+  "database_image": "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+  "client_image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+  "runner": "core/tests/postgres-containers.py",
+  "markers": [
+    "registration bridge verified",
+    "PostgreSQL dispatch verified",
+    "manager dispatch import verified",
+    "PostgreSQL companion control verified",
+    "manager subtree adapter verified",
+    "manager stale suspension snapshot verified",
+    "manager worker death after durable begin verified",
+    "manager suspension races verified",
+    "manager PostgreSQL adapter verified",
+    "manager local suspension checks verified (23)",
+    "manager database verified",
+    "manager scale admission races verified",
+    "manager signed scale and lost acknowledgements verified",
+    "manager local scale checks verified (22)"
+  ],
+  "admission": {
+    "concurrent_projects": 2,
+    "winners": 1,
+    "expired_approval_started": false,
+    "generic_grant_upgraded": false
+  },
+  "signed_trial": {
+    "fixture": "CHG-1842",
+    "signer": "disposable local P-256",
+    "transport": "memory",
+    "calls_before_fresh_approval": 0,
+    "callback_count": 1,
+    "observed_start": "in_flight",
+    "reply": "simulated loss",
+    "commit_acknowledgement": "simulated loss after commit",
+    "client_error": "reconciliation_required",
+    "original_delivery_preserved": true,
+    "recovered_state": "unknown",
+    "replacement_admissions": 0,
+    "target_write_count": null
+  },
+  "limitations": [
+    "One host, shared synthetic tenant login and synthetic role map",
+    "No independent signer custody or target observation",
+    "No external settlement or multi-host recovery"
+  ],
+  "live_cluster": false,
+  "external_actions": false,
+  "stage_authorized": false,
+  "production_authorized": false
+}

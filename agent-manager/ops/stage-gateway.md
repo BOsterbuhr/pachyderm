@@ -15,6 +15,10 @@ python3 -B -S -W error -m unittest discover -s tests -p test_stage_gateway.py -v
 The [six-run suspension exercise](suspension.md#local-gateway-exercise) also
 checks descendant holds and prevents a second dispatch after a missing reply.
 
+The [signed PostgreSQL trial](signed-scale.md) also verifies cross-project
+exclusion, approval expiry and recovery after a lost commit acknowledgement.
+It runs with its own database and an in-memory route.
+
 ## What the fixture enforces
 
 1. Only the `shop` tenant and `fixture` issuer are eligible. A missing route,
