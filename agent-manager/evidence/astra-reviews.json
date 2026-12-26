@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "scope": "CHG-1842 synthetic host reviews in the Docker Desktop pilot",
+  "host_model_selected": "gpt-6.3-astra",
+  "model_provenance": "unverified",
+  "independent_invocation_records": false,
+  "known_inputs": true,
+  "additional_cpu_m": 500,
+  "cases": [
+    {"free_m": 400, "remaining_m": -100, "child": "HOLD", "report": "HOLD", "coordinator": "HOLD"},
+    {"free_m": 600, "remaining_m": 100, "child": "PASS", "report": "PASS", "coordinator": "PASS"}
+  ],
+  "verified_per_case": {
+    "actors": 2,
+    "accepted_proposals": 8,
+    "deleted_validator_vms": 8,
+    "reports": 1,
+    "jobs": 1,
+    "pipeline_version": 1,
+    "stopped": true,
+    "native_readback_matched": true,
+    "reader_session_revoked": true
+  },
+  "target_effect": "unknown",
+  "external_actions_enabled": false,
+  "release": "hold"
+}

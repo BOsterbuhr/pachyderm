@@ -8,6 +8,10 @@ known in advance. Neither outcome grants deployment authority.
 
 The [400m](../evidence/host-hold-checks.json) and [600m](../evidence/host-pass-checks.json) records include stopped-job readback and assigned, foreign and revoked Console checks. A [write test](../ops/observer-mutation.md) used a separate fresh project. A third 400m review overlapped [one ordinary job](../ops/coexist.md) under the same operator. Leave the independent checks below open.
 
+## Additional Astra pass
+
+The operator selected GPT-6.3 Astra for [two fresh reviews](../evidence/astra-reviews.json). Each case used a separate model conversation for the coordinator and its Capacity role together. The operator relayed proposed JSON calls to the restricted host. The model received no credentials. Both decisions matched the calculation, and a fresh reader replayed the eight accepted proposals, checked the report, job and stopped pipeline and revoked its reader session. These runs are separate from the earlier HTML exports. The [signed invocation check](../ops/model-audit.md) requires an independent export. Neither run had one. There was no separate control owner or reviewer pair.
+
 ## Verify each review
 
 - [ ] Record the build, deployment, project, run, model version if known and
