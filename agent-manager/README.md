@@ -4,7 +4,13 @@
 
 This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShell 0.1.10 on Apple silicon. The harness builds separately from the Pachyderm binaries. Run these commands from the standalone repository root or from the agent-manager directory in the Pachyderm fork. The integration uses real services and a scripted decision source. A separate model-compatible demo in [harness](harness/README.md) uses simulated services. No model API key, payment or remote deployment is needed to inspect the recorded run.
 
-## What ran
+## Authenticated worker dispatch
+
+The [dispatch exercise](ops/dispatch.md) runs a separate synthetic capacity check. A PPS worker authenticates with a temporary certificate and registers a task against the pinned input and pipeline revision. The manager checks the worker's output against the stored receipt and direct provenance before releasing a SQL delivery. The broker checks both IDs before consuming the claim and starting the isolated task.
+
+[Recorded dispatch evidence](evidence/dispatch.json) shows one reservation, one delivery, one claim and a deleted sandbox. The worker could not claim and the manager could not register. A duplicate registration returned the original receipt. Substituting either ID left the valid claim available. The task returned HOLD with a 100m CPU shortfall. The live service used a disposable SQLite volume and temporary certificates. The record is unsigned, separate from the earlier signed tree. It establishes no external deployment result. The offline suite checks the consistency of the saved example.
+
+## Original six-agent pilot
 
 | Measured scope | Result |
 | --- | --- |
@@ -12,7 +18,7 @@ This build connects a first-party Python harness to Pachyderm 2.12.2 and OpenShe
 | Three reports per tree | Capacity, Recovery and Coordinator wrote one report each in their own PFS repos. Nine PPS jobs verified across three runs. |
 | Latest run | Project `pam-live-03`, 26 decisions and tool operations, 36 journaled calls including provisioning, no unresolved calls. |
 | Restart check | After pausing and resuming the Kubernetes workloads, a new Python process read the three reports and three results by ID. The readback matched byte for byte. |
-| Regression checks | 132 tests passed on each of Python 3.11.10, 3.12.10, 3.13.5 and 3.14.2. Helm template validation covered 24 namespaced resources. |
+| Regression checks | 192 tests passed on each of Python 3.11.10, 3.12.10, 3.13.5 and 3.14.2. Helm template validation covered 24 namespaced resources. |
 | Current status | The dedicated local release is paused. Its PVCs and node data remain. Both gateways and the port forward are stopped. |
 
 OpenShell runs the packaged planner once per turn with scoped JSON input. The host validates a single requested tool, selects the actor, enforces subtree access and performs the operation. Agents receive no cluster credentials. Decisions interleave on one scheduler. A receipt links each event to its sandbox. The human reviewer sees a public purpose and recorded result.
@@ -86,6 +92,6 @@ Use the gateway commands above, then the [integrated runbook](ops/integration.md
 
 ## What the next build needs
 
-[The 41-ticket tracker](planning/backlog.csv) retains original owners, prerequisites and acceptance criteria. [Team handoff](planning/team.md) groups the next work by specialty. Fourteen tickets have partial live evidence, fifteen have offline implementation or test evidence, seven remain queued and five are blocked by prerequisites. No ticket has full release acceptance.
+[The 41-ticket tracker](planning/backlog.csv) retains original owners, prerequisites and acceptance criteria. [Team handoff](planning/team.md) groups the next work by specialty. Two tickets (B18 and B19) meet their functional checks on the synthetic pilot. Fourteen have partial live evidence, fourteen have offline implementation or test evidence, six remain queued and five are blocked by prerequisites. Pilot verification does not qualify this build for production.
 
-Prioritize authenticated project and tenant boundaries, a durable authenticated worker reservation, and one conditional broker release. Keep target writes disabled. Connect an approved live model only after those boundaries are tested. Evaluate both a passing quota and a shortfall. Require an independent observer to reconstruct the cause from recorded evidence.
+Next, retain dispatch state across pod replacement and test recovery after a lost claim. Require authenticated Pachyderm project access, direct PFS and S3 denials and a revocable observer session. Keep target writes disabled. Connect an approved live model only after those boundaries are tested. Evaluate both a passing quota and a shortfall.

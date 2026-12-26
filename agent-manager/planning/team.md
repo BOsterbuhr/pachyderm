@@ -45,7 +45,7 @@ The lead scheduled work in waves with a maximum of four concurrent agents includ
 ## Next gate
 
 1. Build B06–B07 against isolated authenticated infrastructure. Deny foreign project, sibling PFS and S3 access and revoked observers, including direct API paths.
-2. Replace the copy in B18 with a worker sending a prebound request to a private registration endpoint. A retry must return the original reservation. Pachyderm can retry a job despite a one-try datum setting. Inspect `src/server/worker/pipeline/transform/registry.go` in the upstream checkout.
-3. For B19, check the independent receipt against the dispatch, job, counts, version, provenance and output. Release exactly one broker attempt through a conditional database transaction. Verify duplicate and lost acknowledgements with a failing worker.
+2. B18 now has a separate registration transform and a cluster-only endpoint with pinned mutual TLS. Keep the original copy pilot as a regression control. Exercise rotation and revocation with authenticated project principals.
+3. B19 now checks the receipt and native provenance before creating one SQL delivery. The B21 step claims the precise reservation and delivery in one transaction. Retain that database through pod replacement, test cancellation, and reconcile a lost sandbox response before allowing further work.
 4. For B21–B22, connect one host-approved model. Vary quota without announcing the expected result. Require valid delegation, pinning, reviewer access and an unaffected ordinary pipeline. Keep the higher-risk gateway off.
 5. For M06, time twenty blinded source-identification cases against the existing logs. Track correctness and false confirmations before evaluating the proposed 50 percent reduction in median time. No user study has run.
