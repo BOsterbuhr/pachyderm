@@ -20,7 +20,9 @@ cd harness
 python3 -B -S -W error -m pach_harness.console_role_probe --runtime "$RUNTIME" check
 ```
 
-The default check here is read-only. During an exclusive pilot test, use `withdraw-and-restore` in place of `check` to temporarily interrupt reviewer access to this example. The helper requires the exact baseline of a root owner and the one reviewer. It attempts restoration in a finally block, even after a timeout. A process kill or server outage can prevent restoration. If interrupted, use the dedicated operator context to inspect the original project and restore only the missing projectViewer grant for the prepared reviewer if the owner is unchanged. Investigate any unexpected binding before acting. Run the read-only check again. No credentials or access tokens should enter the report.
+The default check here is read-only. It also compares the effective project permissions of both subjects with their expected scopes using `auth check project`. The newer schema 2 probe requires two separate empty 403 responses during withdrawal. It checks for zero effective roles and permissions before and after those responses, then verifies effective access after restoration. The linked schema 1 sample predates these extra checks. The relay returns a generic denial for other failures too, so a 403 by itself cannot establish the cause.
+
+The operator must have exclusive control of the sample grants during a change. The native update has no compare-and-swap guard. During an exclusive pilot test, use `withdraw-and-restore` in place of `check` to temporarily interrupt reviewer access to this example. The helper requires the exact baseline of a root owner and the one reviewer. It attempts restoration in a finally block, even after a timeout. A process kill or server outage can prevent restoration. If interrupted, use the dedicated operator context to inspect the original project and restore only the missing projectViewer grant for the prepared reviewer if the owner is unchanged. Investigate any unexpected binding before acting. Run the read-only check again. No credentials or access tokens should enter the report.
 
 ## Configure the loopback test
 

@@ -45,24 +45,37 @@ def _bindings(cli, admin):
     return tuple(sorted(auth._read(cli, "auth", "get", "project", _PROJECT, token=admin).splitlines()))
 
 
+def _effective(cli, token, *, granted):
+    # Ask as the subject so inherited access is checked as well as the direct ACL.
+    expected = ("Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
+                if granted else "Roles: []\nPermissions: []\n")
+    actual = auth._read(cli, "auth", "check", "project", _PROJECT, token=token)
+    _require(actual == expected, "unexpected_effective_access")
+
+
 def _withdraw(cli, admin, reviewer):
     def change(role):
         auth._read(cli, "auth", "set", "project", _PROJECT, role, _VIEWER, token=admin)
 
     # Never grant a missing role as part of setup or overwrite a different binding.
     _require(_bindings(cli, admin) == _GRANTED, "unexpected_baseline")
+    _effective(cli, reviewer, granted=True)
     try:
         change("none")
         _require(_bindings(cli, admin) == _OWNER, "removal_unconfirmed")
+        _effective(cli, reviewer, granted=False)
         _snapshot(reviewer, denied=True)
         _require(auth._read(cli, "auth", "whoami", token=reviewer).startswith(f'You are "{_VIEWER}"\n'),
                  "client_session_invalid")
+        _snapshot(reviewer, denied=True)
+        _effective(cli, reviewer, granted=False)
     finally:
         try:
             current = _bindings(cli, admin)
             if current == _OWNER:
                 change("projectViewer")
             _require(_bindings(cli, admin) == _GRANTED, "restore_unconfirmed")
+            _effective(cli, reviewer, granted=True)
         except Exception:
             raise auth.Blocked("restore_unconfirmed") from None
 
@@ -73,6 +86,8 @@ def run(root, *, withdraw=False):
     observer_access._targets()
     sessions = observer_mutation._sessions(root, cli, deployment)
     reviewer = sessions["reviewer"]
+    _effective(cli, reviewer, granted=True)
+    _effective(cli, sessions["peer"], granted=False)
     native_review._grants(cli, reviewer, _PROJECT, own=True)
     native_review._grants(cli, sessions["peer"], _PROJECT, own=False)
     _snapshot(None, denied=True)
@@ -82,9 +97,12 @@ def run(root, *, withdraw=False):
         _withdraw(cli, admin, reviewer)
     _require(observer_mutation._sessions(root, cli, deployment) == sessions, "session_changed")
     native_review._grants(cli, reviewer, _PROJECT, own=True)
+    _effective(cli, reviewer, granted=True)
+    _effective(cli, sessions["peer"], granted=False)
     _require(_snapshot(reviewer) == before, "snapshot_changed")
     _snapshot(sessions["peer"], denied=True)
-    return dict(status="verified", schema=1, project=_PROJECT, anonymous_denied=True,
+    return dict(status="verified", schema=2, project=_PROJECT, anonymous_denied=True,
+                effective_permissions_checked=True, denied_requests_during_withdrawal=2 if withdraw else 0,
                 peer_denied_before_and_after=True, unchanged_review=True, same_session=True,
                 viewer_role_withdrawn_and_restored=withdraw, denial_during_withdrawal=403 if withdraw else None,
                 agents=6, events=26, jobs=3, file_references=6, target_effect="unknown")
