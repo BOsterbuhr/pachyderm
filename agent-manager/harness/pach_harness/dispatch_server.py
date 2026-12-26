@@ -248,7 +248,14 @@ def main():
     if policy is not None:
         # Do not consume a one-time ledger initialization on a bad policy mount.
         _principals(Path(policy))
-    store = DispatchStore("/data/dispatch.sqlite", **ledger)
+    backend = os.environ.get("PAM_DISPATCH_BACKEND", "sqlite")
+    if backend == "postgres" and policy is not None:
+        from .postgres_config import dispatch_store
+        store = dispatch_store(os.environ, _principals(Path(policy)), **ledger)
+    elif backend == "sqlite" and not any(k.startswith("PAM_PG_") for k in os.environ):
+        store = DispatchStore("/data/dispatch.sqlite", **ledger)
+    else:
+        raise ValueError("Incomplete or unsupported dispatch configuration")
     try:
         with DispatchServer(("0.0.0.0", 8443), store, **settings) as server:
             server.serve_forever()
