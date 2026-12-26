@@ -1,3 +1,4 @@
+import {createHash} from 'crypto';
 import {readFile} from 'fs/promises';
 import https from 'https';
 import {isAbsolute, join} from 'path';
@@ -6,11 +7,19 @@ import {TextDecoder} from 'util';
 import {Request, Response} from 'express';
 
 const MAX_BYTES = 1 << 20;
+const MAX_ROWS = 210;
+const CURSOR = /^v1\.(0|[1-9]\d{0,2})\.[0-9a-f]{64}$/;
 const PROJECT = /^pam-tree-[a-f0-9]{10}$/;
 const TOKEN = /^[a-f0-9]{32}$/;
 const DENIED = new Error('Review denied');
 
 type Row = Record<string, unknown>;
+type Review = {
+  project: string;
+  run_id: string;
+  version: number;
+  events: Row[];
+};
 const record = (value: unknown): value is Row =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string =>
@@ -52,7 +61,7 @@ const fields = {
 
 // Reject schema drift at the public boundary, including file bodies, raw tool
 // arguments, and entries from another project. Never relay the original bytes.
-const validSnapshot = (value: unknown, project: string) => {
+const validSnapshot = (value: unknown, project: string): value is Review => {
   if (
     !record(value) ||
     !only(value, [
@@ -75,7 +84,7 @@ const validSnapshot = (value: unknown, project: string) => {
     const rows = value[table];
     if (
       !Array.isArray(rows) ||
-      rows.length > (table === 'agents' ? 10 : 210) ||
+      rows.length > (table === 'agents' ? 10 : MAX_ROWS) ||
       (table === 'events' && rows.length !== value.version)
     ) {
       return false;
@@ -193,16 +202,32 @@ const snapshot = async (
     new TextDecoder('utf-8', {fatal: true}).decode(bytes),
   );
   if (!validSnapshot(view, project)) throw DENIED;
-  const encoded = JSON.stringify(view);
-  if (encoded.includes(token)) throw DENIED;
-  return encoded;
+  if (JSON.stringify(view).includes(token)) throw DENIED;
+  return view;
+};
+
+// A cursor identifies an event prefix. Every request still requires a fresh
+// authorized snapshot, including the prefix the browser already has.
+const cursorFor = (view: Review, count: number) => {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([view.project, view.run_id, view.events.slice(0, count)]),
+    )
+    .digest('hex');
+  return `v1.${count}.${digest}`;
 };
 
 export const agentReview = async (req: Request, res: Response) => {
   res.set('Cache-Control', 'private, no-store');
   res.set('X-Content-Type-Options', 'nosniff');
   const project = process.env.PAM_REVIEW_PROJECT || '';
+  const cursors = req.headersDistinct['x-pach-review-cursor'] ?? [];
+  const [cursor] = cursors;
+  const prefix = cursor === undefined ? 0 : Number(CURSOR.exec(cursor)?.[1]);
   if (
+    cursors.length > 1 ||
+    !count(prefix) ||
+    prefix > MAX_ROWS ||
     process.env.REACT_APP_RUNTIME_AGENT_REVIEW !== 'true' ||
     !PROJECT.test(project) ||
     req.method !== 'GET' ||
@@ -220,10 +245,19 @@ export const agentReview = async (req: Request, res: Response) => {
   res.once('close', abort);
   const timeout = setTimeout(abort, 12000);
   try {
-    const body = await snapshot(token, project, controller.signal);
-    if (!controller.signal.aborted)
-      return res.type('application/json').end(body);
-    return res.status(503).end();
+    const view = await snapshot(token, project, controller.signal);
+    if (controller.signal.aborted) return res.status(503).end();
+    const current = cursorFor(view, view.version);
+    const after =
+      prefix > 0 &&
+      prefix <= view.version &&
+      cursor === (prefix === view.version ? current : cursorFor(view, prefix))
+        ? prefix
+        : 0;
+    const body = JSON.stringify({...view, events: view.events.slice(after)});
+    res.set('X-Pach-Review-Cursor', current);
+    res.set('X-Pach-Review-After', String(after));
+    return res.type('application/json').end(body);
   } catch (error) {
     return res.status(error === DENIED ? 403 : 503).end();
   } finally {

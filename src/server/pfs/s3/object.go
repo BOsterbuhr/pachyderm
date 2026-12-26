@@ -17,7 +17,8 @@ import (
 	"go.uber.org/zap"
 )
 
-func (c *controller) GetObject(r *http.Request, bucketName, file, version string) (*s2.GetObjectResult, error) {
+func (c *controller) GetObject(r *http.Request, bucketName, file, version string) (_ *s2.GetObjectResult, retErr error) {
+	defer redactObjectDenial(r, &retErr)
 	defer log.Span(r.Context(), "GetObject", zap.String("bucketName", bucketName), zap.String("file", file), zap.String("version", version))()
 
 	pc := c.requestClient(r)
@@ -135,7 +136,8 @@ func (c *controller) CopyObject(r *http.Request, srcBucketName, srcFile string, 
 	return version, nil
 }
 
-func (c *controller) PutObject(r *http.Request, bucketName, file string, reader io.Reader) (*s2.PutObjectResult, error) {
+func (c *controller) PutObject(r *http.Request, bucketName, file string, reader io.Reader) (_ *s2.PutObjectResult, retErr error) {
+	defer redactObjectDenial(r, &retErr)
 	defer log.Span(r.Context(), "PutObject", zap.String("bucketName", bucketName), zap.String("file", file))()
 
 	pc := c.requestClient(r)
@@ -179,7 +181,8 @@ func (c *controller) PutObject(r *http.Request, bucketName, file string, reader 
 	return &result, nil
 }
 
-func (c *controller) DeleteObject(r *http.Request, bucketName, file, version string) (*s2.DeleteObjectResult, error) {
+func (c *controller) DeleteObject(r *http.Request, bucketName, file, version string) (_ *s2.DeleteObjectResult, retErr error) {
+	defer redactObjectDenial(r, &retErr)
 	defer log.Span(r.Context(), "DeleteObject", zap.String("bucketName", bucketName), zap.String("file", file), zap.String("version", version))()
 
 	pc := c.requestClient(r)

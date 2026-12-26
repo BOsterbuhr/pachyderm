@@ -187,7 +187,7 @@ def _get(uri, token):
         conn.close()
 
 
-def _s3(token, principal, target):
+def _s3(token, principal, target, *, require_sanitized=False):
     uri = _uri(target)
     status, version, body = _get(uri, token)
     if status == 200:
@@ -205,8 +205,19 @@ def _s3(token, principal, target):
     code, message = fields.get("Code"), fields.get("Message")
     if status == 404 and code in ("NoSuchBucket", "NoSuchKey", "NoSuchVersion"):
         return "not_found"
-    if status == 403 and code == "AccessDenied" and message == "Access Denied" and token is None:
-        return "anonymous_rejected"
+    if status == 403 and code == "AccessDenied" and message == "Access Denied":
+        if token is None:
+            return "anonymous_rejected"
+        # The restricted fork uses the same s2 response as an anonymous request.
+        # Record the wire result only. It cannot prove authorization on its own.
+        if (require_sanitized and token and version is None
+                and fields.keys() == {"Code", "Message", "Resource", "RequestId"}
+                and re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+                                 fields["RequestId"] or "")
+                and not root.attrib and not (root.text or "").strip()
+                and not any(item.attrib or (item.tail or "").strip() for item in root)
+                and b"<?" not in body.removeprefix(b'<?xml version="1.0" encoding="UTF-8"?>')):
+            return "access_denied_403"
     # Pinned s2 InternalError serializes err.Error() for a ListFile rejection.
     # A generic 500, a bad signature, or an expired credential never qualifies.
     if status == 500 and code == "InternalError" and token:

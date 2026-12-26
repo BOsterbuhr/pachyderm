@@ -305,6 +305,31 @@ class NativeTests(unittest.TestCase):
             self.invoke()
         self.assertFalse(any(signed for _, signed in self.http))
 
+    def test_restricted_s3_records_wire_result_only_for_signed_exact_response(self):
+        denied = xml(OWN, "AccessDenied", "Access Denied").replace(
+            b">test<", b">aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa<")
+        self.unsigned = self.s3[uri(OWN)] = (403, None, denied)
+        self.assertEqual(access._s3(None, ROBOT, OWN, require_sanitized=True), "anonymous_rejected")
+        self.assertEqual(access._s3(TOKEN, ROBOT, OWN), "unavailable")
+        self.assertEqual(access._s3(TOKEN, ROBOT, OWN, require_sanitized=True), "access_denied_403")
+        self.assertEqual(self.http, [(uri(OWN), False), (uri(OWN), True), (uri(OWN), True)])
+
+        for response in (
+                (500, None, denied), (403, OWN["commit"], denied),
+                (403, None, denied.replace(uri(OWN).encode(), uri(OTHER).encode())),
+                (403, None, denied.replace(b"AccessDenied", b"SignatureDoesNotMatch")),
+                (403, None, denied.replace(b"Access Denied", b"Access Denied extra")),
+                (403, None, denied.replace(b"<Error>", b'<Error principal="other">')),
+                (403, None, denied.replace(b"</Error>", b"<Code>AccessDenied</Code></Error>")),
+                (403, None, denied.replace(b"</Error>", b"<Detail>extra</Detail></Error>")),
+                (403, None, denied.replace(b"</Error>", b"extra</Error>")),
+                (403, None, denied.replace(b"-4aaa-", b"-oops-")),
+                (403, None, denied[:-1])):
+            self.s3[uri(OWN)] = response
+            with self.subTest(response=response):
+                self.assertNotEqual(access._s3(TOKEN, ROBOT, OWN, require_sanitized=True),
+                                    "access_denied_403")
+
     def test_channel_timeouts_do_not_become_denials(self):
         with patch.object(access, "_download", side_effect=subprocess.TimeoutExpired([], 1)):
             self.assertEqual(self.invoke()["pfs"]["foreign"], "unavailable")

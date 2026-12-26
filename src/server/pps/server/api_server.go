@@ -2825,18 +2825,51 @@ func (a *apiServer) updatePipeline(
 	return errors.Wrapf(a.pipelines.ReadWrite(txnCtx.SqlTx).Update(ctx, key, info, cb), "update pipeline %v", key)
 }
 
+// authorizeNamedPipeline checks the same project or output-repo access as
+// listPipeline, before a named lookup can distinguish hidden and absent names.
+// The implicit read grant on the system spec repo is not a discovery grant.
+func (a *apiServer) authorizeNamedPipeline(ctx context.Context, txnCtx *txncontext.TransactionContext, project *pfs.Project, name string) error {
+	denied := status.Error(codes.PermissionDenied, "pipeline metadata access denied")
+	if txnCtx.Username() == "" {
+		return denied
+	}
+	err := a.env.AuthServer.CheckProjectIsAuthorizedInTransaction(ctx, txnCtx, project, auth.Permission_PROJECT_LIST_REPO)
+	if errors.As(err, &auth.ErrNotAuthorized{}) {
+		output := &pfs.Repo{Project: project, Name: name, Type: pfs.UserRepoType}
+		err = a.env.AuthServer.CheckRepoIsAuthorizedInTransaction(ctx, txnCtx, output, auth.Permission_REPO_READ)
+	}
+	if errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{}) {
+		return denied
+	}
+	return err
+}
+
 // InspectPipeline implements the protobuf pps.InspectPipeline RPC
 func (a *apiServer) InspectPipeline(ctx context.Context, request *pps.InspectPipelineRequest) (response *pps.PipelineInfo, retErr error) {
 	ensurePipelineProject(request.GetPipeline())
-	return a.inspectPipeline(ctx, request.Pipeline, request.Details)
+	return a.readPipeline(ctx, request.Pipeline, request.Details, a.env.Config.PFSRestrictMetadata)
 }
 
-// inspectPipeline contains the functional implementation of InspectPipeline.
-// Many functions (GetLogs, ListPipeline) need to inspect a pipeline, so they
-// call this instead of making an RPC.
+// Internal callers such as GetLogs apply their own operation-specific checks.
 func (a *apiServer) inspectPipeline(ctx context.Context, pipeline *pps.Pipeline, details bool) (*pps.PipelineInfo, error) {
+	return a.readPipeline(ctx, pipeline, details, false)
+}
+
+func (a *apiServer) readPipeline(ctx context.Context, pipeline *pps.Pipeline, details, restrictMetadata bool) (*pps.PipelineInfo, error) {
 	var info *pps.PipelineInfo
 	if err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+		if restrictMetadata {
+			if pipeline == nil {
+				return status.Error(codes.InvalidArgument, "no pipeline specified")
+			}
+			name, _, err := ancestry.Parse(pipeline.Name)
+			if err != nil {
+				return err
+			}
+			if err := a.authorizeNamedPipeline(ctx, txnCtx, pipeline.Project, name); err != nil {
+				return err
+			}
+		}
 		var err error
 		info, err = a.InspectPipelineInTransaction(ctx, txnCtx, pipeline)
 		return err
@@ -2936,7 +2969,20 @@ func (a *apiServer) InspectPipelineInTransaction(ctx context.Context, txnCtx *tx
 // ListPipeline implements the protobuf pps.ListPipeline RPC
 func (a *apiServer) ListPipeline(request *pps.ListPipelineRequest, srv pps.API_ListPipelineServer) (retErr error) {
 	ensurePipelineProject(request.GetPipeline())
-	return a.listPipeline(srv.Context(), request, srv.Send)
+	if p := request.GetPipeline(); a.env.Config.PFSRestrictMetadata && p != nil {
+		// This filter is an exact name. Keep listPipeline's per-row checks too.
+		if err := a.txnEnv.WithReadContext(srv.Context(), func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+			return a.authorizeNamedPipeline(ctx, txnCtx, p.Project, p.Name)
+		}); err != nil {
+			return err
+		}
+	}
+	return a.listPipeline(srv.Context(), request, func(info *pps.PipelineInfo) error {
+		// A commit-set lookup can reload the stored row after the initial
+		// listing. Redact at the public boundary regardless of how it was read.
+		info.AuthToken = ""
+		return srv.Send(info)
+	})
 }
 
 func (a *apiServer) getLatestJobState(ctx context.Context, info *pps.PipelineInfo) error {

@@ -170,6 +170,100 @@ class ObserverAccessTests(unittest.TestCase):
         self.assertEqual(len(result["checks"][1]["tree_reads"]), 9)
         self.assertEqual(result["schema"], 2)
 
+    def restricted_s3(self, uri, token):
+        if token is not None and audit._PROJECT not in uri:
+            return self.s3(uri, token)
+        return 403, None, (f"<Error><Code>AccessDenied</Code><Message>Access Denied</Message>"
+                           f"<Resource>{uri}</Resource>"
+                           "<RequestId>aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa</RequestId></Error>").encode()
+
+    def test_restricted_s3_requires_both_flags_and_preserves_legacy_modes(self):
+        with self.assertRaisesRegex(audit.auth.Blocked, "invalid_check_mode"):
+            audit.check(self.root, require_sanitized_s3=True)
+        self.cluster.assert_not_called()
+        self.read.assert_not_called()
+        self.read.side_effect = self.hidden
+        with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
+            audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+        self.get.side_effect = self.restricted_s3
+        for hidden in (False, True):
+            with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
+                audit.check(self.root, require_hidden=hidden)
+
+    def test_restricted_s3_brackets_each_users_signed_requests(self):
+        self.read.side_effect = self.hidden
+        self.get.side_effect = self.restricted_s3
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(audit.main(["--runtime", str(self.root), "--require-hidden-metadata",
+                                         "--require-sanitized-s3"]), 0)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["schema"], 3)
+        self.assertIs(report["sanitized_s3_required"], True)
+        self.assertIs(report["foreign_metadata_visible"], False)
+        self.assertEqual([row["profile"] for row in report["checks"]], list(TOKENS))
+        expected = []
+        for row in report["checks"]:
+            name = row["profile"]
+            token = TOKENS[name]
+            self.assertNotIn(token, stdout.getvalue())
+            self.assertIs(row["control"]["signed_s3_before_after"], True)
+            self.assertEqual(len(row["tree_reads"]), 9)
+            self.assertTrue(all(f["pfs"] == "forbidden" and f["s3"] == "access_denied_403"
+                                for f in row["tree_reads"]))
+            control = audit.native_access._uri(self.control(self.root, audit.native_review.SCOPES[name][1]))
+            receipt = [(control, None), (control, token)]
+            expected += receipt + [(audit.native_access._uri(t), token) for t in audit._targets()] + receipt
+        self.assertEqual([c.args for c in self.get.call_args_list], expected)
+
+    def test_restricted_s3_requires_same_target_native_denial(self):
+        self.read.side_effect = self.hidden
+        self.get.side_effect = self.restricted_s3
+        first = audit._targets()[0]
+        ref = "{repo}@{commit}:{path}".format(**first)
+        _, _, error = self.download(None, TOKENS["reviewer"], ref, audit._PROJECT)
+        for self.bad_pfs in (
+                (0, CONTENT, b""), (1, b"", b""), (1, b"partial", error),
+                (1, b"", error.replace(first["commit"].encode(), b"0" * 32)),
+                (1, b"", error.replace(b"reviewer@", b"peer@")),
+                (1, b"", error.replace(b"REPO_READ", b"REPO_WRITE"))):
+            with self.subTest(response=self.bad_pfs):
+                with self.assertRaisesRegex(audit.auth.Blocked, "tree_file_denial_unconfirmed"):
+                    audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+
+    def test_restricted_s3_requires_anonymous_rejection_after_reads(self):
+        self.read.side_effect = self.hidden
+
+        def response(uri, token):
+            if token is None and self.get.call_count > 1:
+                return 200, "1" * 32, CONTENT
+            return self.restricted_s3(uri, token)
+
+        self.get.side_effect = response
+        with self.assertRaisesRegex(audit.auth.Blocked, "anonymous_s3_unconfirmed"):
+            audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+
+    def test_restricted_s3_rejects_failed_receipt_before_or_after_reads_for_either_user(self):
+        self.read.side_effect = self.hidden
+        for name, subject in TOKENS.items():
+            for attempt in (1, 2):
+                for failure in ((200, "1" * 32, b"wrong"), (200, None, CONTENT),
+                                (403, None, b""), (404, None, b"missing"), None):
+                    observed = 0
+
+                    def response(uri, token):
+                        nonlocal observed
+                        if token == subject and audit._PROJECT not in uri:
+                            observed += 1
+                            if observed == attempt:
+                                return failure or self.restricted_s3(uri, None)
+                        return self.restricted_s3(uri, token)
+
+                    self.get.side_effect = response
+                    with self.subTest(name=name, attempt=attempt, failure=failure):
+                        with self.assertRaisesRegex(audit.auth.Blocked, "read_matrix_mismatch"):
+                            audit.check(self.root, require_hidden=True, require_sanitized_s3=True)
+                        self.assertEqual(observed, attempt)
+
     def test_strict_incomplete_evidence_cannot_pass(self):
         for command, result in (
                 (("inspect", "project"), audit.auth.Blocked("pachctl_failed")),
