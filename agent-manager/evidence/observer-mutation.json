@@ -1,0 +1,40 @@
+{
+  "checks": [
+    {
+      "create_repo": "forbidden",
+      "pfs_put": "forbidden",
+      "profile": "reviewer",
+      "project_role": "projectViewer",
+      "repo_roles": [],
+      "s3_put": "forbidden"
+    },
+    {
+      "create_repo": "forbidden",
+      "pfs_put": "forbidden",
+      "profile": "peer",
+      "project_role": null,
+      "repo_roles": [],
+      "s3_put": "forbidden"
+    }
+  ],
+  "controls": [
+    "create_repo",
+    "pfs_put",
+    "s3_put"
+  ],
+  "dispatch_authorized": false,
+  "project": "pam-tree-84734ec163",
+  "schema": 1,
+  "sentinel": {
+    "commit": "03203bcdea494d3caa9161728047e031",
+    "path": "/sentinel.txt",
+    "project": "pam-tree-84734ec163",
+    "repo": "data",
+    "sha256": "58e5d667e19a5315a69edc23bf50d79b33ca34aac5ed9acd84513431161ef810"
+  },
+  "status": "verified",
+  "unchanged": true,
+  "version": "2.12.2",
+  "viewer_removed": true,
+  "writer_revoked": true
+}

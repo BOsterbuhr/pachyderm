@@ -32,6 +32,19 @@ def error_xml(uri, message):
             f"<Message>{message}</Message></Error>").encode()
 
 
+class NativeDenialTests(unittest.TestCase):
+    def test_create_repo_permission_denied_wrapper(self):
+        text = ("rpc error: code = PermissionDenied desc = failed to create repo: "
+                + denial(VIEWER, create=True) + "\n").encode()
+        result = subprocess.CompletedProcess([], 1, b"", text)
+        self.assertTrue(probe._denied(result, denial(VIEWER, create=True), create=True))
+        self.assertFalse(probe._denied(result, denial(PEER, create=True), create=True))
+        self.assertFalse(probe._denied(result, denial(VIEWER)))
+        for malformed in (text.replace(b"PermissionDenied", b"Internal"), text + b"retry\n"):
+            result = subprocess.CompletedProcess([], 1, b"", malformed)
+            self.assertFalse(probe._denied(result, denial(VIEWER, create=True), create=True))
+
+
 class ObserverMutationTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

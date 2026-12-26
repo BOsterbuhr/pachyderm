@@ -31,3 +31,9 @@ The helper accepts only `pam-tree-` followed by ten lowercase hexadecimal digits
 Treat a nonzero exit or missing success report as inconclusive. Leave the project and its contents intact for inspection. The helper attempts cleanup even on lost grant responses. A process loss or unavailable cluster can interrupt cleanup. Verify direct bindings under the trusted operator account on this exact fresh project and its `data` repository. Expect only the root project owner and root repository owner. If a temporary reviewer or writer grant remains, remove that specific binding and verify the robot session is revoked or expired. Investigate any unexpected repository, commit, file or grant. Keep raw diagnostics and profiles private. Use a new name for each later attempt.
 
 The probe samples three operations at one point in time. Metadata may remain visible. It makes no claims about other roles, cluster privileges, deletion, binding changes, issuer validation or dispatch authorization.
+
+## Local result
+
+The [standard CLI result](../evidence/observer-mutation.json) records six explicit write denials and a verified, unchanged sentinel on 2.12.2. A separate diagnostic run with the same checks passed in another project. The first two preparations stopped at the create-repository check because the client wrapped the denial in a gRPC PermissionDenied message. The operator verified that both retained only the original repository, sentinel and owner grants. These two attempts are excluded from the result.
+
+This covers a fresh project with no repository grants to either user. The read-only Console should continue to withhold native credentials. Do not generalize these denials to the broader repoReader role or to the visibility of project metadata.

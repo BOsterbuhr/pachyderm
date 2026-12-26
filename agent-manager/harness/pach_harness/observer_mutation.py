@@ -142,7 +142,7 @@ def _denied(result, message, *, create=False):
     prefixes = ("", "failed to create repo: ") if create else ("",)
     return result.returncode == 1 and not result.stdout and any(
         result.stderr == (error + prefix + message + "\n").encode()
-        for error in ("", "error: ") for prefix in prefixes)
+        for error in ("", "error: ", "rpc error: code = PermissionDenied desc = ") for prefix in prefixes)
 
 
 def _s3_denied(status, raw, project, message):
