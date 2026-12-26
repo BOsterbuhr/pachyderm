@@ -5,12 +5,61 @@ from io import StringIO
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
 from pach_harness import chat
+
+
+class ShellLauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.bin = self.home / "test bin"
+        self.bin.mkdir()
+        (self.bin / "dirname").symlink_to(shutil.which("dirname"))
+        self.script("python3", 'echo "unavailable shim" >&2\nexit 1')
+
+    def script(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o700)
+
+    def launch(self):
+        pam = Path(__file__).resolve().parents[2] / "pam"
+        return subprocess.run([pam, "chat", "--help"], cwd=self.home, capture_output=True, text=True,
+                              env={"PATH": str(self.bin), "HOME": str(self.home)}, timeout=10)
+
+    def test_versioned_python_bypasses_unusable_shim_from_another_directory(self):
+        (self.bin / "python3.11").symlink_to(sys.executable)
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--local-only", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_inactive_pyenv_interpreter_with_spaces_in_path(self):
+        (self.bin / "supported python").symlink_to(sys.executable)
+        self.script("pyenv", '''
+if [ "$*" = "latest 3" ]; then
+    echo 3.12.6
+elif [ "$*" = "which python3" ] && [ "$PYENV_VERSION" = 3.12.6 ]; then
+    echo "$HOME/test bin/supported python"
+else
+    exit 1
+fi''')
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--local-only", result.stdout)
+
+    def test_no_supported_interpreter_explains_requirement(self):
+        result = self.launch()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Python 3.11", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("unavailable shim", result.stderr)
 
 
 class LauncherTests(unittest.TestCase):

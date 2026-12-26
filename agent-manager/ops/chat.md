@@ -6,6 +6,8 @@ From the Agent Manager root on the [prepared pilot](#prepare-the-pilot-once), ru
 ./pam chat
 ```
 
+The launcher uses `python3` if it is Python 3.11 or newer. Otherwise it checks versioned Python commands on your path, then the latest installed Python 3 in pyenv. It leaves your shell’s Python selection unchanged.
+
 This opens a private chat tab and connects to local Qwen. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. Completed answers automatically trigger native publication. For a chat without Console or PFS publication, use `./pam chat --local-only`.
 
 Keep the terminal open. If the browser does not appear, open the link printed there. Anyone on this machine with the link can read the selected model's history and submit work until the command stops. Keep it private. **Ctrl+C** closes the server and its own forwards. Closing the tab leaves them running.
