@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/minio/minio-go/v7/pkg/signer"
 	"github.com/pachyderm/pachyderm/v2/src/auth"
+	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	"github.com/pachyderm/pachyderm/v2/src/server/pfs/s3"
 )
 
@@ -38,7 +40,7 @@ func TestRestrictedS3FileReader(t *testing.T) {
 	for _, repo := range []string{allowed, sibling} {
 		check("create repo", root.CreateRepo(project, repo))
 	}
-	write := func(repo, body string) string {
+	write := func(project, repo, body string) string {
 		t.Helper()
 		commit, err := root.StartCommit(project, repo, "master")
 		check("start", err)
@@ -51,9 +53,9 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		}
 		return commit.Id
 	}
-	first := write(allowed, "first report")
-	second := write(allowed, "newer report")
-	other := write(sibling, "sibling report")
+	first := write(project, allowed, "first report")
+	second := write(project, allowed, "newer report")
+	other := write(project, sibling, "sibling report")
 	if first == second {
 		t.Fatal("expected a new branch head")
 	}
@@ -78,15 +80,16 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		resp, err := httpClient.Do(req)
 		check("request", err)
 		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+		const limit = 16 * 1024
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		check("read response", err)
-		if resp.StatusCode != want || len(body) > 65536 {
+		if resp.StatusCode != want || len(body) > limit || (resp.ContentLength >= 0 && int64(len(body)) != resp.ContentLength) {
 			t.Fatalf("unexpected S3 response (status %d, want %d, length %d)", resp.StatusCode, want, len(body))
 		}
 		if resp.StatusCode >= 400 {
 			text := string(body)
-			if strings.Contains(text, subject) || strings.Contains(text, "REPO_") ||
-				(token != "" && strings.Contains(text, token)) || resp.Header.Get("X-Amz-Version-Id") != "" {
+			if strings.Contains(text, auth.RobotPrefix) || strings.Contains(text, "REPO_") ||
+				(token != "" && strings.Contains(text, token)) || len(resp.Header.Values("X-Amz-Version-Id")) != 0 {
 				t.Fatal("S3 error exposed private authorization or version details")
 			}
 		}
@@ -117,15 +120,26 @@ func TestRestrictedS3FileReader(t *testing.T) {
 			t.Fatal("unexpected report content or version")
 		}
 	}
+	requestID := regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
 	checkDenial := func(body []byte, uri, code, message string) {
 		t.Helper()
 		var failure struct {
 			XMLName                 xml.Name `xml:"Error"`
-			Code, Resource, Message string
+			Code, Message, Resource string
+			RequestID               string `xml:"RequestId"`
 		}
 		check("decode denial", xml.Unmarshal(body, &failure))
 		if failure.Code != code || failure.Resource != uri || (message != "" && failure.Message != message) {
 			t.Fatal("unexpected S3 denial")
+		}
+		if code == "AccessDenied" {
+			// Match the pinned s2 envelope. Unmarshal alone ignores duplicate
+			// fields, attributes and extra content rejected by the Python probe.
+			want, err := xml.Marshal(failure)
+			check("encode expected denial", err)
+			if !requestID.MatchString(failure.RequestID) || string(body) != xml.Header+string(want) {
+				t.Fatal("unexpected access denial envelope")
+			}
 		}
 	}
 	denied := func(token, uri string, status int, code, message string) {
@@ -172,6 +186,64 @@ func TestRestrictedS3FileReader(t *testing.T) {
 		check("read head by commit", root.GetFile(info.Commit, path, &got))
 		if got.String() != content {
 			t.Fatal("unexpected branch content")
+		}
+	}
+	// A generic 403 is also returned for anonymous callers. Bracket each
+	// signed denial with a private, pinned read in a separate project, so
+	// neither identity gains repo permissions in the target project.
+	const receipts = "receipts"
+	check("create receipt project", root.CreateProject(receipts))
+	for _, name := range []string{"viewer", "peer"} {
+		principal := "robot:s3-" + name
+		if name == "viewer" {
+			_, err := root.ModifyRoleBinding(root.Ctx(), &auth.ModifyRoleBindingRequest{
+				Principal: principal, Resource: client.NewProject(project).AuthResource(),
+				Roles: []string{auth.ProjectViewerRole},
+			})
+			check("grant project viewer", err)
+		}
+		check("create receipt repo", root.CreateRepo(receipts, name))
+		content := name + " receipt"
+		version := write(receipts, name, content)
+		uri := "/" + version + ".master." + name + "." + receipts + path
+		check("grant private receipt", root.ModifyRepoRoleBinding(root.Ctx(), receipts, name, principal, []string{auth.RepoFileReaderRole}))
+		session := issue(principal)
+		caller := base.WithCtx(context.Background())
+		caller.SetAuthToken(session)
+		proveSession := func() {
+			t.Helper()
+			who, err := caller.WhoAmI(caller.Ctx(), &auth.WhoAmIRequest{})
+			check("authenticate observer", err)
+			if who.Username != principal || who.Expiration == nil {
+				t.Fatal("unexpected observer identity or lifetime")
+			}
+			denied("", uri, http.StatusForbidden, "AccessDenied", "Access Denied")
+			read(session, uri, version, content)
+		}
+		proveSession()
+		denied(session, pinned, http.StatusForbidden, "AccessDenied", "Access Denied")
+		const canary, payload = "/canary.txt", "synthetic canary\n"
+		branch := client.NewCommit(project, allowed, "master", "")
+		err := caller.PutFile(branch, canary, strings.NewReader(payload))
+		want := &auth.ErrNotAuthorized{
+			Subject: principal, Resource: branch.Repo.AuthResource(), Required: []auth.Permission{auth.Permission_REPO_WRITE},
+		}
+		if !auth.IsErrNotAuthorized(err) || !strings.Contains(err.Error(), want.Error()) {
+			t.Fatal("expected native observer write denial")
+		}
+		checkHead(second, "newer report")
+		object := "/" + bucket + canary
+		body, _ := request(http.MethodPut, session, object, payload, http.StatusForbidden)
+		checkDenial(body, object, "AccessDenied", "Access Denied")
+		checkHead(second, "newer report")
+		proveSession()
+		revoke(session)
+		check("remove receipt grant", root.ModifyRepoRoleBinding(root.Ctx(), receipts, name, principal, nil))
+		if name == "viewer" {
+			_, err := root.ModifyRoleBinding(root.Ctx(), &auth.ModifyRoleBindingRequest{
+				Principal: principal, Resource: client.NewProject(project).AuthResource(),
+			})
+			check("remove project viewer", err)
 		}
 	}
 	for _, op := range []struct{ method, payload string }{
