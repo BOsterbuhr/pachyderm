@@ -1,6 +1,6 @@
 # Manager v1 messages
 
-[OpenAPI 3.1](../api/openapi.yaml) defines five POST operations for the local simulation. The [generated Python client](../api/client.py) takes a host-supplied transport. Only the step operation has an in-process binding to the existing HostAdapter. No HTTP listener, authentication service or remote action is included. The existing Pachyderm v2 API, CLI formats, archive format and tree tool contract stay unchanged.
+[OpenAPI 3.1](../api/openapi.yaml) defines five POST operations for the local simulation. The [generated Python client](../api/client.py) takes a host-supplied transport. The step operation supports an in-process binding to HostAdapter and a [loopback step service](tool-service.md) with mutual TLS. The other four operations remain contracts here. No external action is enabled. The existing Pachyderm v2 API, CLI formats, archive format and tree tool contract stay unchanged.
 
 | Method | Request data | Successful response data |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ print(reply["data"]["outcome"])
 PY
 ```
 
-A trusted test host can instead pass the step bytes to `pach_harness.envelopes.host_step(adapter, body, delivery_id=...)`. Choose the adapter and a fresh 32-character lowercase hexadecimal delivery ID on the host. This outer attempt ID is separate from the private journal's delivery ID. HostAdapter rechecks the actor's authorization on every invocation, including a cached reply. The binding returns success bytes and propagates local exceptions to its trusted caller. A future service must map failures to the fixed error messages and avoid exposing internal exceptions.
+A trusted test host can instead pass the step bytes to `pach_harness.envelopes.host_step(adapter, body, delivery_id=...)`. Choose the adapter and a fresh 32-character lowercase hexadecimal delivery ID on the host. This outer attempt ID is separate from the private journal's delivery ID. HostAdapter rechecks the actor's authorization on every invocation, including a cached reply. The binding returns success bytes and propagates local exceptions to its trusted caller. The step service maps errors to fixed responses. Keep internal exceptions out of all client messages.
 
 ## Error handling
 
