@@ -73,8 +73,6 @@ func TopologicalSort(cis []*pfsdb.Commit) []*pfsdb.Commit {
 	return result
 }
 
-var errCommitSetMetadataDenied = status.Error(codes.PermissionDenied, "commit set metadata access denied")
-
 // Public sets are indivisible. A readable commit can name hidden repositories
 // through provenance or subvenance even if none of their rows are in this set.
 func (a *apiServer) checkCommitSetMetadata(ctx context.Context, txnCtx *txncontext.TransactionContext, infos []*pfs.CommitInfo, permission auth.Permission) error {
@@ -82,16 +80,16 @@ func (a *apiServer) checkCommitSetMetadata(ctx context.Context, txnCtx *txnconte
 		return nil
 	}
 	if len(infos) == 0 || txnCtx.Username() == "" {
-		return errCommitSetMetadataDenied
+		return pfsserver.ErrCommitSetMetadataDenied
 	}
 	seen := make(map[string]bool)
 	check := func(ref *pfs.Commit) error {
 		repo := ref.AccessRepo()
 		if ref.GetId() == "" || repo.GetName() == "" || repo.GetProject().GetName() == "" {
-			return errCommitSetMetadataDenied
+			return pfsserver.ErrCommitSetMetadataDenied
 		}
 		if branch := ref.GetBranch().GetRepo(); branch != nil && !proto.Equal(branch, repo) {
-			return errCommitSetMetadataDenied
+			return pfsserver.ErrCommitSetMetadataDenied
 		}
 		if seen[repo.Key()] {
 			return nil
@@ -100,13 +98,13 @@ func (a *apiServer) checkCommitSetMetadata(ctx context.Context, txnCtx *txnconte
 		// or project metadata access substitute for commit permissions.
 		if err := a.checkRepoMetadata(ctx, txnCtx, repo); err != nil {
 			if status.Code(err) == codes.PermissionDenied {
-				return errCommitSetMetadataDenied
+				return pfsserver.ErrCommitSetMetadataDenied
 			}
 			return err
 		}
 		if err := a.env.Auth.CheckRepoIsAuthorizedInTransaction(ctx, txnCtx, repo, permission); err != nil {
 			if errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{}) {
-				return errCommitSetMetadataDenied
+				return pfsserver.ErrCommitSetMetadataDenied
 			}
 			return err
 		}
@@ -138,7 +136,7 @@ func (a *apiServer) checkCommitSetMetadata(ctx context.Context, txnCtx *txnconte
 func (a *apiServer) readPublicCommitSet(ctx context.Context, set *pfs.CommitSet, permission auth.Permission) ([]*pfs.CommitInfo, error) {
 	// An empty ID removes the database filter.
 	if a.env.RestrictMetadata && set.GetId() == "" {
-		return nil, errCommitSetMetadataDenied
+		return nil, pfsserver.ErrCommitSetMetadataDenied
 	}
 	var infos []*pfs.CommitInfo
 	err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
@@ -222,7 +220,7 @@ func (a *apiServer) listCommitSet(ctx context.Context, project *pfs.Project, cb 
 		}
 		seen[commitInfo.Commit.Id] = struct{}{}
 		commitInfos, err := a.readPublicCommitSet(ctx, client.NewCommitSet(commitInfo.Commit.Id), auth.Permission_REPO_LIST_COMMIT)
-		if errors.Is(err, errCommitSetMetadataDenied) {
+		if errors.Is(err, pfsserver.ErrCommitSetMetadataDenied) {
 			return nil
 		}
 		if err != nil {

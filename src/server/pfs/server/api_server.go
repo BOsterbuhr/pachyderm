@@ -484,8 +484,8 @@ func (a *apiServer) InspectCommitSet(request *pfs.InspectCommitSetRequest, serve
 		count++
 		return server.Send(ci)
 	}); err != nil {
-		if a.env.RestrictMetadata && (errors.Is(err, errCommitSetMetadataDenied) || errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{})) {
-			return errCommitSetMetadataDenied
+		if a.env.RestrictMetadata && (errors.Is(err, pfsserver.ErrCommitSetMetadataDenied) || errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{})) {
+			return pfsserver.ErrCommitSetMetadataDenied
 		}
 		return err
 	}
