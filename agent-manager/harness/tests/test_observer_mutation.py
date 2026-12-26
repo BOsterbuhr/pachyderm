@@ -97,11 +97,14 @@ class ObserverMutationTests(unittest.TestCase):
             return f'You are "{USERS[token]}"\nsession expires: {expiry}\n'
         if args[0] == "version":
             version = dict(major=2, minor=12, micro=2)
-            server = version
-            if self.helper and self.fault != "stock":
-                server = dict(version, additional="-pam.ac6ffec0f923", git_commit=COMMIT,
-                              git_tree_modified="true" if self.fault == "dirty" else "false")
-            return json.dumps(version) + json.dumps(server)
+            if not self.helper:
+                return json.dumps(version) * 2
+            fork = dict(version, additional="-pam.ac6ffec0f923", git_commit=COMMIT, git_tree_modified="false")
+            client = version if self.fault == "stock_cli" else fork
+            server = version if self.fault == "stock" else fork
+            if self.fault == "dirty":
+                server = dict(fork, git_tree_modified="true")
+            return json.dumps(client) + json.dumps(server)
         if self.helper and token in USERS:
             name = "reviewer" if token == VIEWER else "peer"
             own = probe.native_review.SCOPES[name][1]
@@ -307,7 +310,7 @@ class ObserverMutationTests(unittest.TestCase):
             with self.assertRaisesRegex(probe.auth.Blocked, "invalid_check_mode"):
                 probe.run(self.root, PROJECT, **{flag: True})
         self.preflight.assert_not_called()
-        for self.fault in ("stock", "dirty"):
+        for self.fault in ("stock_cli", "stock", "dirty"):
             with self.assertRaisesRegex(probe.auth.Blocked, "version_mismatch"):
                 probe.run(self.root, PROJECT, **STRICT)
         self.fault = None

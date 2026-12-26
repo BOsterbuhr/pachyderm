@@ -57,20 +57,19 @@ def _permissions(cli, token, *resource, viewer=False):
 
 
 def _version(cli, *, require_sanitized_s3):
-    # pachctl prints the client first. The server's git_tree_modified is
-    # the original Go build setting, encoded as a string in version.proto.
+    # A mismatched client can add version warnings to denial messages. Check
+    # both builds and keep the exact stderr checks. version.proto uses strings
+    # for the original Go git_tree_modified setting.
     versions = list(native_setup._objects(auth._read(cli, "version", "--raw", "--timeout", "5s")))
     keys = ("major", "minor", "micro")
-    auth._require(len(versions) == 2 and all([v.get(k) for k in keys] == [2, 12, 2] for v in versions),
-                  "version_mismatch")
-    client, server = versions
     suffix = _FORK_SUFFIX if require_sanitized_s3 else ""
-    auth._require(client.get("additional", "") == "" and server.get("additional", "") == suffix,
-                  "version_mismatch")
-    if require_sanitized_s3:
-        auth._require(all(type(v[k]) is int for v in versions for k in keys)
-                      and server.get("git_commit") == _FORK_COMMIT
-                      and server.get("git_tree_modified") == "false", "version_mismatch")
+    auth._require(len(versions) == 2, "version_mismatch")
+    for v in versions:
+        auth._require([v.get(k) for k in keys] == [2, 12, 2] and v.get("additional", "") == suffix,
+                      "version_mismatch")
+        if require_sanitized_s3:
+            auth._require(all(type(v[k]) is int for k in keys) and v.get("git_commit") == _FORK_COMMIT
+                          and v.get("git_tree_modified") == "false", "version_mismatch")
     return "2.12.2" + suffix
 
 
