@@ -228,6 +228,10 @@ def run():
     snapshot_trial(session)
     crash_trial(session)
     suspension_trial(session, PostgresStore("alpha", "pam-suspend", lambda: session("tenant_a")))
+    from scale_races import exercise as race_scale
+    from scale_controller import exercise as signed_scale
+    race_scale(session)
+    signed_scale(session)
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)
