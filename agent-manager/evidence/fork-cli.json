@@ -1,0 +1,23 @@
+{
+  "copies": 2,
+  "live_cluster": false,
+  "os": "darwin",
+  "production_authorized": false,
+  "release_client_replaced": false,
+  "schema": 1,
+  "scope": "local_cli_build_and_client_only_version",
+  "sha256": "f201ff63bd41f63af7736ca09c42d42c42e062c5b04c29b6952cc31b02fbd56a",
+  "stage_authorized": false,
+  "status": "verified",
+  "version": {
+    "additional": "-pam.ac6ffec0f923",
+    "build_date": "2026-12-26T18:51:19Z",
+    "git_commit": "ac6ffec0f923fee34d77838e2ab15c5914d6c078",
+    "git_tree_modified": "false",
+    "go_version": "go1.24.2",
+    "major": 2,
+    "micro": 2,
+    "minor": 12,
+    "platform": "arm64"
+  }
+}

@@ -78,6 +78,36 @@ diff -u evidence/fork-image.json "$build/image.json"
 
 The two public JSON manifests are byte-exact outputs from `docker buildx imagetools inspect --raw` on the locked release index and its Linux ARM64 child. Reformatting the files changes their digests. The test checks distinct files, hashes and build settings. Independent source checkouts and cache history remain operator responsibilities.
 
+### Matching operator client
+
+A prerelease server requires the same prerelease client. Do not suppress compatibility warnings. The observer checks read exact command results. The [client comparison](../evidence/fork-cli.json) used the same two clean clones on Darwin ARM64, a separate shared CLI compiler cache and the pinned Go toolchain. Public CLI dependencies missing from the local cache were fetched using the repository module checksums. The commands below assume a prefilled cache.
+
+Run in the same shell as the image build, before deleting the scratch directory. This produces workstation binaries without touching the installed release client or opening a session.
+
+```sh
+for copy in first second
+do
+  (
+    cd "$build/$copy"
+    test "$(git rev-parse HEAD)" = "$rev"
+    test -z "$(git status --porcelain)"
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOCACHE="$build/cache-cli" \
+      go build -p 4 -mod=readonly -trimpath -buildvcs=true \
+        -ldflags="-X github.com/pachyderm/pachyderm/v2/src/version.AppVersion=2.12.2 -X github.com/pachyderm/pachyderm/v2/src/version.AdditionalVersion=-pam.ac6ffec0f923" \
+        -o "$build/$copy-pam-pachctl" ./src/server/cmd/pachctl
+    test -z "$(git status --porcelain)"
+  )
+done
+cmp "$build/first-pam-pachctl" "$build/second-pam-pachctl"
+test "$(shasum -a 256 "$build/first-pam-pachctl" | cut -d ' ' -f 1)" = \
+  f201ff63bd41f63af7736ca09c42d42c42e062c5b04c29b6952cc31b02fbd56a
+mkdir "$build/empty-home"
+env -i HOME="$build/empty-home" PACH_CONFIG="$build/empty-home/config" \
+  "$build/first-pam-pachctl" version --client-only --raw
+```
+
+Only use the matching client as `bin/pachctl` in a separate authorized fork runtime. The [read probe](observer-access.md#qualify-generic-s3-object-denials) compares both build identities before assessing grants. The [write probe](observer-mutation.md#restricted-fork-mode) also requires the read result and its own fixed native helper.
+
 ### Release limits
 
 **Do not deploy this archive.** It lacks the PostgreSQL 17 clients required by the [upstream image test](https://github.com/BOsterbuhr/pachyderm/blob/ac6ffec0f923fee34d77838e2ab15c5914d6c078/oci/pachd_image_test.yaml). The [locked packages](https://github.com/BOsterbuhr/pachyderm/blob/ac6ffec0f923fee34d77838e2ab15c5914d6c078/private/apt/apt.lock.json) for `postgresql-client-17`, `libpq5` and `postgresql-client-common` were unavailable at the pinned URLs and archive paths. Obtain hash-matching packages or review an updated package lock separately. Verify the full build, database recovery, worker and sidecar compatibility, issuer, restricted role checks and rollback in a dedicated environment. This check authorizes no deployment, licensing, staging or production change.
