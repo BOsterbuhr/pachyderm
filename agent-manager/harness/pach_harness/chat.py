@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from urllib.parse import urlsplit
 import webbrowser
 
@@ -172,26 +173,36 @@ def serve(args):
             chat = stack.enter_context(closing(Chat(
                 args.data_dir or root / "chat", config, provider=provider, remote=remote,
                 pipeline=pipeline, mirror=mirror, deployment=deployment, live=bool(pipeline))))
-            http = stack.enter_context(ChatHTTP(args.port, chat))
-            http.timeout = 0.5
-            url = f"{http.origin}/#{http.token}"
+            console = bool(pipeline and (config.get("local_llama") or config.get("local_qwen")))
+            if console:
+                from .chat_commands import connect
+                stack.enter_context(connect(mirror, chat))
+                url = "http://localhost:4000/project/pam-chat/conversations?new"
+            else:
+                http = stack.enter_context(ChatHTTP(args.port, chat))
+                http.timeout = 0.5
+                url = f"{http.origin}/#{http.token}"
             print(f"Model: {config['model']} ({provider})", flush=True)
             print(f"Python agent budget: {config['code_tokens']} tokens", flush=True)
-            if pipeline:
+            if pipeline and not console:
                 print("Native turns go to pam-chat. Watch http://localhost:4000/project/pam-chat/conversations",
                       flush=True)
             if remote:
                 print("Messages and recent history go to this provider. API charges may apply.", flush=True)
-            print(f"Private chat link: {url}\nKeep this terminal open. Press Ctrl+C to stop.", flush=True)
+            print(("Console chat: " if console else "Private chat link: ") + url +
+                  "\nKeep this terminal open. Press Ctrl+C to stop.", flush=True)
             if not args.no_open:
                 try:
                     opened = webbrowser.open_new_tab(url)
                 except (webbrowser.Error, OSError):
                     opened = False
                 if not opened:
-                    print("Open the private link above in your browser.", flush=True)
+                    print("Open the link above in your browser.", flush=True)
             while all(p.poll() is None for p in processes):
-                http.handle_request()
+                if console:
+                    time.sleep(.5)
+                else:
+                    http.handle_request()
             raise ChatError("A model or pilot connection closed. Restart chat to reconnect.")
     except KeyboardInterrupt:
         return 0

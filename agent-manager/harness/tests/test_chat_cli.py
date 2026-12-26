@@ -115,6 +115,24 @@ class LauncherTests(unittest.TestCase):
                     calls.append(call("service/pachyderm-proxy", 8080, "4000"))
                 self.assertEqual(forward.call_args_list, calls)
 
+    def test_managed_native_chat_opens_console_without_another_http_listener(self):
+        self.args.endpoint = self.args.model = None
+        self.args.local_only = False
+        with ExitStack() as stack:
+            connect = stack.enter_context(patch("pach_harness.chat_commands.connect"))
+            stack.enter_context(patch.object(chat, "_connect", return_value=("writer", "sender", "deployment", [])))
+            stack.enter_context(patch.object(chat, "_llama", return_value=nullcontext(
+                (None, "http://127.0.0.1:19001/v1/chat/completions", "ephemeral"))))
+            app = stack.enter_context(patch.object(chat, "Chat"))
+            listener = stack.enter_context(patch.object(chat, "ChatHTTP"))
+            browser = stack.enter_context(patch.object(chat.webbrowser, "open_new_tab"))
+            stack.enter_context(patch.object(chat.time, "sleep", side_effect=KeyboardInterrupt))
+            self.assertEqual(chat.serve(self.args), 0)
+            browser.assert_called_once_with("http://localhost:4000/project/pam-chat/conversations?new")
+            listener.assert_not_called()
+            connect.assert_called_once_with("sender", app.return_value)
+            self.assertNotIn("ephemeral", self.output.getvalue())
+
     def test_default_and_named_llama_use_only_the_managed_endpoint_and_session_key(self):
         endpoint = "http://127.0.0.1:19001/v1/chat/completions"
         self.args.endpoint = None
