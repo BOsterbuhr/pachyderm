@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pachyderm/pachyderm/v2/src/auth"
 	"github.com/pachyderm/pachyderm/v2/src/internal/client"
@@ -341,28 +342,52 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	named(observer, "unknown-project", output, false)
 	named(viewer, project, output, true)
 
-	// PFS direct spec commit access is separate from the PPS read policy.
-	inspectSpec := func(c *client.APIClient, required bool) {
+	// The public spec metadata paths must agree with the pipeline output
+	// policy. Check the first row itself, never just a final stream status.
+	specResult := func(ci *pfs.CommitInfo, err error, allowed bool) {
 		t.Helper()
-		ci, err := c.PfsAPIClient.InspectCommit(c.Ctx(), &pfs.InspectCommitRequest{Commit: specRepo.NewCommit("master", "")})
-		if err == nil {
-			if ci.GetCommit().GetId() != spec.Id {
-				t.Fatal("unexpected inspected spec commit")
+		if !allowed {
+			if ci != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+				t.Fatalf("expected explicit spec metadata denial, got %s", status.Code(err))
 			}
-		} else if required || status.Code(err) != codes.PermissionDenied || ci != nil {
-			t.Fatal("unexpected spec commit inspection failure")
+			return
 		}
-		if !required {
-			t.Logf("B07 observation ungranted spec_commit=%t", ci != nil)
+		check("read spec metadata", err)
+		if ci.GetCommit().GetId() != spec.Id || ci.GetCommit().GetRepo().String() != specRepo.String() {
+			t.Fatal("unexpected spec commit identity")
 		}
 	}
-	inspectSpec(observer, false)
+	specAccess := func(c *client.APIClient, repo *pfs.Repo, allowed bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
+		defer cancel()
+		for _, id := range []string{"", spec.Id} {
+			ci, err := c.PfsAPIClient.InspectCommit(ctx, &pfs.InspectCommitRequest{Commit: repo.NewCommit("master", id)})
+			specResult(ci, err, allowed)
+		}
+		list, err := c.PfsAPIClient.ListCommit(ctx, &pfs.ListCommitRequest{Repo: repo, Number: 1, All: true})
+		check("start spec list", err)
+		ci, err := list.Recv()
+		specResult(ci, err, allowed)
+		if allowed {
+			if _, err := list.Recv(); err != io.EOF {
+				t.Fatal("expected exactly one spec commit")
+			}
+		}
+		sub, err := c.PfsAPIClient.SubscribeCommit(ctx, &pfs.SubscribeCommitRequest{Repo: repo, Branch: "master", All: true})
+		check("start spec subscription", err)
+		ci, err = sub.Recv()
+		specResult(ci, err, allowed)
+	}
+	specAccess(viewer, specRepo, true)
+	specAccess(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
 
 	access := func(repo, role string) {
 		t.Helper()
 		fileOnly := repo == output && role == auth.RepoFileReaderRole
 		canListJobs := repo == output && role == auth.RepoReaderRole
 		named(observer, project, output, fileOnly || canListJobs)
+		specAccess(observer, specRepo, fileOnly || canListJobs)
 		var got bytes.Buffer
 		err := observer.GetFile(commit, "/report.md", &got)
 		if repo == input {
@@ -419,7 +444,6 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 			if !found {
 				t.Fatal("missing data job")
 			}
-			inspectSpec(observer, true)
 		} else if !auth.IsErrNotAuthorized(err) || !strings.Contains(err.Error(), "PIPELINE_LIST_JOB") {
 			t.Fatal("expected explicit scoped job denial")
 		}
@@ -436,6 +460,24 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	access(output, auth.RepoFileReaderRole)
 	grant(output, auth.RepoReaderRole)
 	access(output, auth.RepoReaderRole)
+	// Keep the same authenticated subscription open across withdrawal. A
+	// successful update supplies a second spec commit and forces a new send.
+	ctx, cancel := context.WithTimeout(observer.Ctx(), 20*time.Second)
+	defer cancel()
+	sub, err := observer.PfsAPIClient.SubscribeCommit(ctx, &pfs.SubscribeCommitRequest{Repo: specRepo, Branch: "master", All: true})
+	check("subscribe before withdrawing output access", err)
+	ci, err := sub.Recv()
+	specResult(ci, err, true)
 	grant(output)
 	access("", "")
+	check("update synthetic pipeline", root.CreatePipeline(project, output, image,
+		[]string{"cp", "/pfs/reports/report.md", "/pfs/out/review.md"}, nil,
+		&pps.ParallelismSpec{Constant: 1}, client.NewPFSInput(project, input, "/*"), "master", true))
+	next, err := root.InspectPipeline(project, output, true)
+	check("verify new spec version", err)
+	if next.Version != 2 || next.GetSpecCommit().GetId() == "" || next.GetSpecCommit().GetId() == spec.Id {
+		t.Fatal("expected a new spec revision")
+	}
+	ci, err = sub.Recv()
+	specResult(ci, err, false)
 }
