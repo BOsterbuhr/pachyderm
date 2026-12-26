@@ -66,3 +66,9 @@ python3 -B -S -W error -m unittest tests.test_companion tests.test_run_control
 ```
 
 The loopback tests use disposable certificates generated with OpenSSL and a temporary database. They require no active Pachyderm installation.
+
+The process-level check runs the client and server in separate Python processes using disposable certificates. It restarts the listener twice against one database. The same admission key returns the original run. Suspension persists, the observer cannot suspend, pending export creates no file, and the trusted local controller can complete a separate run with a synthetic receipt. After the second restart, the observer can export the summary until its pin is removed. The next read must fail while the manager still has access.
+
+```sh
+python3 -B -S -W error -m unittest discover -s tests -p test_companion_restart.py
+```
