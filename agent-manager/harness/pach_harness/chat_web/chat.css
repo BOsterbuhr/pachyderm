@@ -97,11 +97,25 @@ header {
   align-items: center;
   border-bottom: 1px solid var(--line);
 }
-#toggleGraph, #progress, #follow, .viewStep {
+#console, #toggleGraph, #progress, #follow, .viewStep {
   font-size: 12px;
   color: var(--ink);
   font-weight: 550;
 }
+#console { white-space: nowrap; text-underline-offset: 3px }
+.receipt {
+  padding: 12px 14px;
+  border-radius: 9px;
+  margin: 0 0 12px;
+  max-height: 15em;
+  overflow: auto;
+  font: 13px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+  background: var(--surface);
+  color: var(--ink);
+}
+.receipt.failed { color: var(--warn); background: #fff1ee }
+.job { display: block; margin-top: 10px; font-size: 12px }
 #toggleGraph { padding: 6px 9px; border: 1px solid var(--line) }
 #toggleGraph[aria-expanded="true"] { background: #edf7f4; border-color: #cae6de }
 #timeline { display: flex; flex-direction: column; overflow-anchor: none }
@@ -168,7 +182,7 @@ select { font-size: 13px; font-weight: 550; background: #f0f4f3; border: 1px sol
 .dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #a0afad }
 .dot.completed { background: #1c8c73 }
 .dot.failed { background: var(--warn) }
-.dot.running, .dot.queued { background: #168977; animation: pulse 1.7s infinite }
+.dot.running, .dot.queued, .dot.publishing { background: #168977; animation: pulse 1.7s infinite }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px #16997730 } }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none !important } }
 #inspector { border-top: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; height: 38%; flex: none }

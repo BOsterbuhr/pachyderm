@@ -15,7 +15,7 @@ async function check(browser) {
   page.on('pageerror', e => errors.push(e.name));
   const turns = [];
   const id = 'a'.repeat(32);
-  const state = {model: 'local', provider: 'Test fixture', remote: false, conversations: []};
+  const state = {model: 'local', provider: 'Test fixture', remote: false, native: true, conversations: []};
   const detail = () => ({...state.conversations[0], turns});
   let reject = false;
   await page.route('**/*', route => {
@@ -42,7 +42,7 @@ async function check(browser) {
     const num = turns.length;
     assert.equal(conversation_id, num ? id : null);
     assert.match(key, /^[0-9a-f]{32}$/);
-    const status = num === 2 ? 'running' : 'completed';
+    const status = num === 2 ? 'running' : mode === 'code' ? 'publishing' : 'completed';
     state.conversations = [{id, title: 'My first chat', updated_at: num + 1, status}];
     const node = (n, label, parents) => ({
       id: num + ':' + n, label, parents, text: 'Result <a href="#">JS</a>',
@@ -56,18 +56,26 @@ async function check(browser) {
       node('s2', 'Critic', [num + ':plan']),
       node('answer', 'Assistant', [num + ':s1', num + ':s2']),
     ];
-    nodes.at(-1).status = status;
+    if (mode === 'code') {
+      nodes.splice(1, 3, {...node('sandbox', 'Python sandbox', [num + ':input']), text: 'stdout\n55 <img src=x>'});
+      nodes.at(-1).parents = [num + ':sandbox'];
+      nodes.push({...node('pipeline', 'Native pipeline', [num + ':answer']), status: 'running'});
+    } else nodes.at(-1).status = status;
     turns.push({id: String(num), mode, prompt, status, nodes});
     return route.fulfill({json: detail()});
   });
   const find = selector => page.locator(selector);
   await page.goto(origin + '/#synthetic');
+  await find('[data-mode="code"]').click();
+  assert.equal(await find('#mode').inputValue(), 'code');
   await find('.example').first().click();
   assert.equal(page.url(), origin + '/');
   assert.equal(await find('#mode').inputValue(), 'team');
   await find('#send').click();
   await page.waitForSelector('.answer');
   assert.equal(await find('.node').count(), 5);
+  assert.equal(await find('#console').getAttribute('href'),
+    'http://localhost:4000/project/pam-chat/conversations?conversation=' + id);
   await find('#prompt').fill('Follow-up <img src=x>');
   await page.keyboard.press('Enter');
   await page.waitForSelector('article:nth-child(2) .answer');
@@ -82,6 +90,18 @@ async function check(browser) {
   await find('#stop').click();
   await page.waitForSelector('#stop', {state: 'hidden'});
   assert.match(await find('article').last().innerText(), /Stopped/);
+  await find('#mode').selectOption('code');
+  await find('#prompt').fill('Run Python');
+  await find('#send').click();
+  await page.waitForSelector('article:last-child .receipt:visible');
+  assert.equal(await find('article img').count(), 0);
+  assert.equal(await find('#stop').isVisible(), false);
+  assert.match(await find('#progress').innerText(), /Publishing/);
+  const pipeline = turns.at(-1).nodes.at(-1);
+  state.conversations[0].status = turns.at(-1).status = pipeline.status = 'completed';
+  pipeline.native = {pipeline: 'run-' + id.slice(0, 16), job: 'b'.repeat(32)};
+  await page.waitForSelector('.job:visible');
+  assert.match(await find('.job:visible').innerText(), /Job bbbbbbbb · Complete/);
   await page.setViewportSize({width: 390, height: 750});
   await page.waitForSelector('#graph', {state: 'hidden'});
   await find('#toggleGraph').click();

@@ -10,8 +10,8 @@ function el(tag, cls, text) {
 function put(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
-const active = item => ['queued', 'running'].includes(item?.status);
-const statusText = {queued: 'Queued', running: 'Running', completed: 'Complete', failed: 'Failed', cancelled: 'Stopped'};
+const active = item => ['queued', 'running', 'publishing'].includes(item?.status);
+const statusText = {queued: 'Queued', running: 'Running', publishing: 'Publishing', completed: 'Complete', failed: 'Failed', cancelled: 'Stopped'};
 const isInput = n => n.id.endsWith(':input');
 const atEnd = node => node.scrollHeight - node.scrollTop - node.clientHeight < 48;
 const narrow = matchMedia('(max-width: 820px)');
@@ -29,7 +29,10 @@ let state, chat, selected = sessionStorage.getItem(chatKey);
 let operation = 0, timer, submitting = false, retry = null;
 let pinned, inspecting, collapsed = false;
 const drafts = new Map(), cards = new Map(), messages = new Map();
-const modeHint = {auto: 'Let the model choose specialists', team: 'Ask two specialists before answering', direct: 'One answer, no delegation'};
+const modeHint = {
+  auto: 'Choose agents or ask to run Python', team: 'Ask two specialists before answering',
+  code: 'Run Python in a fresh offline sandbox', direct: 'One answer, no delegation'
+};
 
 function notice(text = '') {
   $('notice').textContent = text;
@@ -108,8 +111,11 @@ function controls() {
   $('prompt').disabled = $('mode').disabled = !ready || submitting;
   $('send').disabled = !ready || submitting || !$('prompt').value.trim();
   $('send').hidden = active(chat);
-  $('stop').hidden = !active(chat);
-  $('stop').disabled = submitting;
+  $('stop').disabled = submitting || chat?.status === 'publishing';
+  $('stop').hidden = !active(chat) || chat.status === 'publishing';
+  $('console').hidden = !state?.native;
+  $('console').href = 'http://localhost:4000/project/pam-chat/conversations' +
+    (selected ? '?conversation=' + encodeURIComponent(selected) : '');
   $('newChat').disabled = submitting || !state;
   for (const b of document.querySelectorAll('.example')) b.disabled = !ready || submitting;
   put($('modeHint'), modeHint[$('mode').value]);
@@ -117,8 +123,9 @@ function controls() {
 function renderState() {
   put($('model'), state.model);
   put($('provider'), state.provider);
-  put($('privacy'), state.remote ? 'Messages go to ' + state.provider + '. API charges may apply.' :
-    'Local model · Conversations saved on this device');
+  const provider = state.remote ? 'Messages go to ' + state.provider + '. API charges may apply.' : 'Local model';
+  const storage = state.native ? 'Messages, code and results shared with pam-chat readers' : 'Chats saved on this device';
+  put($('privacy'), provider + ' · ' + storage);
   const nav = $('conversations');
   if (!state.conversations.length) {
     nav.replaceChildren(el('p', '', 'Your chats will appear here.'));
@@ -150,13 +157,23 @@ function renderTranscript() {
       const article = el('article'), head = el('div', 'responseHead');
       msg = {answer: el('div', 'answer'), step: el('button', 'viewStep'), error: el('p', 'error')};
       head.append(el('strong', '', 'Assistant'), msg.step);
-      article.append(el('div', 'question', turn.prompt), head, msg.answer, msg.error);
+      msg.output = el('pre', 'receipt');
+      msg.output.setAttribute('aria-label', 'Python sandbox output');
+      msg.job = el('small', 'job');
+      article.append(el('div', 'question', turn.prompt), head, msg.output, msg.answer, msg.job, msg.error);
       $('messages').append(article);
       messages.set(turn.id, msg);
     }
     const last = turn.nodes.at(-1);
     const answer = turn.nodes.find(n => n.id.endsWith(':answer'));
+    const sandbox = turn.nodes.find(n => n.id.endsWith(':sandbox'));
+    msg.output.hidden = !sandbox?.text;
+    msg.output.classList.toggle('failed', sandbox?.status === 'failed');
+    if (sandbox?.text) put(msg.output, 'Python sandbox · ' + sandbox.text);
     put(msg.answer, answer?.text || '');
+    const job = last?.native?.job;
+    msg.job.hidden = !job;
+    if (job) put(msg.job, last.native.pipeline + ' · Job ' + job.slice(0, 8) + ' · ' + statusText[last.status]);
     put(msg.error, turn.error || '');
     msg.error.hidden = !turn.error;
     const detail = active(turn) && last && !isInput(last) ? last.label + '…' : statusText[turn.status];
@@ -308,7 +325,7 @@ async function poll() {
       if (version !== operation || !token) return;
       renderChat(value);
     } else controls();
-    if (!retry) notice();
+    if (!retry) notice(state.sync_issue ? 'Console updates delayed. The harness will retry.' : '');
     schedule(active(chat) ? 400 : 3000);
   } catch (err) {
     if (version !== operation || !token) return;
