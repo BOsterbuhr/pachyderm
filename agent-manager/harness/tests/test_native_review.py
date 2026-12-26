@@ -68,6 +68,12 @@ class NativeReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(review.pach_auth.Blocked, "review_denial_unconfirmed"):
             probe("revoked")
 
+    def test_s3_preflight_precedes_session(self):
+        with patch.object(review.native_access, "_s3", return_value="unavailable") as s3:
+            with self.assertRaisesRegex(review.pach_auth.Blocked, "anonymous_s3_unconfirmed"):
+                review._check_receipt("cli", "private", self.user, {}, False)
+            s3.assert_called_once_with(None, self.user, {})
+
     def test_inherited_permissions_do_not_match_observer(self):
         self.identity.return_value = json.dumps(dict(project=dict(name="pam-a"),
             auth_info=dict(roles=["projectOwner"], permissions=["PROJECT_LIST_REPO"])))

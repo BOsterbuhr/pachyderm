@@ -94,6 +94,14 @@ def _denied(db, policy, authenticate, run, token, reason):
     raise ValueError("Unexpected access")
 
 
+def _check_receipt(cli, token, user, target, own):
+    expected = "verified" if own else "forbidden"
+    _require(native_access._s3(None, user, target) == "anonymous_rejected",
+             "anonymous_s3_unconfirmed")
+    _require(native_access._pfs(cli, token, user, target, own) == expected
+             and native_access._s3(token, user, target) == expected, "read_matrix_mismatch")
+
+
 def exercise(root):
     cli, deployment, admin = _admin(root)
     configured = pach_auth._object(_read(cli, "auth", "get-config", token=admin))
@@ -132,10 +140,8 @@ def exercise(root):
             foreign, = (p for p in runs if p != project)
             _grants(cli, token, foreign, own=False)
             _denied(db, policy, authenticate, runs[foreign], token, "foreign")
-            for pr, expected in [(project, "verified"), (foreign, "forbidden")]:
-                target = _receipt(root, pr)
-                _require(native_access._pfs(cli, token, user, target, pr == project) == expected
-                         and native_access._s3(token, user, target) == expected, "read_matrix_mismatch")
+            for pr in (project, foreign):
+                _check_receipt(cli, token, user, _receipt(root, pr), pr == project)
             policy.write_bytes(_encode(dict(schema=1, principals=principals, revoked=[user])))
             _denied(db, policy, authenticate, runs[project], token, "revoked")
             records.append(dict(reviewer=name, project=project, tenant=tenant,
