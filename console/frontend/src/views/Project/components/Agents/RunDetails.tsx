@@ -342,7 +342,8 @@ const RunDetails = ({
       )}
       {run.status === 'paused' && (
         <p className={styles.notice}>
-          Resume or cancel this run to release the local worker.
+          The local worker is paused. A model request already in progress may
+          continue generating. Resume or cancel to release the worker.
         </p>
       )}
       {!isActive(run) && !available && (

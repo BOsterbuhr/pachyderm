@@ -113,6 +113,41 @@ describe('agent management', () => {
     expect(screen.getByText('Repositories')).toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
   });
+  it.each([
+    [true, 'local'],
+    [false, 'demo'],
+  ] as const)(
+    'requires explicit Astra selection when local availability is %s',
+    async (available, expected) => {
+      request.mockResolvedValueOnce(
+        reply({
+          ...state,
+          models: [
+            {...state.models[1], available: true},
+            {...state.models[0], available},
+            {id: 'demo', name: 'Demo', available: true, detail: 'Scripted'},
+          ],
+        }),
+      );
+      open('?new=1');
+      const model = await screen.findByRole('combobox', {name: 'Model'});
+      expect(model).toHaveValue(expected);
+      fireEvent.change(model, {target: {value: 'astra'}});
+      expect(model).toHaveValue('astra');
+    },
+  );
+  it('shows a suspended schedule in the agent list, details and editor', async () => {
+    request.mockResolvedValueOnce(
+      reply({...state, agents: [{...agent, next_at: null}]}),
+    );
+    open('?agent=' + agent.id);
+    expect(await screen.findAllByText(/Schedule suspended/)).toHaveLength(2);
+    expect(screen.queryByText(/Every 60/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+    expect(
+      screen.getByText(/Saving with scheduling enabled restarts/),
+    ).toBeInTheDocument();
+  });
   it('creates a scheduled agent with selected tools and opens its first run', async () => {
     const create = base + '/agents';
     const start = create + '/' + agent.id + '/run';

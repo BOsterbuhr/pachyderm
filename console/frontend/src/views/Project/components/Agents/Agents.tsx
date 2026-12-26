@@ -15,6 +15,12 @@ import Editor from './Editor';
 import RunDetails, {dateTime, Status} from './RunDetails';
 import useStudio, {isActive} from './useStudio';
 
+const scheduleLabel = ({interval_min, next_at}: Agent) => {
+  if (!interval_min) return 'Manual';
+  if (next_at === null) return 'Schedule suspended';
+  return 'Every ' + interval_min + ' min';
+};
+
 type Open = (id: string) => void;
 const RunList = ({
   runs,
@@ -126,11 +132,7 @@ const AgentInfo = ({
           </div>
           <div>
             <dt>Schedule</dt>
-            <dd>
-              {agent.interval_min
-                ? 'Every ' + agent.interval_min + ' min'
-                : 'Manual'}
-            </dd>
+            <dd>{scheduleLabel(agent)}</dd>
           </div>
           {agent.next_at && (
             <div>
@@ -386,10 +388,7 @@ const Agents = () => {
                           a.model}
                       </small>
                       <small>
-                        {a.interval_min
-                          ? 'Every ' + a.interval_min + ' minutes'
-                          : 'Manual'}{' '}
-                        · Revision {a.revision}
+                        {scheduleLabel(a)} · Revision {a.revision}
                       </small>
                     </button>
                   ))}

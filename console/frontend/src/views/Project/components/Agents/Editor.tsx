@@ -22,7 +22,7 @@ const initial = (state: StudioState, agent?: Agent): Definition => ({
   model:
     agent?.model ??
     state.models.find((m) => m.id === 'local' && m.available)?.id ??
-    state.models.find((m) => m.available)?.id ??
+    state.models.find((m) => m.id === 'demo' && m.available)?.id ??
     '',
   tools: agent?.tools || [],
   repo: agent?.repo || '',
@@ -134,10 +134,16 @@ const Editor = ({agent, state, busy, save, cancel}: Props) => {
           <label>
             Model
             <select
+              aria-label="Model"
               value={draft.model}
               required
               onChange={(e) => patch({model: e.target.value})}
             >
+              {!draft.model && (
+                <option value="" disabled>
+                  Choose a model
+                </option>
+              )}
               {state.models.map((m) => (
                 <option key={m.id} disabled={!m.available} value={m.id}>
                   {m.name}
@@ -292,6 +298,9 @@ const Editor = ({agent, state, busy, save, cancel}: Props) => {
               />
             </label>
           </div>
+          <small>
+            The timeout excludes pauses, time awaiting approval and publication.
+          </small>
           <label className={styles.option}>
             <input
               type="checkbox"
@@ -318,7 +327,9 @@ const Editor = ({agent, state, busy, save, cancel}: Props) => {
                 onChange={(e) => patch({interval_min: Number(e.target.value)})}
               />
               <small>
-                The first scheduled run starts one interval after saving.
+                {agent?.interval_min && agent.next_at === null
+                  ? 'This schedule is suspended. Saving with scheduling enabled restarts it after one interval.'
+                  : 'The first scheduled run starts one interval after saving.'}
               </small>
             </label>
           )}
