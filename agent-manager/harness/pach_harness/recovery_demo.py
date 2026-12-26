@@ -169,11 +169,12 @@ def _sandbox(root):
     return shell
 
 
-def _resume_release(case, manager, binding, proof, journal):
+def _resume_release(case, manager, binding, proof, journal, credentials=None):
     """An explicit one-time resume for a proven release, never for a consumed claim."""
     _require(not os.path.lexists(case / "execution.json"), "Existing execution. Use --restore.")
     root = case.parent
-    pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl")
+    pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl",
+                            credentials=credentials)
     pach.probe()
     packet = _read(case, "binding.json")["packet"]
     if "delivery_id" in proof:
@@ -191,7 +192,8 @@ def _resume_release(case, manager, binding, proof, journal):
     return verified
 
 
-def _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume):
+def _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume,
+             credentials=None):
     """Fresh host, new client keys. Never issue a claim for an uncertain dispatch."""
     from .completion_journal import CompletionJournal
     volume, binding, proof = material
@@ -204,7 +206,7 @@ def _restore(cluster, cleanup, directory, pins, policy, clients, case, material,
         manager = clients["manager"]
         journal = CompletionJournal(case)
         if resume:
-            proof = _resume_release(case, manager, binding, proof, journal)
+            proof = _resume_release(case, manager, binding, proof, journal, credentials)
         state = journal.reconcile(manager, binding, proof)
         _require(state["state"] == "completed", "Incomplete recovery. Hold for operator review.")
         expect_denial(clients["observer"], "inspect", binding, 403)
@@ -242,18 +244,20 @@ def _drop_release(pach, case):
     raise PachError("Release response loss was not exercised")
 
 
-def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release):
+def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release,
+              credentials=None):
     from .completion_journal import CompletionJournal
     shell = None if stop_after_release else _sandbox(root)
     manager = clients["manager"]
-    pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl")
+    pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl",
+                            credentials=credentials)
     pach.probe()
     ledger_id = secrets.token_hex(16)
     first = cluster.install(cleanup, directory, pins, ledger_id=ledger_id, policy=policy)
     _durable(case, "volume.json", dict(ledger_id=ledger_id, pvc_uid=cluster.pvc_uid, project=case.name))
     print("Volume bound", flush=True)
     with cluster.forward():
-        pach.provision()
+        pach.provision(existing_project=credentials is not None)
         cleanup.callback(pach._cmd, "stop", "pipeline", "review-notes")
         pach.submit(TASK, lambda binding, packet: _durable(
             case, "binding.json", dict(binding=binding, packet=packet)))
@@ -302,7 +306,7 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, st
     print("Two replacements, one claim and one immutable result", flush=True)
 
 
-def run(root, restore=None, *, resume=False, stop_after_release=False):
+def run(root, restore=None, *, resume=False, stop_after_release=False, native=False):
     from .dispatch_volume import PersistentCluster
     _require(root.is_dir() and root.stat().st_uid == os.getuid()
              and root.stat().st_mode & 0o077 == 0, "Expected private runtime directory")
@@ -321,17 +325,25 @@ def run(root, restore=None, *, resume=False, stop_after_release=False):
     with tempfile.TemporaryDirectory(dir=case) as temp, ExitStack() as cleanup:
         directory = Path(temp)
         pins, policy, clients = _identities(directory, project)
+        credentials = None
+        if native:
+            from .native_dispatch import session
+            _require(resume or material is None, "Completion readback requires no Pachyderm session")
+            credentials = cleanup.enter_context(session(root, project, provision=material is None))
         if material is None:
-            _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release)
+            _exercise(root, cluster, cleanup, directory, pins, policy, clients, case,
+                      stop_after_release, credentials)
         else:
-            _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume)
+            _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume, credentials)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--synthetic-only", action="store_true", required=True,
-                        help="Isolated pilot only. No native Pachyderm user authentication.")
+                        help="Use only synthetic pilot data")
+    parser.add_argument("--native", action="store_true",
+                        help="Use an operator-provisioned short-lived project robot")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--restore", metavar="PROJECT", help="Reconcile recorded work without execution")
     mode.add_argument("--resume-released", metavar="PROJECT",
@@ -342,4 +354,4 @@ if __name__ == "__main__":
     os.umask(0o077)
     resume = options.resume_released is not None
     run(options.runtime.resolve(strict=True), options.resume_released if resume else options.restore,
-        resume=resume, stop_after_release=options.stop_after_release)
+        resume=resume, stop_after_release=options.stop_after_release, native=options.native)
