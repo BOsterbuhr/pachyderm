@@ -98,7 +98,7 @@ refuse 42501 alpha 'SELECT * FROM pam.dispatch_ledgers'
 refuse 42501 alpha 'SELECT * FROM pam.dispatch_bindings'
 refuse 42501 alpha 'SELECT * FROM pam.dispatch_events'
 refuse 55000 admin -c 'DELETE FROM pam.dispatch_events'
-refuse 55000 admin -c 'TRUNCATE pam.dispatch_bindings, pam.dispatch_events'
+refuse 55000 admin -c 'TRUNCATE pam.dispatch_bindings, pam.dispatch_events, pam.dispatch_import_rows'
 
 request=00000000-0000-4000-8000-000000000001
 call=00000000-0000-4000-8000-000000000002
