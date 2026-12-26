@@ -759,3 +759,91 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	listHistory(viewer, project, output, true, client.NewCommitSet(spec.Id))
 	listHistory(observer, project, output, false, client.NewCommitSet(spec.Id))
 }
+
+// Both commits belong to one transaction, without any jobs or provenance
+// linking them. Withdrawing access to the first must stop the open set even
+// though the reader can still wait for the second commit individually.
+func TestRestrictedCommitSetWait(t *testing.T) {
+	env := restrictedAuthEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	root := env.PachClient.WithCtx(ctx)
+	const project, first, pending, robot = "wait-test", "first", "pending", "wait-reader"
+	check := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", step, status.Code(err))
+		}
+	}
+	session, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: robot, Ttl: 300})
+	check("issue wait session", err)
+	reader := root.WithCtx(ctx)
+	reader.SetAuthToken(session.Token)
+	who, err := reader.WhoAmI(reader.Ctx(), &auth.WhoAmIRequest{})
+	check("verify wait session", err)
+	if who.Username != auth.RobotPrefix+robot || who.Expiration == nil {
+		t.Fatal("unexpected wait identity or lifetime")
+	}
+	grant := func(repo string, roles ...string) {
+		t.Helper()
+		check("change wait reader grant", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, who.Username, roles))
+	}
+	check("create wait project", root.CreateProject(project))
+	for _, repo := range []string{first, pending} {
+		check("create wait repo", root.CreateRepo(project, repo))
+		grant(repo, auth.RepoFileReaderRole)
+	}
+	txn, err := root.RunBatchInTransaction(func(batch *client.TransactionBuilder) error {
+		if _, err := batch.StartCommit(project, first, "master"); err != nil {
+			return err
+		}
+		_, err := batch.StartCommit(project, pending, "master")
+		return err
+	})
+	check("start two independent commits", err)
+	id := txn.GetTransaction().GetId()
+	if id == "" {
+		t.Fatal("missing wait commit set ID")
+	}
+	finish := func(repo string) {
+		t.Helper()
+		check("finish wait commit", root.FinishCommit(project, repo, "master", id))
+		ci, err := reader.WaitCommit(project, repo, "master", id)
+		check("wait for individual commit", err)
+		if ci.GetCommit().GetId() != id || ci.GetCommit().GetRepo().GetName() != repo || ci.Finished == nil || ci.Error != "" {
+			t.Fatal("unexpected individual commit")
+		}
+	}
+	finish(first)
+	stream, err := reader.PfsAPIClient.InspectCommitSet(reader.Ctx(), &pfs.InspectCommitSetRequest{
+		CommitSet: client.NewCommitSet(id), Wait: true,
+	})
+	check("open commit set wait", err)
+	row, err := stream.Recv()
+	check("receive first finished member", err)
+	if row.GetCommit().GetId() != id || row.GetCommit().GetRepo().GetName() != first || row.Finished == nil {
+		t.Fatal("unexpected first set member")
+	}
+	// The first delivery is the synchronization point. The only remaining
+	// member cannot finish until the grant change has committed.
+	grant(first)
+	finish(pending)
+	row, err = stream.Recv()
+	if row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+		t.Fatalf("expected withdrawal denial before second member, got %s", status.Code(err))
+	}
+	grant(first, auth.RepoFileReaderRole)
+	rows, err := reader.WaitCommitSetAll(id)
+	check("wait after restoring access", err)
+	want := map[string]bool{first: true, pending: true}
+	for _, ci := range rows {
+		name := ci.GetCommit().GetRepo().GetName()
+		if !want[name] || ci.GetCommit().GetId() != id || ci.Finished == nil {
+			t.Fatal("unexpected restored set member")
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatal("incomplete restored commit set")
+	}
+}
