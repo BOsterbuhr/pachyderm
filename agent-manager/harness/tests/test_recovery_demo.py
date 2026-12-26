@@ -56,12 +56,12 @@ class RecoveryDemoTests(unittest.TestCase):
     def test_missing_mode_or_existing_result_stops_before_cluster(self):
         with patch("pach_harness.dispatch_volume.PersistentCluster") as cluster:
             with self.assertRaises(PachError):
-                run(self.root, resume=True)
+                run(self.root, resume=True, native=True)
             with self.assertRaises(PachError):
-                run(self.root, self.case.name, stop_after_release=True)
+                run(self.root, self.case.name, stop_after_release=True, native=True)
             (self.case / "execution.json").symlink_to(self.root / "missing")
             with self.assertRaisesRegex(PachError, "Existing execution"):
-                run(self.root, self.case.name, resume=True)
+                run(self.root, self.case.name, resume=True, native=True)
             cluster.assert_not_called()
 
     def test_resume_requires_native_verification_before_sandbox(self):
