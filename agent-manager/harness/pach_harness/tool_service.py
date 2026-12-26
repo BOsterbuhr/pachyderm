@@ -14,8 +14,8 @@ from . import dispatch_server as rpc
 from .archive import _SECRET
 from .companion import _Parser, _port, _require
 from .envelopes import VERSION, ProtocolError, _LIMIT, decode_request, host_step
-from .host_adapter import HostAdapter, _CALL_ID
-from .journal import Journal
+from .host_adapter import HostAdapter, VERSION as TOOL_VERSION, _CALL_ID
+from .journal import Journal, _canonical
 from .native_identity import Principal
 from .store import Store
 from .tree import MAX_AGENTS, MAX_TURNS
@@ -47,6 +47,47 @@ def _configuration(path):
              and all(rpc._matches(rpc._SHA, pin) for pin in actors.values())
              and len(set(actors.values())) == len(actors))
     return cfg
+
+
+def _check_history(store, journal, run_id, cfg):
+    """Match the private receipts to committed turns without executing any tool."""
+    version, state = store.load(run_id)
+    events = store.events(run_id)
+    calls = journal._completed(cfg["tenant"], run_id)
+    # Rejections consume a turn reservation but never advance the checkpoint.
+    _require(len(calls) == cfg["budget"] - store.remaining(run_id))
+    accepted = [row for row in calls if row["receipt"] != _canonical({"error": "tool_rejected"})]
+    _require(len(accepted) == len(events) == version)
+    history = state["history"]
+    _require(sum(map(len, history.values())) == version)
+    agents = {agent["id"]: agent for agent in state["agents"]}
+    _require(agents["a1"]["task"] == state["goal"] == cfg["goal"])
+    positions = {"a1": 0}
+    for checkpoint, (row, event) in enumerate(zip(accepted, events), 1):
+        actor = row["actor"]
+        _require(actor in cfg["actors"] and actor in positions and event["seq"] == checkpoint
+                 and event["agent_id"] == actor and event["tool"] == row["tool"])
+        turn = history[actor][positions[actor]]
+        positions[actor] += 1
+        _require(turn.keys() == {"tool", "args", "reason", "result"}
+                 and turn["tool"] == row["tool"] and turn["reason"] == event["detail"])
+        request = dict(version=TOOL_VERSION, checkpoint=checkpoint - 1, project=cfg["project"],
+                       tool=turn["tool"], args=turn["args"], reason=turn["reason"])
+        receipt = dict(version=TOOL_VERSION, checkpoint=checkpoint, call_id=row["call_id"],
+                       result=turn["result"])
+        _require(sha256(_canonical(request).encode()).hexdigest() == row["args_sha256"]
+                 and _canonical(receipt) == row["receipt"])
+        if row["tool"] == "spawn_agent":
+            expected = f"a{len(positions) + 1}"
+            child = agents[expected]
+            _require(turn["result"] == {"id": expected} and child["parent_id"] == actor
+                     and child["name"] == turn["args"]["name"] and child["task"] == turn["args"]["task"])
+            positions[expected] = 0
+        elif row["tool"] == "complete":
+            _require(turn["result"] == {"status": agents[actor]["status"]})
+            if agents[actor]["status"] == "completed":
+                _require(agents[actor]["result"] == turn["args"]["result"])
+    _require(positions.keys() == history.keys() and list(positions) == [a["id"] for a in state["agents"]])
 
 
 def _admit(cleanup, case, cfg, create):
@@ -81,9 +122,7 @@ def _admit(cleanup, case, cfg, create):
             os.fsync(output.fileno())
     else:
         _require(saved == record)
-        version, _ = store.load(root.run_id)
-        events = journal.events(manager.tenant, root.run_id)
-        _require(version <= sum(event["status"] == "completed" for event in events))
+        _check_history(store, journal, root.run_id, cfg)
     return root.run_id, settings
 
 

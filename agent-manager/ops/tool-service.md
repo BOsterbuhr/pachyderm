@@ -69,8 +69,10 @@ The service checks the current certificate pin, URI, tenant, project, run and ac
 
 ## Restart and recover
 
-Stop the listener with Ctrl-C. Restart with the same arguments and omit `--create`. One local directory lock prevents cooperating listeners from sharing the case concurrently. Keep both SQLite files and the run record together. This is local restart coverage and provides no protection against rollback or loss of trusted state.
+Stop the listener with Ctrl-C. Restart with the same arguments and omit `--create`. One local directory lock prevents cooperating listeners from sharing the case concurrently. Keep both SQLite files and the run record together.
+
+Before listening, the service matches each successful receipt in `calls.db` to a consecutive checkpoint in `tree.db`. It checks the original intent, actor, tool, argument digest, history and result, including the identity of each spawned child. A rejected call uses one budget reservation without advancing the checkpoint. Cached deliveries consume neither. If the records disagree or a charged turn has no receipt, startup stops. Preserve the case for reconciliation. The check cannot detect a coordinated rollback to an earlier consistent pair or authenticate files changed by the trusted operator.
 
 If the host loses a committed reply, repeat only the original call ID, run ID, checkpoint and proposal under the original actor credential. The client makes one request per invocation. Each reply has a fresh delivery ID. The private journal tracks its own delivery IDs and returns the committed receipt on an exact retry. A changed request under the same ID conflicts. Treat `outcome_unknown` as a hold for reconciliation. Never work around uncertainty by changing the call ID. See the [v1 error codes](envelopes.md).
 
-From `harness`, run `python3 -B -S -W error -m unittest tests.test_tool_service`. The tests use OpenSSL for temporary certificates. They exercise process restarts, a discarded reply, an unread response, one child after redelivery, parent and child access, foreign denial and revocation. They require no live cluster.
+From `harness`, run `python3 -B -S -W error -m unittest tests.test_tool_service tests.test_journal`. The tests use OpenSSL for temporary certificates. They exercise independent rollback of each database, changed receipts and history, process restarts, a discarded reply, an unread response, one child after redelivery, parent and child access, foreign denial and revocation. They require no live cluster.

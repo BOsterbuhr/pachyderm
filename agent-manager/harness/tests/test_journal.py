@@ -58,6 +58,20 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(len(journal.events("tenant", "run")), 2)
         self.assertEqual(callback.call_count, 3)
 
+    def test_private_completions_require_matching_intents_and_exclude_redeliveries(self):
+        with closing(Journal(self.path)) as journal:
+            journal.invoke(*self.key, self.args, lambda: {"content": "private"})
+            journal.invoke(*self.key, self.args, self.fail)
+            self.assertEqual(journal._completed("other", "run"), [])
+            self.assertEqual(journal._completed("tenant", "other"), [])
+            row, = journal._completed("tenant", "run")
+            self.assertEqual(json.loads(row["receipt"]), {"content": "private"})
+            self.assertNotIn("private", json.dumps(journal.events("tenant", "run")))
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("UPDATE call_events SET delivery_id='other' WHERE status='intent'")
+            with self.assertRaisesRegex(RuntimeError, "matching intent"):
+                journal._completed("tenant", "run")
+
     def test_intent_visible_and_exclusive_during_callback(self):
         started, release = Event(), Event()
 

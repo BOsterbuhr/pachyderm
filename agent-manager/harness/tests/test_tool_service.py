@@ -7,6 +7,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,56 @@ class ToolServiceTests(unittest.TestCase):
         with self.assertRaises(envelopes.ManagerError) as caught:
             host.step(call_id=ident, checkpoint=checkpoint, call=proposal)
         self.assertEqual(caught.exception.code, code)
+
+    def refused_restart(self):
+        failed = subprocess.run(self.command(False), cwd=ROOT, capture_output=True, timeout=8)
+        self.assertEqual((failed.returncode, failed.stdout), (1, b""))
+        self.assertNotIn(str(self.case).encode(), failed.stderr)
+
+    def test_independent_rollback_after_rejection_and_spawn_refuses_restart(self):
+        with self.server(create=True):
+            self.failure("tool_rejected", self.host(), "missing", 0, call("pfs_get", commit="c1"))
+        files = [self.case / name for name in ("tree.db", "calls.db")]
+        rejected = {path: path.read_bytes() for path in files}
+        with self.server():
+            self.host().step(call_id="spawn", checkpoint=0, call=SPAWN)
+        for path in files:
+            with self.subTest(rolled_back=path.name):
+                original = path.read_bytes()
+                path.write_bytes(rejected[path])
+                self.refused_restart()
+                path.write_bytes(original)
+        with self.server():
+            retry = self.host().step(call_id="spawn", checkpoint=0, call=SPAWN)
+            self.assertEqual(retry["data"]["outcome"]["result"], {"id": "a2"})
+            self.host("child").step(call_id="decision", checkpoint=1, call=call("complete", result="HOLD"))
+        with self.server():
+            self.host().step(call_id="finish", checkpoint=2, call=call("complete", result="HOLD"))
+
+    def test_equal_length_unmatched_receipts_events_and_state_refuse_restart(self):
+        with self.server(create=True):
+            self.host().step(call_id="spawn", checkpoint=0, call=SPAWN)
+            self.host("child").step(call_id="decision", checkpoint=1, call=call("complete", result="HOLD"))
+        for name, sql in (
+            ("calls", """UPDATE call_events SET receipt=json_set(receipt,'$.checkpoint',2)
+                         WHERE status='completed' AND call_id='spawn'"""),
+            ("calls", """UPDATE call_events SET receipt=json_set(receipt,'$.result.id','a3')
+                         WHERE status='completed' AND call_id='spawn'"""),
+            ("calls", "UPDATE call_events SET args_sha256='changed' WHERE call_id='spawn'"),
+            ("calls", "UPDATE call_events SET actor='a2' WHERE call_id='spawn'"),
+            ("tree", "UPDATE events SET payload=json_set(payload,'$.tool','pfs_get') WHERE seq=1"),
+            ("tree", "UPDATE events SET seq=3 WHERE seq=2"),
+            ("tree", "UPDATE runs SET state=json_remove(state,'$.agents[1]')"),
+            ("tree", "UPDATE runs SET state=json_set(state,'$.agents[1].result','PASS')"),
+            ("tree", "UPDATE runs SET state=json_set(state,'$.history.a2[0].args.result','PASS')"),
+        ):
+            with self.subTest(change=sql):
+                path = self.case / (name + ".db")
+                original = path.read_bytes()
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute(sql)
+                self.refused_restart()
+                path.write_bytes(original)
 
     def test_lost_spawn_restart_retry_child_and_revoked_cached_read(self):
         deliveries = []
@@ -231,6 +282,4 @@ class ToolServiceTests(unittest.TestCase):
             if issue == "missing":
                 self.config.write_bytes(original)
                 (self.case / "calls.db").unlink()
-            failed = subprocess.run(self.command(False), cwd=ROOT, capture_output=True, timeout=8)
-            self.assertEqual((failed.returncode, failed.stdout), (1, b""))
-            self.assertNotIn(str(self.case).encode(), failed.stderr)
+            self.refused_restart()

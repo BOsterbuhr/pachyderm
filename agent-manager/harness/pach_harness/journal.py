@@ -123,6 +123,24 @@ class Journal:
                 FROM call_events WHERE tenant=? AND run_id=? ORDER BY seq""", (tenant, run_id))
             return [dict(row, seq=i) for i, row in enumerate(rows, 1)]
 
+    def _completed(self, tenant: str, run_id: str) -> list[dict]:
+        """Private restart check. Never expose receipt bodies via the event feed."""
+        with self._lock:
+            rows = self._db.execute("""
+                SELECT c.call_id, c.actor, c.tool, c.args_sha256, c.receipt, i.seq AS intent
+                FROM call_events c LEFT JOIN call_events i
+                  ON i.tenant=c.tenant AND i.run_id=c.run_id AND i.call_id=c.call_id
+                 AND i.delivery_id=c.delivery_id AND i.actor=c.actor AND i.tool=c.tool
+                 AND i.args_sha256=c.args_sha256 AND i.status='intent' AND i.seq<c.seq
+                WHERE c.tenant=? AND c.run_id=? AND c.status='completed'
+                ORDER BY c.seq""", (tenant, run_id))
+            results = []
+            for row in rows:
+                if row["intent"] is None:
+                    raise RuntimeError("Call receipt lacks a matching intent")
+                results.append(dict(row))
+            return results
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
