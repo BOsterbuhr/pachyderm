@@ -130,7 +130,7 @@ def _validate_result(operation, arguments, result, status):
     _require(type(result) is dict and result.keys() == fields
              and _matches(_ID, result["run_id"])
              and _matches(_SHA, result["revision"])
-             and result["state"] in ("active", "suspended", "completed")
+             and result["state"] in ("active", "suspended", "completed", "held")
              and type(result["budget"]) is int and 1 <= result["budget"] <= 100
              and type(result["remaining"]) is int and 0 <= result["remaining"] <= result["budget"])
     if operation == "submit":

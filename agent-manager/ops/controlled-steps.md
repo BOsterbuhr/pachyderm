@@ -130,6 +130,11 @@ and the target effect stays unknown.
 - For an active run, `pam_control suspend "$RUN_ID"` stops the entire tree.
   Subsequent new calls and cached reads are denied. Suspension is permanent.
   Suspended and incomplete reviews leave exports pending.
+- A bound tree reports `held` when the next actor cannot take another turn,
+  the shared budget is exhausted or the tree has ended without completing
+  every branch. The operator can still recover an exact receipt or suspend
+  the run. Export stays pending. Use the updated companion CLI to read
+  this state. Older clients will reject it.
 - Every retry needs current authorization. Repeat only the original actor,
   call ID, checkpoint and proposal. If the outcome remains unknown, hold for
   reconciliation. Never use a fresh ID to bypass a missing receipt.

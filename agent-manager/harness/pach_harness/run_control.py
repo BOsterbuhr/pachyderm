@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from .manager import canonical
 from .native_identity import Principal
-from .tree import MAX_AGENTS, MAX_DEPTH, TOOLS
+from .tree import AgentTree, MAX_AGENTS, MAX_DEPTH, TOOLS
 
 
 _APP = 0x50414D52  # PAMR
@@ -122,10 +122,19 @@ def _summary(db, row):
                             WHERE (a.tenant,a.project,a.run_id)=(r.tenant,r.project,r.run_id))),0)
                          FROM runs r WHERE tenant=? AND project=? AND root=?""",
                       (row["tenant"], row["project"], row["root"])).fetchone()[0]
-    used += db.execute("SELECT count(*) FROM step_calls WHERE tenant=? AND project=? AND run_id=?",
-                       (row["tenant"], row["project"], row["root"])).fetchone()[0]
-    return {k: row[k] for k in ("run_id", "revision", "state", "budget")} | {
-        "remaining": row["budget"] - used}
+    key = row["tenant"], row["project"], row["root"]
+    result = {k: row[k] for k in ("run_id", "revision", "state", "budget")}
+    tree = db.execute("SELECT state FROM step_trees WHERE tenant=? AND project=? AND run_id=?", key).fetchone()
+    if tree:
+        used += db.execute("SELECT count(*) FROM step_calls WHERE tenant=? AND project=? AND run_id=?",
+                           key).fetchone()[0]
+        if row["state"] == "active":
+            # A cancelled descendant or an exhausted actor can stop a tree
+            # even if the root still has shared units. Exact retries remain safe.
+            turn = AgentTree.turn_context(json.loads(tree["state"]), row["budget"] - used)
+            if not turn or turn["remaining"] <= 0:
+                result["state"] = "held"
+    return result | {"remaining": row["budget"] - used}
 
 
 def _pin(db, scope, revision, tools=None):

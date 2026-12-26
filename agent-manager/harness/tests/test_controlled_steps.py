@@ -106,9 +106,32 @@ class ControlledStepsTests(unittest.TestCase):
         self.step(service, "a1", 2, "cancel_agent", id="a2")
         reply = self.step(service, "a1", 3, "complete", result="PASS")
         self.assertEqual(reply["data"]["outcome"]["result"], {"status": "incomplete"})
-        self.assertEqual(self.export()["status"], "pending")
+        self.assertEqual((self.export()["state"], self.export()["status"]), ("held", "pending"))
         with self.assertRaises(PermissionError):
             self.step(service, "a1", 4, "complete", result="PASS")
+
+    def test_exhausted_actor_is_held_with_units_left_and_can_recover_last_reply(self):
+        service = self.bind()
+        for n in range(20):
+            last = self.step(service, "a1", n, "list_agents")
+        row = self.export()
+        self.assertEqual((row["state"], row["remaining"], row["status"]), ("held", 2, "pending"))
+        self.assertEqual(self.step(self.bind(False), "a1", 19, "list_agents")["data"], last["data"])
+        with self.assertRaises(ControlError):
+            self.step(service, "a1", 20, "complete", result="PASS")
+        self.assertEqual(self.db.suspend(OWNER, self.run_id)["state"], "suspended")
+        with self.assertRaises(PermissionError):
+            self.step(service, "a1", 19, "list_agents")
+
+    def test_final_rejection_is_held_and_replay_does_not_charge_again(self):
+        run = self.db.submit(OWNER, "short", GOAL, PIN, 1)
+        self.run_id = run["run_id"]
+        service = self.bind(key="short", budget=1)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "tool_rejected"):
+                self.step(service, "a1", 0, "pfs_get", commit="c1")
+        row = self.export()
+        self.assertEqual((row["state"], row["remaining"], row["status"]), ("held", 0, "pending"))
 
     def test_two_managers_race_one_turn(self):
         services = self.bind(), self.bind(False)
