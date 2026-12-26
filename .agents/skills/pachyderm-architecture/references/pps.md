@@ -1,6 +1,6 @@
 # PPS pipelines, jobs, and workers
 
-Verified at `6e34b9a2320cd8e4d98d6bc55d6629bb6c9511f3`.
+Verified at `075de5b601c6799592e7ad359205adefdef1aced`.
 
 ## From pipeline spec to job
 
@@ -18,7 +18,7 @@ With [`PFS_RESTRICT_METADATA`](../../../../src/internal/pachconfig/config.go#L13
 
 With auth active, [ListJob scoped to a pipeline](../../../../src/server/pps/server/api_server.go#L783) requires `PIPELINE_LIST_JOB` on its output. [`repoFileReader`](../../../../src/server/auth/server/roles.go#L39) grants `REPO_READ`, so it permits pipeline inspection. [`repoReader`](../../../../src/server/auth/server/roles.go#L54) adds job listing and pipeline reader administration.
 
-Regardless of the flag, [inspection](../../../../src/server/pps/server/api_server.go#L2965) and [each public list response](../../../../src/server/pps/server/api_server.go#L2983) clear `PipelineInfo.AuthToken`, including after a [commit-set lookup](../../../../src/server/pps/server/api_server.go#L3027) reloads a stored revision. The [isolated test](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L265) checks role withdrawal and [retrieval of version 1 after an update to version 2](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L493). The [recorded run](../../../../agent-manager/evidence/isolated-auth.json) covered native handlers with a test Kubernetes client. It did not exercise deployed workers.
+Regardless of the flag, [inspection](../../../../src/server/pps/server/api_server.go#L2965) and [each public list response](../../../../src/server/pps/server/api_server.go#L2983) clear `PipelineInfo.AuthToken`, including after a [commit-set lookup](../../../../src/server/pps/server/api_server.go#L3027) reloads a stored revision. The [isolated test](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L265) checks role withdrawal and [retrieval of version 1 after an update to version 2](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L493). The [recorded run](../../../../agent-manager/evidence/isolated-auth.json) at `4b76b0cb2e` covered native handlers with a test Kubernetes client. It did not exercise deployed workers.
 
 ## Who runs the work
 

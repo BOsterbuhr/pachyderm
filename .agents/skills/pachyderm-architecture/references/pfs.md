@@ -1,6 +1,6 @@
 # PFS commits, files and storage
 
-Verified at `6e34b9a2320cd8e4d98d6bc55d6629bb6c9511f3`.
+Verified at `075de5b601c6799592e7ad359205adefdef1aced`.
 
 ## Trace a commit through the graph
 
@@ -31,9 +31,11 @@ The [FinishCommit RPC](../../../../src/server/pfs/server/api_server.go#L320) cal
 
 With `RestrictMetadata` enabled, [InspectCommit](../../../../src/server/pfs/server/api_server.go#L397), [ListCommit](../../../../src/server/pfs/server/api_server.go#L413) and [SubscribeCommit](../../../../src/server/pfs/server/api_server.go#L509) [check spec references](../../../../src/server/pfs/server/api_server.go#L349) before lookup. They reuse the [InspectRepo check](../../../../src/server/pfs/server/api_server.go#L156). The caller needs `PROJECT_LIST_REPO` on the project or `REPO_READ` on the [corresponding output repository](../../../../src/server/pfs/server/server_project.go#L24). The implicit PPS spec grant alone is insufficient. PFS [rechecks each result](../../../../src/server/pfs/server/api_server.go#L382) after waits and before delivery. [Withdrawal blocks the next revision](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L477). Idle subscriptions can stay open. Internal transaction callers retain their own authorization.
 
-Independently of that flag, S3 object [GET](../../../../src/server/pfs/s3/object.go#L20), [PUT](../../../../src/server/pfs/s3/object.go#L139) and [DELETE](../../../../src/server/pfs/s3/object.go#L184) [map native permission denials](../../../../src/server/pfs/s3/error.go#L39) to HTTP 403 `AccessDenied`, omitting principal and permission details. [Signed controls](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L152) verify that denied writes leave the branch head and bytes unchanged, a writer can replace and delete the object, and pinned history remains readable. An authorized lookup of the deleted key returns 404 `NoSuchKey`. A revoked session returns 403 `InvalidAccessKeyId`.
+Independently of that flag, S3 object [GET](../../../../src/server/pfs/s3/object.go#L20), [PUT](../../../../src/server/pfs/s3/object.go#L139) and [DELETE](../../../../src/server/pfs/s3/object.go#L184) [map native permission denials](../../../../src/server/pfs/s3/error.go#L39) to HTTP 403 `AccessDenied`, omitting principal and permission details. [Signed controls](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L168) verify that denied writes leave the branch head and bytes unchanged, a writer can replace and delete the object, and pinned history remains readable. An authorized lookup of the deleted key returns 404 `NoSuchKey`. A revoked session returns 403 `InvalidAccessKeyId`.
 
-The [isolated test record](../../../../agent-manager/evidence/isolated-auth.json) covers fork handlers at `491918b86f`. It establishes no deployed gateway behavior. Check commit sets, branch and file APIs, S3 copy and multipart operations, and flag-disabled compatibility separately.
+The [viewer and unassigned peer](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L196) each read a separate private receipt before and after denied repository creation, PFS file writes and signed S3 writes. Check the exact native permission errors as well as the redacted HTTP status. The [writer control](../../../../src/server/auth/server/testing/restricted_s3_reader_test.go#L278) matches the returned version to the finished PFS commit.
+
+The [isolated test record](../../../../agent-manager/evidence/isolated-auth.json) covers fork handlers at `4b76b0cb2e`. It establishes no deployed gateway behavior. Check commit sets, branch and file APIs, S3 copy and multipart operations, and flag-disabled compatibility separately.
 
 ## Check retention and failures
 
