@@ -53,7 +53,7 @@ and synthetic clients. It establishes no production rollout or failover result.
 
 ## Dispatch contract
 
-Use short transactions at READ COMMITTED. Open a run with `pam.open_run`
+Keep transactions short. Open a run with `pam.open_run`
 and submit its logical call with `pam.enqueue` in one transaction. Persist
 stable request and call UUIDs upstream. Hash the canonical request including
 the project, revision, policy and input pins. Reusing a key with different
@@ -73,6 +73,78 @@ against a trusted external watermark before resuming after recovery. Runtime
 privileges and event triggers cannot protect against a database administrator
 or a rollback of the entire database.
 
-The manager still needs a PostgreSQL runtime adapter, a reviewed data migration
-and a recovery exercise that tests independent watermarks and lost volumes.
-Keep existing dispatch ownership unchanged until those gates pass.
+## Python adapter
+
+[PostgresStore](../harness/pach_harness/postgres_store.py) binds one tenant
+and project to a trusted zero-argument psycopg 3 connection factory. Supply
+a fresh, idle connection with autocommit off, ordinary tuple rows, and a
+dedicated login. Configure timeouts at the trusted factory. Each transaction
+checks the schema and exact tenant, rejects privileged sessions, and closes
+its connection. REPEATABLE READ keeps login mappings stable during each
+transaction. Concurrent writes can produce a serialization conflict. Stop
+work during a migration or a change in tenant ownership.
+
+```python
+from pach_harness.postgres_store import PostgresStore
+
+store = PostgresStore("alpha", "pam-review", connect_alpha)
+item = store.enqueue(request_id, request_digest, call_id, payload_digest)
+# After validating the intended payload against its pin, attempt once.
+result = store.dispatch(item.delivery_id, worker_id, verified_attempt, seconds=60)
+```
+
+Use Python UUID objects for IDs and lowercase SHA-256 hex strings for pins.
+The manager supplies `connect_alpha` and `verified_attempt`. The latter
+receives the committed in-flight delivery, verifies the stored pins against
+the intended operation, and returns a verified receipt digest or None. Its
+exceptions and malformed results become unknown outcomes. There is no
+transaction open during the callback. No automatic retry occurs.
+
+Use `inspect(delivery_id)` after a lost acknowledgment. If the initial
+enqueue reply was lost, repeat only the same four enqueue arguments to
+recover the IDs. A failed commit can still be durable. A failed begin
+acknowledgment suppresses the callback. An interrupted or expired attempt
+can remain in flight. Search with `search("pending")` for queued or
+expired unstarted leases and `search("held")` for all in-flight and unknown
+outcomes. Neither search claims a delivery. Use the last delivery UUID as
+`after` to page by ID, at most 100 records at once. Restart scans to catch
+newly eligible rows. Never retry an effect based on a failed client call.
+
+## Rehearse with two authenticated logins
+
+The adapter check passed on PostgreSQL 13.6 and Python 3.12 with
+`psycopg[binary]==3.3.11`. Two disposable Linux containers, each running
+as UID 1000 with networking off, shared only a fresh private tmpfs at
+`/tmp/pam-b06-share` owned by 1000 with mode 0700. Give each container
+private writable temporary storage. The database image must map its UID
+to a local username for Unix peer authentication. This fixture maps the
+same operating-system user to two PostgreSQL logins. It tests independent
+database sessions and tenant grants under one trusted operator.
+
+Start both commands from the repository root within 90 seconds of each
+other. Provide the database container with `core/migrations` and the shell
+runner. Put the matching PostgreSQL binaries first on its PATH.
+
+```sh
+PAM_TEST_SIDECAR=1 bash core/tests/manager-db.sh
+```
+
+Give the Python container the [exercise](../core/tests/postgres_store.py),
+the harness package and its preinstalled driver. It accepts no DSN or
+target arguments.
+
+```sh
+python3 -B core/tests/postgres_store.py
+```
+
+Require both processes to exit successfully with `manager database verified`
+and `manager PostgreSQL adapter verified`. The clients check duplicate and
+conflicting calls, tenant and project isolation, competing claims, one
+observed callback, lost responses, a simulated crash, and wrong tenant
+or incompatible schema on reconnect. Destroy both disposable containers
+and their temporary volume together. The original shell-only exercise
+still runs without Python.
+
+The deployed dispatch service still requires an explicit cutover, a reviewed
+data migration and a recovery exercise with independent watermarks and lost
+volumes. Preserve the existing SQLite owner until those gates pass.

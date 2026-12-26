@@ -15,11 +15,32 @@ cleanup() {
 trap cleanup EXIT
 pgtool initdb --no-sync -U bootstrap --auth-local=trust --auth-host=reject \
     --locale=C -E UTF8 -D "$scratch/db" >/dev/null
-pgtool pg_ctl -D "$scratch/db" -o "-k $scratch -c listen_addresses= -c shared_buffers=16MB" \
+socket=$scratch
+sidecar=${PAM_TEST_SIDECAR:-0}
+if [[ $sidecar == 1 ]]; then
+    # The operator mounts an empty private Linux tmpfs in both isolated
+    # containers. Postgres resolves the common uid for peer authentication.
+    socket=/tmp/pam-b06-share
+    [[ -d $socket && ! -L $socket && $(stat -c %u:%a "$socket") == "$EUID:700" ]]
+    [[ -z $(ls -A "$socket") ]]
+    login=$(pgtool id -un)
+    [[ $login =~ ^[A-Za-z0-9_-]+$ ]]
+    for role in tenant_a tenant_b; do
+        echo "pam_probe $login $role" >>"$scratch/db/pg_ident.conf"
+    done
+    {
+        echo 'local pam_manager tenant_a,tenant_b peer map=pam_probe'
+        cat "$scratch/db/pg_hba.conf"
+    } >"$scratch/db/peer.conf"
+    mv "$scratch/db/peer.conf" "$scratch/db/pg_hba.conf"
+elif [[ $sidecar != 0 ]]; then
+    exit 2
+fi
+pgtool pg_ctl -D "$scratch/db" -o "-k $socket -c listen_addresses= -c shared_buffers=16MB" \
     -l "$scratch/server.log" -w start >/dev/null
 db() {
     pgtool psql -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
-        -h "$scratch" -U "$1" -d "$2" "${@:3}"
+        -h "$socket" -U "$1" -d "$2" "${@:3}"
 }
 admin() { db bootstrap pam_manager "$@"; }
 alpha() { db tenant_a pam_manager -c "$1"; }
@@ -147,7 +168,25 @@ alpha "SELECT pam.finish_attempt('$uncertain','$one',1,NULL)"
 expect unknown "$(alpha "SELECT state FROM pam.outbox WHERE delivery_id='$uncertain'")"
 refuse P0002 alpha "SELECT pam.lease('$uncertain','$two',30)"
 
+await_marker() {
+    local deadline=$((SECONDS + 90))
+    while [[ ! -f "$socket/$1" ]]; do
+        if (( SECONDS >= deadline )); then
+            echo "timed out waiting for sidecar marker $1" >&2
+            exit 1
+        fi
+        sleep 0.2
+    done
+}
+if [[ $sidecar == 1 ]]; then
+    touch "$socket/ready"
+    await_marker verified
+fi
 admin -c "INSERT INTO pam.migrations VALUES (3,'future')"
 refuse 55000 db tenant_a pam_manager -f core/migrations/startup.sql
 refuse 55000 alpha "$open"
+if [[ $sidecar == 1 ]]; then
+    touch "$socket/future"
+    await_marker rejected
+fi
 echo 'manager database verified'
