@@ -1,0 +1,5 @@
+#!/bin/sh
+# Resolve the harness independently of the caller's working directory.
+set -eu
+cd "$(dirname "$0")/harness"
+exec python3 -E -B -S -m pach_harness "$@"

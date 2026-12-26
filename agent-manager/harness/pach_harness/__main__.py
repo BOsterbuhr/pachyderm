@@ -80,6 +80,12 @@ def main():
     parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)
+    chat = commands.add_parser("chat", help="open a live conversation and agent DAG in your browser")
+    chat.add_argument("--port", type=int, default=0, help="browser port on 127.0.0.1 (default: automatic)")
+    chat.add_argument("--no-open", action="store_true", help="print the private URL without opening a browser")
+    chat.add_argument("--data-dir", help="private chat history directory (default: .runtime/chat)")
+    chat.add_argument("--model", help="model ID for --endpoint, or gpt-6.3-astra (default: pilot Qwen)")
+    chat.add_argument("--endpoint", help="streaming Chat Completions URL, HTTPS or literal loopback HTTP")
     for name in ("demo", "start", "run", "inspect", "resume", "replay", "suspend"):
         p = commands.add_parser(name)
         if name in ("start", "demo", "run"):
@@ -97,6 +103,11 @@ def main():
             group.add_argument("--approve", metavar="SIMULATION_DIGEST")
             group.add_argument("--deny", metavar="SIMULATION_DIGEST")
     args = parser.parse_args()
+    if args.command == "chat":
+        if os.name != "posix":
+            parser.error("Browser chat requires macOS or Linux.")
+        from .chat import serve
+        return serve(args)
     try:
         store = Store(args.db)
         try:
