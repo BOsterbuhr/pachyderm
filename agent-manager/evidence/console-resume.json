@@ -3,7 +3,7 @@
   "status": "verified",
   "scope": "temporary_loopback_handler_and_isolated_browser_component",
   "source": "c846a5ad68687a43cad66a5614b5e537f38dc7f9",
-  "test_source": "69a3c662c4be4bfb236d3f261b085b4570e47420",
+  "test_source": "26bed8200cf2bde070da34bac68d57e102b6f985",
   "fixture": {
     "synthetic": true,
     "closed": true,
@@ -43,6 +43,8 @@
     "ordered_events": 26,
     "selection_preserved": true,
     "search_preserved": true,
+    "filtered_rows_before_after": [3, 6],
+    "per_agent_link_sets_matched": 6,
     "agent_reasons_matched": 6,
     "project_links_checked": 9,
     "content_cleared_after_denial": true

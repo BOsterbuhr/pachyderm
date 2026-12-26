@@ -69,7 +69,7 @@ python3 -B -S -W error core/tests/console-proxy.py \
 
 Omit the browser option for the handler checks alone. [Recorded results](../evidence/console-resume.json) use the closed six-agent example. The browser sees a constructed 12-event prefix with final metadata. Subsequent requests are intercepted and passed over a pipe to the test driver. The driver uses an existing native session with the temporary handler and mTLS relay. It returns only validated public data and status to Chromium. The container has no network, pilot credentials or certificate material. It mounts the project component bundle, test driver and Playwright library read-only.
 
-The component test checks the next 14 events, empty replay, search, selection, six action reasons, nine native link destinations and removal after the temporary proxy policy denies access. It does not open those links, remove a native role or deploy Console. The remaining deployment test must observe events appended during a run, switch accounts and projects, and verify clearing and fresh authorization across withdrawal and restoration of the native project role.
+The component test checks the next 14 events, empty replay, exact search results before and after the update, selection, six action reasons, and the job and file links for each agent. It checks that the page clears when the temporary proxy policy denies access. It does not open those links, remove a native role or deploy Console. The remaining deployment test must observe events appended during a run, switch accounts and projects, and verify clearing and fresh authorization across withdrawal and restoration of the native project role.
 
 ## Check the handler without resuming and disable the feature
 
