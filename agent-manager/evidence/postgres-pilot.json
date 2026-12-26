@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "scope": "synthetic Docker Desktop pilot",
+  "database": "PostgreSQL 13.6",
+  "native_dispatches": 2,
+  "companion_controlled_dispatches": 1,
+  "observed_per_dispatch": {
+    "reservations": 1,
+    "deliveries": 1,
+    "claims": 1,
+    "sandbox_deleted": true,
+    "lost_release_recovered": true,
+    "lost_completion_reconciled": true,
+    "pending_guidance": "hold",
+    "decision": "HOLD",
+    "shortfall_m": 100,
+    "final_state": "completed"
+  },
+  "companion_export": {
+    "status": "ready",
+    "remaining": 0,
+    "integrity": "unsigned",
+    "target_effect": "unknown"
+  },
+  "storage": "disposable",
+  "independent_audit": false
+}

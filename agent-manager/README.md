@@ -42,7 +42,7 @@ The [issuer check](ops/issuer-probe.md) uses two local Dex logins to verify sign
 ## Local manager interfaces
 
 - [Companion CLI](ops/companion.md) submits, inspects, suspends and exports runs over loopback mTLS. [Controlled steps](ops/controlled-steps.md) share a single simulation ledger with the [companion review page](ops/controlled-view.md). A pending export leaves no file. Completed summaries are unsigned.
-- [Run control](ops/run-control.md) stores revision pins, delegated scopes, leases and budgets in a local SQLite database. [PostgreSQL transactions](ops/manager-db.md) and the [registration bridge](ops/registration-bridge.md) passed an isolated database rehearsal with simulated native commands. The deployed listener still uses SQLite.
+- [Run control](ops/run-control.md) stores revision pins, delegated scopes, leases and budgets in a local SQLite database. [PostgreSQL transactions](ops/manager-db.md) and the [registration bridge](ops/registration-bridge.md) passed an isolated database rehearsal with simulated native commands. The [PostgreSQL pilot](ops/postgres-pilot.md) verified one native worker with companion admission and a single broker claim. The retained listener uses SQLite.
 - [Manager v1](ops/envelopes.md) supplies the typed client and compatibility fixtures. The [mTLS step service](ops/tool-service.md) recovered a lost spawn response with one child in the local simulation. The [event ledger](ops/event-ingest.md) reconstructs arrival order and missing events after restart using the original host manifest. These interfaces still need one deployed execution path.
 
 ## Authenticated worker dispatch

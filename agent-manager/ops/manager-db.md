@@ -1,7 +1,7 @@
 # Agent Manager database rehearsal
 
 B06 supplies a PostgreSQL database and a transactional outbox for the manager.
-The current dispatch service still uses SQLite. No pilot data has moved. Do
+The retained dispatch service uses SQLite. [Native PostgreSQL dispatch](postgres-pilot.md) runs separately with a fresh ledger. No existing pilot data has moved. Do
 not install these migrations on the Pachyderm PostgreSQL server.
 
 ## Verify in isolation
