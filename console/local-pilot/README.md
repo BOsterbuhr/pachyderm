@@ -1,13 +1,13 @@
 # Console on the local Docker Desktop pilot
 
-Open [Console](http://localhost:4000) or [Agent Review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). Keep the hostname `localhost` for Dex. Use `reviewer@pam.local` and the password in the private runtime's `native/oidc/reviewer.json`. To copy just the password on the Mac, run the following from the fork root. Clear the clipboard after signing in.
+Open [Agents](http://localhost:4000/project/pam-agents/agents) to create and run agents. See the [quick start](../../agent-manager/ops/console-agents.md) for a sample. For the original pilot, open [Console](http://localhost:4000) or [Agent Review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). Keep the hostname `localhost` for Dex. Use `reviewer@pam.local` and the password in the private runtime's `native/oidc/reviewer.json`. To copy just the password on the Mac, run the following from the fork root. Clear the clipboard after signing in.
 
 ```sh
 export RUNTIME="$(cd ../agent-manager/.runtime && pwd -P)"
 jq -j .password "$RUNTIME/native/oidc/reviewer.json" | pbcopy
 ```
 
-The local pilot is a separate deployment alongside the 2.12.2 Helm release. It does not modify pachd, native roles or the chart. The chart's Console and proxy must be off. All services are ClusterIP. Never expose these HTTP endpoints on a LAN or the internet. This single-operator setup assumes trusted cluster peers. No registry upload is required.
+Console runs alongside the 2.12.2 Helm release. The optional Agents setup adds a project, repository roles and a publisher. It leaves the existing review and Helm release intact. The chart's Console and proxy must be off. All services are ClusterIP. Never expose these HTTP endpoints on a LAN or the internet. This single-operator setup assumes trusted cluster peers. No registry upload is required.
 
 ## Reconnect
 
@@ -17,7 +17,7 @@ After restarting Docker Desktop, replacing the pod or renewing credentials, star
 kubectl --context docker-desktop -n pam-e237-pilot port-forward --address localhost service/pachyderm-proxy 4000:8080
 ```
 
-Expect HTTP 200 from `/health` and `/auth/config`. A browser login should open the project and show six agents, 26 events, three jobs and six file references. The other test account cannot open this review. A short session may require sign-in again. The selected review is an isolated copy of a stopped synthetic run. Each poll checks the current native session, project and repository permissions. Other projects have no embedded review in this installation. The server keeps its original metadata visibility. The default chart settings and the fork's optional PFS filter are unchanged.
+Expect HTTP 200 from `/health` and `/auth/config`. Opening the Agent Review link after login should show six agents, 26 events, three jobs and six file references. The other test account cannot open this review. A short session may require sign-in again. The selected review is an isolated copy of a stopped synthetic run. Each poll checks the current native session, project and repository permissions. Other projects have no embedded review in this installation. The server keeps its original metadata visibility. The default chart settings and the fork's optional PFS filter are unchanged.
 
 ## Fresh install from the fork root
 
@@ -80,3 +80,53 @@ If only the CLI Dex forward stopped, restore it with the following command.
 ```sh
 kubectl --context docker-desktop -n pam-e237-pilot port-forward --address 127.0.0.1 service/pam-dex 15556:5556
 ```
+
+## Add the Agents workspace
+
+Start from a working local Console with Dex, the pinned relay image, the private runtime and pachd port forward described above. Use a clean checkout of the fork on Apple silicon. These commands run from its root. Keep private data out of the build context. The model image verifies the pinned Qwen 2.5 0.5B Instruct GGUF checksum. Only the gateway is forwarded to localhost. The model service runs on pod loopback without credential mounts.
+
+Build the current Console and worker with fresh tags for every code change. The base relay must be available in the local Docker image store.
+
+```sh
+set -eu
+umask 077
+export RUNTIME="$(cd ../agent-manager/.runtime && pwd -P)"
+work=$(mktemp -d)
+tag="agents-$(git rev-parse --short HEAD)"
+mkdir "$work/model" "$work/studio"
+git archive HEAD:agent-manager/harness pach_harness | tar -x -C "$work/studio"
+curl -fLsS https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf -o "$work/model/qwen.gguf"
+build_local_pam_image() {
+  docker --context desktop-linux buildx build --builder desktop-linux --load --platform linux/arm64 "$@"
+}
+build_local_pam_image -f console/local-pilot/Model.Dockerfile -t pam-studio-model:qwen25-05b "$work/model"
+build_local_pam_image -f console/local-pilot/Studio.Dockerfile -t "pam-studio:$tag" "$work/studio"
+build_local_pam_image --build-context protos=src/typescript --build-context schemas=src/internal/jsonschema/pps_v2 \
+  -f console/local-pilot/Dockerfile -t "pam-console:$tag" console
+docker --context desktop-linux save "pam-console:$tag" "pam-studio:$tag" pam-studio-model:qwen25-05b | \
+  docker --context desktop-linux exec -i desktop-worker ctr -n k8s.io images import --platform linux/arm64 -
+```
+
+**Run the next command only on first installation.** It creates `pam-agents`, seeds `agent-inputs@master:/brief.txt`, creates `agent-reports` and the `agent-review` pipeline, grants the configured reviewer access, and installs a 720-hour publisher token in an immutable Secret. It refuses to overwrite the existing project or Secret. The recovery flag `--resume` is only for a verified partial installation with the original sample, grants and pipeline, before creation of the Secret. It revokes the previous publisher token. Preserve the project when upgrading.
+
+```sh
+python3 -B -S agent-manager/ops/studio-project.py --runtime "$RUNTIME"
+```
+
+Deploy after inspecting the dry run. The second invocation updates the gateway, adds a 512 MiB persistent claim and replaces the single Console pod. Wait for running work to finish before any restart. The attached volume retains agent definitions and history, including prompts and outputs. An interrupted publication requires manual reconciliation. Never run a second writer or discard the claim to fix a login or rollout problem.
+
+```sh
+rollout_pam_agents() {
+  python3 -B -S console/local-pilot/agents-rollout.py --runtime "$RUNTIME" \
+    --console-image "pam-console:$tag" --studio-image "pam-studio:$tag" "$@"
+}
+rollout_pam_agents
+rollout_pam_agents --apply
+kubectl --context docker-desktop -n pam-e237-pilot get pods -l app=console
+```
+
+Expect five ready containers. [Reconnect](#reconnect) and verify the sample, the historical review, and the model selection. Check that the local model is ready before starting a run. For rollback, confirm the prior revision has valid mounted Secrets and compatible state before using `kubectl --context docker-desktop -n pam-e237-pilot rollout undo deployment/console --to-revision=REVISION`. Reconnect again. Undoing a Deployment preserves the claim, project, published reports and pipeline.
+
+GPT-6.3 Astra is optional. The pilot reads `api-key` from the optional `pam-agents-astra` Secret on startup. Use the operator's secret management channel and a funded API account. Restart Console and reconnect to load a changed key. Selecting Astra explicitly sends instructions, selected file text and any specialist notes to the API. The availability indicator checks configuration only. Check actual billing separately. Never store a key in this checkout.
+
+The publisher token expires separately from browser sessions and relay TLS. Before expiry, pause scheduling, drain runs and rotate the dedicated robot credential through the cluster operator. Preserve its project, permissions, pipeline spec ID, Secret name, keys and labels. Restart Console and verify a new run before resuming schedules. The relay renewal command alone does not renew the publisher.
