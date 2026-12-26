@@ -3,13 +3,24 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pachyderm/pachyderm/v2/src/auth"
+	"github.com/pachyderm/pachyderm/v2/src/client"
+	"github.com/pachyderm/pachyderm/v2/src/pfs"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -69,10 +80,101 @@ func (f *fake) Close() error {
 	return f.closeErr
 }
 
-func denial(user string) error {
+func denial(user string) *auth.ErrNotAuthorized {
 	return &auth.ErrNotAuthorized{
 		Subject: user, Resource: &auth.Resource{Type: auth.ResourceType_REPO, Name: project + "/data"},
 		Required: []auth.Permission{auth.Permission_REPO_WRITE},
+	}
+}
+
+// Drain the full client stream so the denial arrives on CloseAndRecv, just
+// like a permission failure when PFS starts the one-off branch commit.
+type deniedPFS struct {
+	pfs.UnimplementedAPIServer
+	result error
+	calls  atomic.Int32
+}
+
+func (s *deniedPFS) ModifyFile(stream pfs.API_ModifyFileServer) error {
+	s.calls.Add(1)
+	credential, err := auth.GetAuthToken(stream.Context())
+	if err != nil || credential != token {
+		return status.Error(codes.Unauthenticated, "wrong synthetic session")
+	}
+	set, err := stream.Recv()
+	if err != nil || !proto.Equal(set.GetSetCommit(), client.NewProjectCommit(project, "data", "master", "")) {
+		return status.Error(codes.InvalidArgument, "wrong commit")
+	}
+	del, err := stream.Recv()
+	if err != nil || del.GetDeleteFile().GetPath() != "/canary.txt" {
+		return status.Error(codes.InvalidArgument, "wrong replacement path")
+	}
+	add, err := stream.Recv()
+	if err != nil || add.GetAddFile().GetPath() != "/canary.txt" || string(add.GetAddFile().GetRaw().GetValue()) != "synthetic canary\n" {
+		return status.Error(codes.InvalidArgument, "wrong addition")
+	}
+	if _, err := stream.Recv(); err != io.EOF {
+		return status.Error(codes.InvalidArgument, "unexpected request")
+	}
+	return s.result
+}
+
+// Keep the synthetic cluster and identity checks, but send the actual SDK
+// write over in-memory gRPC. Capture its unmodified result before parsing.
+type sdkProbe struct {
+	*fake
+	sdk      native
+	returned error
+}
+
+func (s *sdkProbe) put(project, path, content string) error {
+	s.returned = s.sdk.put(project, path, content)
+	return s.returned
+}
+
+func TestPublicSDKPermissionDenied(t *testing.T) {
+	wrongPermission := denial(reviewer)
+	wrongPermission.Required = []auth.Permission{auth.Permission_REPO_READ}
+	for _, tc := range []struct {
+		name  string
+		reply error
+		want  string
+	}{
+		{"reviewer", denial(reviewer), "repo_write_denied\n"},
+		{"other user", denial(peer), ""},
+		{"other permission", wrongPermission, ""},
+		{"metadata only", status.Error(codes.PermissionDenied, "repo metadata access denied"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := bufconn.Listen(1 << 20)
+			t.Cleanup(func() { _ = listener.Close() })
+			server := grpc.NewServer()
+			svc := &deniedPFS{result: tc.reply}
+			pfs.RegisterAPIServer(server, svc)
+			go server.Serve(listener)
+			t.Cleanup(server.Stop)
+			conn, err := grpc.NewClient("passthrough:///synthetic-pfs", grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+			if err != nil {
+				t.Fatal("in-memory gRPC client failed")
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			probe := &sdkProbe{fake: &fake{id: pin, user: reviewer}}
+			dial := func(ctx context.Context, credential string) (gateway, error) {
+				api := (&client.APIClient{PfsAPIClient: pfs.NewAPIClient(conn)}).WithCtx(ctx)
+				api.SetAuthToken(credential)
+				probe.sdk = native{api}
+				return probe, nil
+			}
+			got := run(context.Background(), []string{project, "reviewer"}, fixture(t, config), dial)
+			wire := status.Convert(tc.reply)
+			if wire.Code() != codes.PermissionDenied || probe.returned == nil || probe.returned.Error() != wire.Message() {
+				t.Fatal("SDK did not return the exact unwrapped gRPC denial")
+			}
+			if got != tc.want || svc.calls.Load() != 1 {
+				t.Fatal("unexpected observer receipt or retry")
+			}
+		})
 	}
 }
 
