@@ -115,6 +115,12 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - The OpenShell engineer supplied the [Go client](../core/openshell/README.md). The lead checked a VM and both [Astra decisions](model-review.md). A separate reviewer inspected the deployment.
 - Observability, action, evidence and QA engineering tested signed [response windows](../ops/target-audit.md), [settlement](../ops/action-recovery.md) and [custody](../ops/custody.md). Metadata and integrations added [durable withdrawals](../ops/impact.md) and [explicit MCP calls](../ops/mcp-adapter.md). Those tests used local fixtures.
 
+## Worker recovery and access checks
+
+- Control engineering added [leased turns](../ops/turn-lease.md). PPS review identified delayed lock acquisition and missing grants. The follow-up tests both cases. A coordinated rollback of the whole SQLite database still requires independent reconciliation.
+- PFS and PPS engineering built the [child ledger](../ops/child-handles.md) and [job binding](../ops/handle-job.md). The lead tested the host and a separate recovery process on the native pilot. Recovery verifies a trusted roster digest before resolving a handle. A preflight failure leaves the path available for a first admission. An uncertain write must never be repeated.
+- The lead verified [role withdrawal](../ops/embedded-review.md) at the deployed API on a dedicated sample and restored the original role. Read-only browser testing during withdrawal remains open. Reviewers flagged the boundary between the companion simulation, the trusted host and a deployed actor tree. Test that boundary next.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
