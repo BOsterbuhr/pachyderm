@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "server",
@@ -47,4 +47,12 @@ go_library(
         "@org_golang_x_oauth2//:oauth2",
         "@org_uber_go_zap//:zap",
     ],
+)
+
+go_test(
+    name = "server_test",
+    size = "small",
+    srcs = ["roles_test.go"],
+    embed = [":server"],
+    deps = ["//src/auth"],
 )

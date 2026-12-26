@@ -122,13 +122,17 @@ go_test(
     ],
     deps = [
         "//src/auth",
+        "//src/internal/grpcutil",
         "//src/internal/obj",
         "//src/internal/obj/integrationtests",
         "//src/internal/randutil",
         "//src/internal/require",
+        "//src/internal/transactionenv",
         "//src/internal/transactionenv/txncontext",
         "//src/pfs",
         "@dev_gocloud//blob",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )
 

@@ -69,6 +69,9 @@ const (
 	// RepoReaderRole is a role which grants ability to both read from a repo
 	RepoReaderRole = "repoReader"
 
+	// RepoFileReaderRole grants read access to files and their history in one repo.
+	RepoFileReaderRole = "repoFileReader"
+
 	// IDPAdminRole is a role which grants the ability to configure OIDC apps.
 	OIDCAppAdminRole = "oidcAppAdmin"
 

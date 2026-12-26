@@ -54,16 +54,46 @@ def _permissions(cli, token, *resource, viewer=False):
     return dict(roles=roles, permissions=permissions)
 
 
-def _sample(root, cli, pin, name, targets):
+def _hidden(cli, token):
+    # Call only after a positive inspection by the other subject on this project.
+    # Require explicit denials for all six names and absence from both catalogs.
+    def denied(*args):
+        try:
+            auth._read(cli, "inspect", *args, "--raw", token=token)
+        except auth.MetadataDenied:
+            return
+        raise auth.Blocked("foreign_metadata_visible")
+
+    denied("project", _PROJECT)
+    for repo in _REPOS:
+        denied("repo", repo, "--project", _PROJECT)
+    own = native_review.SCOPES["peer"][1]
+    projects = [item["project"]["name"] for item in native_setup._objects(
+        auth._read(cli, "list", "project", "--raw", token=token))]
+    repos = [item["repo"] for item in native_setup._objects(
+        auth._read(cli, "list", "repo", "--all-projects", "--raw", token=token))]
+    auth._require(own in projects and _PROJECT not in projects
+                  and all(isinstance(p, str) and p for p in projects)
+                  and len(set(projects)) == len(projects), "project_inventory_mismatch")
+    auth._require(dict(project=dict(name=own), name="review-notes", type="user") in repos
+                  and all(isinstance(r["project"]["name"], str)
+                          and r["project"]["name"] and r["project"]["name"] != _PROJECT for r in repos),
+                  "repo_inventory_mismatch")
+    auth._require(not auth._read(cli, "list", "repo", "--project", _PROJECT, "--raw",
+                               token=token).strip(), "foreign_metadata_visible")
+
+
+def _sample(root, cli, pin, name, targets, *, require_hidden=False):
     email = name + "@pam.local"
     user = "user:" + email
     profile = root / "native" / f"{name}-session.json"
     token = local_login._session(cli, pin["deployment_id"], profile, email)
 
-    # Successful inspect calls are evidence of visible metadata, including for
-    # the peer. Check auth_info separately from the native permission commands.
     viewer = name == "reviewer"
-    native_review._grants(cli, token, _PROJECT, own=viewer)
+    if require_hidden and not viewer:
+        _hidden(cli, token)
+    else:
+        native_review._grants(cli, token, _PROJECT, own=viewer)
     project = _permissions(cli, token, "project", _PROJECT, viewer=viewer)
     repos = {repo: _permissions(cli, token, "repo", repo, "--project", _PROJECT) for repo in _REPOS}
 
@@ -86,7 +116,7 @@ def _sample(root, cli, pin, name, targets):
                 control=dict(project=own, pfs="verified", s3="verified"))
 
 
-def check(root):
+def check(root, *, require_hidden=False):
     """Check two existing user sessions. Never request a grant or use an admin session."""
     native = root / "native"
     for directory in (root, native):
@@ -102,10 +132,13 @@ def check(root):
         v.get("additional", "") == "" and [v.get(k) for k in ("major", "minor", "micro")] == [2, 12, 2]
         for v in versions), "version_mismatch")
 
-    rows = [_sample(root, cli, pin, name, targets) for name in ("reviewer", "peer")]
-    return dict(schema=1, status="verified", project=_PROJECT, version="2.12.2", checks=rows,
-                foreign_metadata_visible=True, mutation_permissions_absent=_MUTATIONS,
-                permission_source="GetPermissions and inspect auth_info",
+    rows = [_sample(root, cli, pin, name, targets, require_hidden=require_hidden)
+            for name in ("reviewer", "peer")]
+    return dict(schema=2 if require_hidden else 1, status="verified", project=_PROJECT,
+                version="2.12.2", checks=rows,
+                foreign_metadata_visible=not require_hidden, mutation_permissions_absent=_MUTATIONS,
+                permission_source=("GetPermissions, viewer inspection and peer metadata denials"
+                                   if require_hidden else "GetPermissions and inspect auth_info"),
                 write_probes_performed=False, cluster_permissions_checked=False,
                 tree_object_existence_rechecked=False, dispatch_authorized=False)
 
@@ -113,9 +146,10 @@ def check(root):
 def main(argv=None):
     parser = auth._Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
+    parser.add_argument("--require-hidden-metadata", action="store_true")
     args = parser.parse_args(argv)
     try:
-        report = check(args.runtime.resolve(strict=True))
+        report = check(args.runtime.resolve(strict=True), require_hidden=args.require_hidden_metadata)
     except auth.Blocked as exc:
         report = {"status": "blocked", "reason": str(exc)}
     except (OSError, RuntimeError, KeyError, ValueError, TypeError, HTTPException, subprocess.SubprocessError):

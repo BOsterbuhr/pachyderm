@@ -1991,7 +1991,7 @@ func TestRolesForPermission(t *testing.T) {
 		names[i] = r.Name
 	}
 	sort.Strings(names)
-	require.Equal(t, []string{"clusterAdmin", "projectOwner", "repoOwner", "repoReader", "repoWriter"}, names)
+	require.Equal(t, []string{"clusterAdmin", "projectOwner", "repoFileReader", "repoOwner", "repoReader", "repoWriter"}, names)
 }
 
 // TODO: This test mirrors TestLoad in src/server/pfs/server/testing/load_test.go.

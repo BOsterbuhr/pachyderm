@@ -2,7 +2,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from pach_harness import console_role_probe as probe
 
@@ -11,10 +11,18 @@ class NativeProjectTests(unittest.TestCase):
     def setUp(self):
         self.acl = probe._GRANTED
         self.actions = []
+        self.effective = []
         self.enterContext(patch.object(probe.auth, "_read", side_effect=self.read))
         self.get = self.enterContext(patch.object(probe, "_snapshot", side_effect=self.deny))
 
     def read(self, cli, *args, token):
+        if args == ("auth", "check", "project", probe._PROJECT):
+            self.assertEqual(token, "session")
+            if self.effective:
+                return self.effective.pop(0)
+            if self.acl == probe._GRANTED:
+                return "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
+            return "Roles: []\nPermissions: []\n"
         if args == ("auth", "whoami"):
             self.assertEqual(token, "session")
             return 'You are "' + probe._VIEWER + '"\n'
@@ -37,8 +45,38 @@ class NativeProjectTests(unittest.TestCase):
 
     def test_same_scope_restored(self):
         self.withdraw()
-        self.get.assert_called_once_with("session", denied=True)
+        self.assertEqual(self.get.call_args_list, [call("session", denied=True)] * 2)
         self.assertEqual(self.actions, ["none", "projectViewer"])
+        self.assertEqual(self.acl, probe._GRANTED)
+
+    def test_unexpected_inherited_access_blocks_before_any_change(self):
+        self.effective = ["Roles: [projectOwner]\nPermissions: [PROJECT_LIST_REPO]\n"]
+        with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_permissions"):
+            self.withdraw()
+        self.assertFalse(self.actions)
+        self.get.assert_not_called()
+
+    def test_http_failure_cannot_substitute_for_effective_withdrawal(self):
+        granted = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
+        denied = "Roles: []\nPermissions: []\n"
+        for checks in ([granted, granted], [granted, denied, granted]):
+            self.effective = checks
+            with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_permissions"):
+                self.withdraw()
+            self.assertEqual(self.acl, probe._GRANTED)
+
+    def test_single_denial_is_insufficient(self):
+        self.get.side_effect = [None, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            self.withdraw()
+        self.assertEqual(self.acl, probe._GRANTED)
+
+    def test_restore_requires_effective_access_as_well_as_acl(self):
+        granted = "Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
+        denied = "Roles: []\nPermissions: []\n"
+        self.effective = [granted, denied, denied, denied]
+        with self.assertRaisesRegex(probe.auth.Blocked, "restore_unconfirmed"):
+            self.withdraw()
         self.assertEqual(self.acl, probe._GRANTED)
 
     def test_refuses_absent_or_unrecognized_bindings(self):
@@ -61,6 +99,29 @@ class NativeProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.auth.Blocked, "restore_unconfirmed"):
             self.withdraw()
         self.assertEqual(self.actions, ["none"])
+
+
+class PeerTests(unittest.TestCase):
+    def test_check_restricted_peer_without_requesting_visible_metadata(self):
+        with patch.object(probe.observer_access, "_permissions") as grants, \
+                patch.object(probe.observer_access, "_hidden") as hidden, \
+                patch.object(probe.native_review, "_grants") as legacy:
+            probe._peer("cli", "peer", require_hidden=True)
+            hidden.assert_called_once_with("cli", "peer")
+            legacy.assert_not_called()
+            self.assertEqual(grants.call_args_list, [
+                call("cli", "peer", "project", probe._PROJECT, viewer=False),
+                *(call("cli", "peer", "repo", name, "--project", probe._PROJECT)
+                  for name in probe.observer_access._REPOS)])
+            hidden.side_effect = probe.auth.Blocked("foreign_metadata_visible")
+            with self.assertRaisesRegex(probe.auth.Blocked, "foreign_metadata_visible"):
+                probe._peer("cli", "peer", require_hidden=True)
+            legacy.assert_not_called()
+
+    def test_legacy_requires_visible_but_ungranted_resources(self):
+        with patch.object(probe, "_effective"), patch.object(probe.native_review, "_grants") as grants:
+            probe._peer("cli", "peer", require_hidden=False)
+            grants.assert_called_once_with("cli", "peer", probe._PROJECT, own=False)
 
 
 class ResponseTests(unittest.TestCase):

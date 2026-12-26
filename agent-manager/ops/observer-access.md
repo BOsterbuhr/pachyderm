@@ -4,6 +4,18 @@ The [live sample](../evidence/observer-access.json) matched before and after a q
 
 Use this check to find out what the two existing Dex users can see and which mutation permissions Pachyderm reports on `pam-tree-59958b9891`. It compares native permissions with actual file reads. The command never creates credentials, changes grants, runs a pipeline or attempts a write.
 
+## Require project and repository metadata isolation
+
+The default command records the installed 2.12.2 behavior. To qualify an isolated fork build with `PFS_RESTRICT_METADATA` enabled, use the same prerequisites below and run from `harness`.
+
+```sh
+python3 -B -S -m pach_harness.observer_access --runtime "$RUNTIME" --require-hidden-metadata
+```
+
+The reviewer must first inspect the prepared project and all five user repositories. The peer must receive the fork's exact metadata denial for all six lookups. Project listings and all-project user repository listings must omit that sample while retaining the peer's own project and receipt repository. The scoped list must be empty. A missing object, identity failure, mixed response or unavailable service does not count as a denial. Both subjects must also pass the original effective grant checks, positive controls and file denials. Only this strict mode can emit a schema 2 success with `foreign_metadata_visible=false` for the sampled names. The probe does not qualify direct spec access, PPS, S3 bucket enumeration or other tenants.
+
+The unmodified pilot returned `foreign_metadata_visible` and exited 1 on the first peer lookup. Its role discovery also lacks [repoFileReader](child-handles.md#require-the-restricted-parent-role). The operator preflight returned `file_reader_unavailable` before provisioning. Do not use the installed release to certify either change. Test the fork in recovery isolation before considering an upgrade. Stop clients that depend on the new role and remove those bindings before restoring an older binary.
+
 ## Run from the trusted workstation
 
 Follow [the prepared installation instructions](native-auth.md#start-the-existing-installation). Use the dedicated Docker Desktop release `pam-e237-pilot`, its existing private runtime and the `forward-auth` process. The client and server must both be Pachyderm 2.12.2. Keep the plaintext loopback forwards on ports 30650 and 30600 under exclusive operator control. Use the two existing, unexpired reviewer and peer sessions. The command reads both private profiles. Keep it out of the browser and agent sandbox.
