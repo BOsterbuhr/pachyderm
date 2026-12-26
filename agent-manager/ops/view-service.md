@@ -74,3 +74,13 @@ python3 -B -S -W error -m pach_harness.view_probe --runtime "$RUNTIME"
 ```
 
 The [recorded result](../evidence/view-service.json) covers both HTML responses, cursor four, case-insensitive event search, no-store headers and refusal of mutation, unlisted certificates and request-supplied scopes. Removing one certificate blocks the next poll and search while the second reader still has access. The second listener assigns both certificates to HOLD. Even though both certificates pass the transport check, the native peer profile is denied the page and cursor. This check uses the local HTTP service. It does not establish what someone with a raw Pachyderm token could discover about other projects.
+
+## Repeat the browser check without any credentials
+
+Run from the repository root with Node, playwright-core 1.56.1 and its matching Chromium headless shell installed in a disposable test environment. Keep the browser separate from operator profiles and the pilot. The [fixture generator](../core/tests/view_pages.py) uses only the two published host examples and a synthetic failed and cancelled pair. The [browser test](../core/tests/view-browser.cjs) intercepts all page requests.
+
+```sh
+python3 -B -S -W error core/tests/view_pages.py | node core/tests/view-browser.cjs
+```
+
+The isolated Linux ARM64 run used Chromium 141.0.7390.37 inside the Microsoft Playwright 1.56.1 image with networking disabled. Both widths, 390 and 1360 pixels, passed. Checks cover event counts, search hits, filter reset and focus, the Capacity child’s parent and task context, switching between events, files and jobs, and separate failed and cancelled states. A simulated tab switch leaves a request outstanding, then denies the second poll. A delayed success for the first request cannot reveal the review again. Only the separate live service check exercises real access control.
