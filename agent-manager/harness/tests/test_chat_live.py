@@ -18,10 +18,11 @@ class Live(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "chat"
         self.trace, self.packets, self.requests = [], [], []
         self.installed = set()
-        self.corrupt = self.abort = False
+        self.corrupt = False
+        self.abort = lambda: None
         self.enterContext(patch.object(chat_live, "Persistent", return_value=self))
         self.enterContext(patch.object(chat_live.chat_bridge, "exchange", self.exchange))
-        self.enterContext(patch("pach_harness.chat_actor.invoke", self.actor))
+        self.enterContext(patch("pach_harness.chat_actor.invoke_step", self.actor))
         self.enterContext(patch.object(chat_model.studio_model, "_stream", self.infer))
         self.enterContext(patch.object(chat_model.chat_sandbox, "run_python", self.python))
         config = dict(model="fixture", endpoint="http://127.0.0.1:19001/v1/chat/completions",
@@ -59,7 +60,9 @@ class Live(unittest.TestCase):
         self.assertEqual(set(self.nodes), self.active)
         self.trace.append(("finished",))
 
-    def actor(self, role, messages, infer, check):
+    def actor(self, role, packet, system, context, infer, check):
+        from pach_harness.chat_actor import _prepare
+        _, messages = _prepare(role, packet, system, context)
         self.assertEqual(self.trace[-1][:2], ("receive", role))
         self.trace.append(("actor", role))
         return infer(messages)
