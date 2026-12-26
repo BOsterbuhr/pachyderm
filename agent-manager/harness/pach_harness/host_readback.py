@@ -9,6 +9,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+from types import SimpleNamespace
 from uuid import UUID
 
 from . import archive, host_step, native_dispatch, native_pilot, pach_auth
@@ -58,7 +59,7 @@ def _checkpoint(directory, case):
     _require(state["mode"] == "live-pilot" and state["project"] == project
              and len(events) == version and _encode(snapshot) == _encode(expected)
              and not archive._review(archive._public(snapshot))["gaps"], "Incomplete host case")
-    return snapshot, state["history"]
+    return snapshot, state
 
 
 def _journal(directory, case, expected, receipts):
@@ -78,6 +79,8 @@ def _journal(directory, case, expected, receipts):
             _require(_encode(pach_auth._object(raw)) == _encode(receipts.pop(call)),
                      "Changed native receipt")
         _require(not receipts, "Missing native receipt")
+        guests = {call: pach_auth._object(raw) for call, raw in db.execute(
+            "SELECT call_id, receipt FROM call_events WHERE status='completed' AND tool='sandbox'")}
     deliveries = set()
     for i, (call, actor, tool, digest) in enumerate(expected):
         start, end = records[2 * i:2 * i + 2]
@@ -88,9 +91,10 @@ def _journal(directory, case, expected, receipts):
                  and end == dict(start, seq=start["seq"] + 1, status="completed", at=end["at"]),
                  "Unresolved or inconsistent call")
         deliveries.add(delivery)
+    return guests, {row["call_id"]: row["args_sha256"] for row in records if row["tool"] == "sandbox"}
 
 
-def _inventory(directory, case, snapshot, history):
+def _inventory(directory, case, snapshot, state):
     """Bind every PFS/PPS turn to an authorized, already visible handle in this run."""
     run = case["run_id"]
     init = dict(case)
@@ -98,7 +102,7 @@ def _inventory(directory, case, snapshot, history):
     calls = [("init", "host", "provision", _sha(_encode(init)))]
     receipts = {"init": dict(project=case["project"], spec=case["spec"])}
     agents = {a["id"]: a for a in snapshot["agents"]}
-    turns = {actor: iter(rows) for actor, rows in history.items()}
+    turns = {actor: iter(rows) for actor, rows in state["history"].items()}
     reports, files, jobs, bindings = {}, [], [], {}
     for event, vm in zip(snapshot["events"], snapshot["sandbox_receipts"], strict=True):
         seq, actor, tool = event["seq"], event["agent_id"], event["tool"]
@@ -158,8 +162,12 @@ def _inventory(directory, case, snapshot, history):
              "Incomplete host coverage")
     for name, expected in bindings.items():
         _require(_encode(native_pilot._private(directory / name)) == _encode(expected), "Wrong binding")
-    _journal(directory, case, calls, receipts)
-    return bindings.values()
+    guests, digests = _journal(directory, case, calls, receipts)
+    tree = host_step.HostTree(None, run)
+    tree.goal, tree.free_m = snapshot["goal"], case["free_m"]
+    tree.pach = SimpleNamespace(_spec_id=case["spec"])
+    proposals = host_step._replay_steps(tree, snapshot, digests, guests, len(guests), state)
+    return bindings.values(), proposals
 
 
 def _utc_order(value):
@@ -192,7 +200,8 @@ class _StoppedObserver(Observer):
         return raw
 
 
-def readback(root, project):
+@contextmanager
+def validated_case(root, project):
     _require(native_dispatch._TREE.fullmatch(project), "Unexpected project")
     directory = root / project
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
@@ -208,8 +217,15 @@ def readback(root, project):
                      validator=_sha(host_step._VALIDATOR.encode())))
                  and type(case["free_m"]) is int and case["free_m"] in (400, 600)
                  and re.fullmatch(r"[A-Za-z0-9]{32}", case["deployment"]), "Wrong case pins")
-        snapshot, history = _checkpoint(directory, case)
-        rows = _inventory(directory, case, snapshot, history)
+        snapshot, state = _checkpoint(directory, case)
+        rows, proposals = _inventory(directory, case, snapshot, state)
+        yield directory, case, rows, snapshot, proposals
+    finally:
+        os.close(fd)
+
+
+def readback(root, project):
+    with validated_case(root, project) as (directory, case, rows, snapshot, _):
         readers = {"review-notes"} | {r["repo"] for r in rows}
         with host_step._session(root, project, case["deployment"], "readback", readers) as robot:
             _require(type(robot) is RobotCredentials and robot.deployment_id == case["deployment"]
@@ -225,8 +241,6 @@ def readback(root, project):
                      and observed["verified_jobs"] == [j["id"] for j in snapshot["jobs"]]
                      == [row["job"] for row in reader.job_times],
                      "Native readback mismatch")
-    finally:
-        os.close(fd)
     return dict(status="verified", project=project, reports=len(observed["verified_reports"]),
                 jobs=len(observed["verified_jobs"]), spec_commit=case["spec"], pipeline_version=1,
                 job_times=reader.job_times, stopped=True, matched=True, session_revoked=True,
@@ -240,7 +254,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = readback(args.runtime.resolve(strict=True), args.project)
-    except (RuntimeError, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError,
+    except (RuntimeError, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, StopIteration,
             sqlite3.Error, subprocess.SubprocessError):
         print('{"status":"hold","reason":"host_or_native_readback_unverified"}')
         return 1

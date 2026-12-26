@@ -318,6 +318,12 @@ def _check_steps(tree, snapshot, digests):
               AND tool='sandbox' AND status='completed'""", (tree.run_id,)).fetchall()
     guests = {row["call_id"]: parse_json(row["receipt"]) for row in rows}
     version, state = tree.store.load(tree.run_id)
+    return _replay_steps(tree, snapshot, digests, guests, version, state)
+
+
+def _replay_steps(tree, snapshot, digests, guests, version, state):
+    """Return proposal fingerprints only after replaying the complete checkpoint."""
+    proposals = []
     _require(version == len(snapshot["events"]) and state["goal"] == tree.goal, "Changed checkpoint")
     prior = dict(agents=[_node("a1", "Coordinator", tree.goal)], artifacts=[], jobs=[],
                  waiting={}, cursor=0, history={"a1": []})
@@ -341,6 +347,7 @@ def _check_steps(tree, snapshot, digests):
         _require(digest == digests[key] and _encode(receipt) == _encode(dict(
             _receipt(guest, packet), agent_id=aid, seq=seq, step_id=step)), "Changed VM step")
         call = _call(packet, handles, available, prior, actor, tree.free_m)
+        proposals.append(dict(actor=aid, step_id=step, proposal_sha256=_sha(_encode(guest["result"]))))
         _require((call["tool"], call["reason"]) == (event["tool"], event["detail"]), "Changed event")
         prior["waiting"].pop(aid, None)
         actor.update(status="running", sandbox_id=receipt["sandbox_id"], sandbox_deleted=True)
@@ -348,6 +355,7 @@ def _check_steps(tree, snapshot, digests):
         prior["history"][aid].append(dict(call, result=deepcopy(observed)))
         prior["cursor"] = (prior["agents"].index(actor) + 1) % len(prior["agents"])
     _require(_encode(prior) == _encode({key: state[key] for key in prior}), "Changed tree history")
+    return proposals
 
 
 def _check_journal(tree):
