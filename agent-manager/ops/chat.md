@@ -8,7 +8,9 @@ From the Agent Manager root on the [prepared pilot](#prepare-the-pilot-once), ru
 
 The launcher uses `python3` if it is Python 3.11 or newer. Otherwise it checks versioned Python commands on your path, then the latest installed Python 3 in pyenv. It leaves your shell’s Python selection unchanged.
 
-This opens a private chat tab and connects to local Qwen. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. Completed answers automatically trigger native publication. For a chat without Console or PFS publication, use `./pam chat --local-only`.
+This opens a private chat tab using Llama 3.1 8B Instruct on your Mac. **Use synthetic data.** Readers with project listing and repository read access on `pam-chat` can see messages, agent responses, code and results as they arrive, including failed or cancelled work. Completed answers automatically trigger native publication. For a chat without Console or PFS publication, use `./pam chat --local-only`.
+
+The launcher starts a private llama.cpp process on loopback with an ephemeral key, one CPU inference slot and an 8,192-token context. It stops the server when you quit. The model runs on the Mac, the sandbox runs in Docker and Pachyderm owns the pipelines. The separate saved-agent service in Console keeps its own model configuration. To reopen older Qwen chats, start `./pam chat --model qwen-local`. Both models' published conversations remain visible in Console.
 
 Keep the terminal open. If the browser does not appear, open the link printed there. Anyone on this machine with the link can read the selected model's history and submit work until the command stops. Keep it private. **Ctrl+C** closes the server and its own forwards. Closing the tab leaves them running.
 
@@ -39,11 +41,11 @@ print(sum(i*i for i in range(1, 6)))
 
 Each run uses a fresh, non-root Python 3.12 container on Docker Desktop. It has a read-only root, 16 MiB of temporary storage, no network access, host mounts or cluster credentials. Limits include half a CPU, 128 MiB of memory, 32 processes, 10 seconds of execution and 16 KiB of combined output. Use the standard library and print results. The harness checks removal after the run. Containers share the Docker host kernel. Reserve this setup for a trusted local pilot.
 
-Model calls run sequentially. The prompt limit is 4,000 characters. The model sees up to six recent completed exchanges, sometimes shortened. Generation has a five-minute budget. Publication can take longer.
+Model calls run sequentially. The prompt limit is 4,000 characters. The model sees up to six recent completed exchanges, sometimes shortened. Llama has 15 minutes per turn for generation and sandbox execution. Other providers have five minutes. Publication can take longer.
 
-The Python agent can generate up to 2,048 tokens on the pilot Qwen model. Other providers default to 512. To change only the Python budget, stop the launcher and run `./pam chat --code-tokens 4096` from the Agent Manager root. The range is 128 to 4,096. The model's context window, five-minute deadline and 16 KiB source limit still apply. A cut-off program stays in the conversation as a failed step. The harness never runs it or retries it automatically. Send the request again after restarting.
+The Python agent defaults to 4,096 tokens on Llama, 2,048 on Qwen and 512 on explicit providers. Override the budget with `./pam chat --code-tokens N` using an integer from 128 to 4,096. The model's context window, turn deadline and 16 KiB source limit still apply. A cut-off program stays in the conversation as a failed step. The harness never runs it or retries it automatically.
 
-The pilot uses llama.cpp's repetition penalty for long repeated sequences of Python. Check the sandbox's actual output, including whether the program printed every requested result. If the model repeats a block or omits part of the task, try a smaller request or paste a complete program.
+For parallel job simulations the Python agent gets guidance on reusing the same workload, scheduling jobs on the next free worker, and checking units and totals. Specify other assumptions in the prompt if needed. Inspect the sandbox's actual output to check that the model printed every requested result.
 
 For a six-pipeline test, choose **Team** and start your prompt with “Run Python” followed by a description of the task. The coordinator selects two specialists, the Python agent writes the program, the sandbox runs it and the assistant reports the result. **Auto** routes an explicit Python request straight to the coding steps. Pasting a complete Python block skips code generation.
 
@@ -74,7 +76,13 @@ python3 -B -S ops/chat-pipelines.py --runtime "$PWD/.runtime" \
 
 Use Python 3.11+, Docker Desktop on Apple silicon and the authenticated [local Agents installation](https://github.com/BOsterbuhr/pachyderm/tree/development/console/local-pilot#add-the-agents-workspace). Check the `docker-desktop` context, `pam-e237-pilot` namespace and release. The launcher needs permission to inspect the deployment, pods and services and forward ports. It uses port 4000 for Console and opens a loopback forward if needed.
 
-From the Agent Manager root, cache the pinned sandbox image locally. The harness never pulls it during a turn.
+From the Agent Manager root, prepare the Mac server once. This needs the local Ollama `llama3.1:8b` Q4_K_M model file or the same GGUF passed via `--model-file`. The installer downloads llama.cpp b13723 for Apple silicon or accepts a local release archive with `--archive`. It verifies both SHA-256 checksums and stores a private copy under `.runtime/models/llama-3.1-8b` (about 5 GB). It refuses to overwrite an existing installation. Starting chat performs no downloads and requires no Ollama daemon.
+
+```sh
+python3 -B -S ops/prepare-chat-model.py --runtime "$PWD/.runtime"
+```
+
+Cache the pinned sandbox image locally. The harness never pulls it during a turn.
 
 ```sh
 docker --context desktop-linux pull --platform linux/arm64 python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
@@ -98,4 +106,4 @@ From the fork root, build and load the current Console and Studio images and fol
 
 Run one command at a time. Custom endpoints must support Chat Completions text streams with final usage counts and the end marker. Use trusted HTTPS or literal loopback HTTP. Explicit providers receive `PAM_MODEL_API_KEY` as a bearer credential if set. Unset it for a local provider that needs no key. The built-in pilot model never receives it. The Astra shortcut requires a funded OpenAI API account and this variable. Providers receive prompts, recent context, specialist notes and excerpts of sandbox results. Charges may apply.
 
-Use `--runtime` for an alternate operator runtime. Use an absolute, owner-only `--data-dir` for alternate history. By default, plaintext history lives under the selected runtime’s `chat` directory. Native history is bound to the verified cluster and deployment. After replacing the cluster, choose a fresh `--data-dir`. Native chat uses `native-conversations.sqlite3`. `--local-only` opens the earlier `conversations.sqlite3` without uploading old chats. It still uses the pilot for Qwen unless you supply another provider. Each model and endpoint has its own conversation list.
+Use `--runtime` for an alternate operator runtime. Use an absolute, owner-only `--data-dir` for alternate history. By default, plaintext history lives under the selected runtime’s `chat` directory. Native history is bound to the verified cluster and deployment. After replacing the cluster, choose a fresh `--data-dir`. Native chat uses `native-conversations.sqlite3`. `--local-only` opens `conversations.sqlite3` without uploading old chats. Each model and endpoint has its own conversation list.

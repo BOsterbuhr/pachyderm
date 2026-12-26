@@ -144,6 +144,25 @@ class ChatModelTests(unittest.TestCase):
                 self.assertEqual(self.requests()[0]["max_tokens"], limit)
                 self.assertFalse(any(k == "done" or n != "coder" for k, n, _ in self.events))
 
+    def test_llama_team_uses_local_planner_and_real_dependencies(self):
+        config = dict(_LOCAL, local_qwen=False, local_llama=True, model="llama-3.1-8b-instruct")
+        with patch.object(chat.chat_sandbox, "run_python", return_value=dict(
+                stdout="42\n", stderr="", exit_code=0, elapsed_s=.1)) as run:
+            self.turn('{"specialists":["Engineer","Reviewer"]}', "design", "review",
+                      Reply("print(42)", tokens=2100), "42", mode="team", config=config,
+                      prompt="Run Python to simulate jobs with two workers.")
+        run.assert_called_once()
+        self.assertEqual([(n, d["parents"]) for k, n, d in self.events if k == "start"],
+                         [("plan", []), ("s1", ["plan"]), ("s2", ["plan"]), ("coder", ["s1", "s2"]),
+                          ("sandbox", ["coder"]), ("answer", ["sandbox"])])
+        calls = self.requests()
+        self.assertEqual([body["max_tokens"] for body in calls], [96, 192, 192, 4096, 1024])
+        self.assertIn("response_format", calls[0])
+        self.assertTrue(all(body["model"] == config["model"] and "dry_multiplier" not in body for body in calls))
+        self.assertIn("finish times", calls[3]["messages"][0]["content"])
+        self.assertEqual(chat._simulation_guidance("Simulate a web server response"), "")
+        self.assertEqual(chat._simulation_guidance("Print all job IDs"), "")
+
     def test_openai_program_override_is_explicit_and_bounded(self):
         self.conn = self.remote.return_value
         config = dict(endpoint="https://api.openai.com/v1/chat/completions", model="fixture",

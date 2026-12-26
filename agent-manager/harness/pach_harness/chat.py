@@ -15,6 +15,7 @@ import threading
 from urllib.parse import urlsplit
 import webbrowser
 
+from .chat_llama import MODEL, local_server as _llama
 from .chat_model import code_budget
 from .chat_server import ChatHTTP
 from .chat_store import Chat, ChatError
@@ -26,7 +27,7 @@ _DEFAULT_DATA = Path(__file__).resolve().parents[2] / ".runtime" / "chat"
 _OPENAI = "https://api.openai.com/v1/chat/completions"
 
 
-def _pod():
+def _pod(*, qwen=False):
     def get(*args):
         return subprocess.check_output([*_PILOT, "--request-timeout=6s", "get", *args],
                                        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -39,13 +40,15 @@ def _pod():
             raise ChatError("The local Pachyderm pilot is not ready. Check pachd in pam-e237-pilot.")
         result = get("pods", "-l", "app=console,pam=local-console", "--field-selector", "status.phase=Running",
                      "-o", 'jsonpath={range .items[*]}{.metadata.name}{" "}'
-                     '{.spec.containers[?(@.name=="model")].image}{" "}'
-                     '{.status.containerStatuses[?(@.name=="model")].ready}{"\\n"}{end}')
+                     '{.status.containerStatuses[?(@.name=="studio")].ready}'
+                     + ('{" "}{.spec.containers[?(@.name=="model")].image}{" "}'
+                        '{.status.containerStatuses[?(@.name=="model")].ready}' if qwen else '')
+                     + '{"\\n"}{end}')
     except (OSError, subprocess.SubprocessError):
         raise ChatError("Check kubectl and the docker-desktop pilot, or supply --model and --endpoint.") from None
-    match = re.fullmatch(r"(console-[a-z0-9-]+) pam-studio-model:qwen25-05b true", result)
+    match = re.fullmatch(r"(console-[a-z0-9-]+) true" + (" pam-studio-model:qwen25-05b true" if qwen else ""), result)
     if not match:
-        raise ChatError("Start the Agents Console deployment with its local Qwen model, or specify --endpoint and --model.")
+        raise ChatError("Check that the local Agents Console deployment and requested services are ready.")
     return match[1]
 
 
@@ -85,7 +88,7 @@ def _forward(resource, remote, local="", *, target=None):
 
 @contextmanager
 def _tunnel():
-    with _forward("pod/" + _pod(), 18450) as (process, port):
+    with _forward("pod/" + _pod(qwen=True), 18450) as (process, port):
         try:
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=8)) as client:
                 client.request("GET", "/v1/models")
@@ -121,12 +124,18 @@ def _connect(root, stack):
 
 
 def _profile(args, stack):
-    local = not args.endpoint and args.model in (None, "qwen-local")
+    llama = not args.endpoint and args.model in (None, MODEL)
+    qwen = not args.endpoint and args.model == "qwen-local"
     try:
-        budget = code_budget(args.code_tokens, local=local)
+        budget = code_budget(args.code_tokens, local=qwen, llama=llama)
     except ValueError as exc:
         raise ChatError(str(exc)) from None
-    if local:
+    if llama:
+        root = Path(args.runtime).expanduser() if args.runtime else _DEFAULT_DATA.parent
+        proc, endpoint, key = stack.enter_context(_llama(root))
+        config = dict(model=MODEL, endpoint=endpoint, local_llama=True, local_qwen=False, key=key, code_tokens=budget)
+        return config, "Local · Mac", False, proc
+    if qwen:
         proc, endpoint = stack.enter_context(_tunnel())
         config = dict(model="qwen-local", endpoint=endpoint, local_qwen=True, key="", code_tokens=budget)
         return config, "Local · Pachyderm", False, proc
@@ -183,7 +192,7 @@ def serve(args):
                     print("Open the private link above in your browser.", flush=True)
             while all(p.poll() is None for p in processes):
                 http.handle_request()
-            raise ChatError("A pilot connection closed. Restart chat to reconnect to the current Console pod.")
+            raise ChatError("A model or pilot connection closed. Restart chat to reconnect.")
     except KeyboardInterrupt:
         return 0
     except ChatError as exc:

@@ -86,10 +86,10 @@ def main():
     chat.add_argument("--port", type=int, default=0, help="browser port on 127.0.0.1 (default: automatic)")
     chat.add_argument("--no-open", action="store_true", help="print the private URL without opening a browser")
     chat.add_argument("--data-dir", help="private chat history directory (default: .runtime/chat)")
-    chat.add_argument("--model", help="model ID for --endpoint, or gpt-6.3-astra (default: pilot Qwen)")
+    chat.add_argument("--model", help="default: Mac Llama 3.1 8B. Also qwen-local, gpt-6.3-astra, or an ID for --endpoint")
     chat.add_argument("--endpoint", help="streaming Chat Completions URL, HTTPS or literal loopback HTTP")
     chat.add_argument("--code-tokens", type=int, metavar="N",
-                      help="Python generation budget, 128-4096 tokens (default: 2048 for pilot Qwen, 512 otherwise)")
+                      help="Python generation budget, 128-4096 tokens (default: 4096 Llama, 2048 Qwen, 512 otherwise)")
     for name in ("demo", "start", "run", "inspect", "resume", "replay", "suspend"):
         p = commands.add_parser(name)
         if name in ("start", "demo", "run"):

@@ -86,6 +86,8 @@ class Chat:
         self.provider = provider
         self.remote = remote
         endpoint = "pilot-qwen" if config["local_qwen"] else config["endpoint"]
+        if config.get("local_llama"):
+            endpoint = "mac-llama"
         self.scope = sha256(json.dumps([endpoint, config["model"]]).encode()).hexdigest()
         self.cv = threading.Condition()
         self.closing = False
@@ -311,7 +313,8 @@ class Chat:
     def _execute(self, turn, history):
         tid = turn["id"]
         nodes = {"input": turn["nodes"][0]}
-        deadline = time.monotonic() + 300
+        # CPU inference shares one slot across the entire turn, including long programs.
+        deadline = time.monotonic() + (900 if self.config.get("local_llama") else 300)
         last_save = 0
 
         def active():
