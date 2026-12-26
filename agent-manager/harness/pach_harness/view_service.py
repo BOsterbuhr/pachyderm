@@ -22,6 +22,7 @@ _SEARCH_STYLE = """
 #event-search span {font-weight:600; color:var(--ink)}
 #event-search input {font:inherit; color:var(--ink); width:15em; min-width:0; flex:1;
   height:36px; padding:6px 10px; border:1px solid #a9bac7; border-radius:7px; cursor:text}
+.empty button {color:var(--accent); text-decoration:underline; text-underline-offset:3px}
 """
 _SEARCH = """
 // Filter only the redacted decision log already fetched for this reader. No query history.
@@ -36,13 +37,33 @@ query.setAttribute("aria-controls", "records");
 search.append(el("span", "", "Search events"), query);
 get("views").after(search);
 const events = data.events;
-query.addEventListener("input", () => {
+function syncFilters() {
+  search.hidden = view !== "events";
+  if (search.hidden || (!query.value.trim() && !get("decisions").checked)) return;
+  const empty = get("records").querySelector(".empty");
+  if (!empty) return;
+  const reset = el("button", "", "Clear filters.");
+  reset.type = "button";
+  reset.addEventListener("click", () => {
+    query.value = "";
+    get("decisions").checked = false;
+    filterEvents();
+    query.focus();
+  });
+  empty.setAttribute("role", "status");
+  empty.replaceChildren("No matches. ", reset);
+}
+function filterEvents() {
   const term = query.value.trim().toLowerCase();
   data.events = events.filter(row => [row.agent_id, nameFor(row), row.tool, row.kind, row.summary, row.detail]
     .some(text => text?.toLowerCase().includes(term)));
   refresh();
-});
-get("views").addEventListener("click", () => { search.hidden = view !== "events"; });
+  syncFilters();
+}
+query.addEventListener("input", filterEvents);
+get("views").addEventListener("click", syncFilters);
+get("tree").addEventListener("click", syncFilters);
+get("decisions").addEventListener("change", syncFilters);
 """
 _POLL = """
 (() => {

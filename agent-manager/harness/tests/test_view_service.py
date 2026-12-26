@@ -230,15 +230,28 @@ const data = {events:[{agent_id:"a1",summary:"public",secret:"private"},
 let changes = 0;
 const refresh = () => changes++;
 const nameFor = row => row.agent_id === "a2" ? "Capacity" : "Coordinator";
-const get = () => ({after(){}, addEventListener(){}});
-const el = () => ({append(){}, setAttribute(){}, addEventListener(key, fn){this[key]=fn;}});
+const el = (tag, cls, text) => ({text, append(){}, setAttribute(){}, focus(){this.focused=true;},
+  addEventListener(key, fn){this[key]=fn;}});
+const empty = {...el(), replaceChildren(...nodes){this.nodes=nodes;}};
+let view = "events";
+const nodes = {
+  views: {...el(), after(){}}, tree: el(), decisions: el(),
+  records: {querySelector: () => data.events.length ? null : empty}
+};
+const get = key => nodes[key];
 """
         check = """
 query.value = "caPacIty"; query.input();
 assert.deepStrictEqual(data.events.map(e=>e.agent_id), ["a2"]);
 query.value = "private"; query.input();
 assert.strictEqual(data.events.length, 0);
-query.value = ""; query.input();
+nodes.decisions.checked = true;
+assert.strictEqual(empty.nodes[0] + empty.nodes[1].text, "No matches. Clear filters.");
+view = "jobs"; nodes.views.click(); assert(search.hidden);
+view = "events"; nodes.views.click(); assert(!search.hidden);
+empty.nodes[1].click();
+assert.strictEqual(query.value, "");
+assert(query.focused && !nodes.decisions.checked);
 assert.strictEqual(data.events.length, 2);
 assert.strictEqual(changes, 3);
 """
