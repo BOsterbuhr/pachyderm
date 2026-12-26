@@ -36,3 +36,9 @@ EOF or an invalid line ends the comparison with a nonzero exit. The native sessi
 The private directory `$RUNTIME/$CONTROL` contains the canonical `native-tree.json` marker used by the pause helper, a `PHASE-input.json` binding written before each upload and, after successful session cleanup, `coexist.json`. The original project and commits remain for inspection. Keep private files and operator credentials out of source control. Never run the agent-tree resume command on this project.
 
 For offline checks from `harness`, run `python3 -B -S -W error -m unittest discover -s tests -p test_coexist.py`.
+
+## Paired observation
+
+The [paired record](../evidence/coexistence.json) joins three copy receipts to a separate eight-turn 400m review. After both pipelines stopped, the operator re-read the two job histories on the same deployment. The record keeps the original nanosecond timestamps from those histories. The middle job interval overlapped the review job by 1.266721667 seconds. All three copy jobs preserved the revision and observed grants, each processed one datum and returned exactly its own bytes.
+
+The control alone reports `overlap_verified=false` because it never reads the review project. The paired check in `harness/tests/test_coexistence_evidence.py` recomputes overlap from the two independent job intervals. These intervals include scheduling time. They do not establish simultaneous CPU execution. Both projects shared an operator. Independent ownership and release readiness remain open.

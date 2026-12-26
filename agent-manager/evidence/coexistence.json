@@ -1,0 +1,103 @@
+{
+  "control": {
+    "decision": "HOLD",
+    "independent_owner": false,
+    "overlap_verified": false,
+    "project": "pam-tree-18c5047611",
+    "receipts": [
+      {
+        "data_processed": 1,
+        "data_total": 1,
+        "deadline_seconds": 180,
+        "elapsed_ms": 4535,
+        "empty_bootstrap": true,
+        "grants_sha256": "c46f832d535896d6cfa29cdada41c709754e0cd3dc52a6ea64d9d1568eb7880b",
+        "image": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "input_commit": "cf9d36cd2faf4f1c8c3e9f1fb220ff4c",
+        "job": "cf9d36cd2faf4f1c8c3e9f1fb220ff4c",
+        "job_finished_utc": "2026-12-26T14:17:58.888545510Z",
+        "job_started_utc": "2026-12-26T14:17:58.122231134Z",
+        "output_commit": "cf9d36cd2faf4f1c8c3e9f1fb220ff4c",
+        "phase": "before",
+        "pipeline": "review-notes",
+        "pipeline_version": 1,
+        "project": "pam-tree-18c5047611",
+        "sha256": "328d80b8468b4d8314394dbaa84657f2ed7835f071d11d2c38884f01142dbd3d",
+        "spec_commit": "981db29a9fa44329a487471a22dd815f",
+        "submitted_utc": "2026-12-26T14:17:55.161452+00:00"
+      },
+      {
+        "data_processed": 1,
+        "data_total": 1,
+        "deadline_seconds": 180,
+        "elapsed_ms": 4160,
+        "empty_bootstrap": true,
+        "grants_sha256": "c46f832d535896d6cfa29cdada41c709754e0cd3dc52a6ea64d9d1568eb7880b",
+        "image": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "input_commit": "a4f004a6146c4a978f802d27adb0d0a0",
+        "job": "a4f004a6146c4a978f802d27adb0d0a0",
+        "job_finished_utc": "2026-12-26T14:20:25.044485174Z",
+        "job_started_utc": "2026-12-26T14:20:23.241660882Z",
+        "output_commit": "a4f004a6146c4a978f802d27adb0d0a0",
+        "phase": "during",
+        "pipeline": "review-notes",
+        "pipeline_version": 1,
+        "project": "pam-tree-18c5047611",
+        "sha256": "916c55fb65c03795eec0c238c98f3426d2095ef61c82524301c54e16df933375",
+        "spec_commit": "981db29a9fa44329a487471a22dd815f",
+        "submitted_utc": "2026-12-26T14:20:21.699960+00:00"
+      },
+      {
+        "data_processed": 1,
+        "data_total": 1,
+        "deadline_seconds": 180,
+        "elapsed_ms": 3383,
+        "empty_bootstrap": true,
+        "grants_sha256": "c46f832d535896d6cfa29cdada41c709754e0cd3dc52a6ea64d9d1568eb7880b",
+        "image": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "input_commit": "f80bf03e6c54470395ce3e2b29f917bd",
+        "job": "f80bf03e6c54470395ce3e2b29f917bd",
+        "job_finished_utc": "2026-12-26T14:21:35.285189013Z",
+        "job_started_utc": "2026-12-26T14:21:34.070926929Z",
+        "output_commit": "f80bf03e6c54470395ce3e2b29f917bd",
+        "phase": "after",
+        "pipeline": "review-notes",
+        "pipeline_version": 1,
+        "project": "pam-tree-18c5047611",
+        "sha256": "d5531e396823f265cb83eb2be6c9632d5804efa02827e4b44be9598647b7b3b8",
+        "spec_commit": "981db29a9fa44329a487471a22dd815f",
+        "submitted_utc": "2026-12-26T14:21:32.715604+00:00"
+      }
+    ],
+    "session_revoked": true,
+    "status": "samples_verified"
+  },
+  "host": {
+    "job_times": [
+      {
+        "job": "a73bb21e83b24112b11192555c30ac29",
+        "job_finished_utc": "2026-12-26T14:20:25.207014466Z",
+        "job_started_utc": "2026-12-26T14:20:23.777763507Z"
+      }
+    ],
+    "jobs": 1,
+    "matched": true,
+    "pipeline_version": 1,
+    "project": "pam-tree-973deb8d39",
+    "reports": 1,
+    "session_revoked": true,
+    "spec_commit": "af6c2d9c508640b8bf1fbce91dbed9fb",
+    "status": "verified",
+    "stopped": true,
+    "target_effect": "unknown"
+  },
+  "host_first_event": "2026-12-26T14:18:42.386680+00:00",
+  "host_last_event": "2026-12-26T14:21:21.446454+00:00",
+  "host_turns": 8,
+  "model_provenance": "unverified",
+  "overlap_ns": 1266721667,
+  "same_operator": true,
+  "schema": 1,
+  "scope": "Synthetic pilot. PPS job intervals, not measured CPU execution. No change to an external target.",
+  "stopped_both": true
+}
