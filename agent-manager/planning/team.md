@@ -110,7 +110,7 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 
 ## Next gate
 
-1. Integrate run admission with execution, then bind leases, suspension and recovery to the durable manager outbox. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
+1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) to native execution, then bind leases, suspension and recovery to the durable manager outbox. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
 2. Close metadata visibility and repoReader administration gaps. Rehearse signing key and certificate rollover. Preserve the issuer trust mount through upgrades. Keep native credentials outside the model.
 3. Test the Kubernetes sandbox controller and cross-node isolation. Repeat the ordinary pipeline comparison with a separate owner. The macOS VM and host-initiated control establish narrower results.
 4. Obtain independently attributable model records for both quota outcomes. Keep external actions disabled. A reported PASS alone cannot authorize a change.

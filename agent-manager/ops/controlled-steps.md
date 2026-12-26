@@ -13,6 +13,23 @@ Keep both listeners on the same release. To roll back, stop both,
 preserve the newer database and reconcile any intervening work before
 restoring the backup with the older release. Never edit the version number.
 
+## Run the six-agent check
+
+From the repository root, use Python 3.11+ and OpenSSL. The [scenario
+test](../harness/tests/test_controlled_scenario.py) creates three temporary
+certificate authorities, a fresh database and three loopback listeners.
+It requires no existing pilot installation.
+
+```sh
+(cd harness && python3 -B -S -W error -m unittest -v tests.test_controlled_scenario)
+```
+
+The test repeats the first spawn, restarts the step listener after turn 10
+and checks all 22 events through a separate observer. It expects six agents,
+one simulated job, a HOLD recommendation and zero remaining units. The
+summary becomes ready because the review finished. The test removes the
+temporary database and credentials on exit.
+
 ## 1. Start the companion
 
 Use three terminals in the Agent Manager repository root, Python 3.11+ and
