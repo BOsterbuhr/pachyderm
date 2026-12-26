@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from pach_harness.dispatch_demo import save
 from pach_harness.live_pach import PachError, _encode
-from pach_harness.recovery_demo import _case, _revoke, run
+from pach_harness.recovery_demo import _case, _resume_release, _revoke, run
 
 
 class RecoveryDemoTests(unittest.TestCase):
@@ -52,6 +52,35 @@ class RecoveryDemoTests(unittest.TestCase):
                 with self.assertRaises(PachError):
                     run(self.root, name)
             cluster.assert_not_called()
+
+    def test_missing_mode_or_existing_result_stops_before_cluster(self):
+        with patch("pach_harness.dispatch_volume.PersistentCluster") as cluster:
+            with self.assertRaises(PachError):
+                run(self.root, resume=True)
+            with self.assertRaises(PachError):
+                run(self.root, self.case.name, stop_after_release=True)
+            (self.case / "execution.json").symlink_to(self.root / "missing")
+            with self.assertRaisesRegex(PachError, "Existing execution"):
+                run(self.root, self.case.name, resume=True)
+            cluster.assert_not_called()
+
+    def test_resume_requires_native_verification_before_sandbox(self):
+        module = "pach_harness.recovery_demo"
+        manager, journal = Mock(), Mock()
+        with patch(module + ".RegistrationPach") as pach, patch(module + "._sandbox") as sandbox, \
+                patch(module + ".execute") as step:
+            check = pach.return_value.recover_release
+            check.return_value = dict(self.proof, job="wrong")
+            with self.assertRaises(PachError):
+                _resume_release(self.case, manager, self.binding, self.proof, journal)
+            sandbox.assert_not_called()
+            step.assert_not_called()
+            journal.record.assert_not_called()
+            check.return_value = self.proof
+            _resume_release(self.case, manager, self.binding, self.proof, journal)
+            check.assert_called_with(self.binding, self.packet, self.proof)
+            step.assert_called_once_with(manager, sandbox.return_value, self.binding, self.proof)
+            journal.record.assert_called_once_with(self.binding, self.proof, step.return_value)
 
     def test_revoke_waits_for_denial_and_checks_manager(self):
         policy = dict(schema=1, principals=[dict(role="observer", sha256="a"), dict(role="manager", sha256="b")])

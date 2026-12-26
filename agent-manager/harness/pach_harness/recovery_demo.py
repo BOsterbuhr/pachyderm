@@ -147,7 +147,28 @@ def _completed(clients, binding, proof, execution):
     return state
 
 
-def _restore(cluster, cleanup, directory, pins, policy, clients, case, material):
+def _sandbox(root):
+    shell = LiveOpenShell(cli=str(root / "os10/bin/openshell"), home=str(root / "home"),
+                          gateway="pam-vm", driver="vm", image=IMAGE)
+    shell.probe()
+    return shell
+
+
+def _resume_release(case, manager, binding, proof, journal):
+    """An explicit one-time resume for a proven release, never for a consumed claim."""
+    _require(not os.path.lexists(case / "execution.json"), "Existing execution. Use --restore.")
+    root = case.parent
+    pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl")
+    pach.probe()
+    packet = _read(case, "binding.json")["packet"]
+    verified = pach.recover_release(binding, packet, proof)
+    _require(_encode(verified) == _encode(proof), "Release did not match the stored job")
+    # A concurrent claim between inspection and execute still loses at the SQL claim gate.
+    execution = execute(manager, _sandbox(root), binding, verified)
+    journal.record(binding, verified, execution)
+
+
+def _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume):
     """Fresh host, new client keys. Never issue a claim for an uncertain dispatch."""
     from .completion_journal import CompletionJournal
     volume, binding, proof = material
@@ -159,19 +180,25 @@ def _restore(cluster, cleanup, directory, pins, policy, clients, case, material)
     with cluster.forward():
         manager = clients["manager"]
         journal = CompletionJournal(case)
+        if resume:
+            _resume_release(case, manager, binding, proof, journal)
         state = journal.reconcile(manager, binding, proof)
         _require(state["state"] == "completed", "Incomplete recovery. Hold for operator review.")
         expect_denial(clients["observer"], "inspect", binding, 403)
         expect_denial(clients["worker"], "register", binding, 403)
         _require(manager("inspect", binding) == state, "Recovered state changed")
+        # Never overwrite the first independently recovered state. A subsequent
+        # process must see the exact same ledger receipt, including sandbox ID.
+        report = case / "readback.json"
+        if not os.path.lexists(report):
+            save(report, state)
+        _require(_encode(_read(case, report.name)) == _encode(state), "Readback mismatch")
         print("Recovered the recorded completion with fresh credentials", flush=True)
 
 
-def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
+def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release):
     from .completion_journal import CompletionJournal
-    shell = LiveOpenShell(cli=str(root / "os10/bin/openshell"), home=str(root / "home"),
-                          gateway="pam-vm", driver="vm", image=IMAGE)
-    shell.probe()
+    shell = None if stop_after_release else _sandbox(root)
     manager = clients["manager"]
     pach = RegistrationPach(project=case.name, manager=manager, pachctl=root / "bin/pachctl")
     pach.probe()
@@ -187,6 +214,9 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
         binding = pach.dispatch
         proof = pach.verify_and_release()
         save(case / "release.json", proof)
+        if stop_after_release:
+            print("Stopped before claim. The release needs explicit resumption.", flush=True)
+            return
         claim = _claim(binding, proof)
         _boundary(clients, binding, claim)
         _revoke(cluster, policy, clients, binding, pins["observer"])
@@ -225,14 +255,18 @@ def _exercise(root, cluster, cleanup, directory, pins, policy, clients, case):
     print("Two replacements, one claim and one immutable result", flush=True)
 
 
-def run(root, restore=None):
+def run(root, restore=None, *, resume=False, stop_after_release=False):
     from .dispatch_volume import PersistentCluster
     _require(root.is_dir() and root.stat().st_uid == os.getuid()
              and root.stat().st_mode & 0o077 == 0, "Expected private runtime directory")
+    _require((not resume or restore is not None) and (not stop_after_release or restore is None),
+             "Invalid recovery mode")
     project = "pam-d-" + secrets.token_hex(5) if restore is None else restore
     _require(re.fullmatch(r"pam-d-[a-f0-9]{10}", project), "Invalid recovery project")
     case = root / project
     material = _case(case) if restore is not None else None
+    if resume:
+        _require(not os.path.lexists(case / "execution.json"), "Existing execution. Use --restore.")
     cluster = PersistentCluster(root, project)
     if material is None:
         case.mkdir(mode=0o700)
@@ -241,9 +275,9 @@ def run(root, restore=None):
         directory = Path(temp)
         pins, policy, clients = _identities(directory, project)
         if material is None:
-            _exercise(root, cluster, cleanup, directory, pins, policy, clients, case)
+            _exercise(root, cluster, cleanup, directory, pins, policy, clients, case, stop_after_release)
         else:
-            _restore(cluster, cleanup, directory, pins, policy, clients, case, material)
+            _restore(cluster, cleanup, directory, pins, policy, clients, case, material, resume)
 
 
 if __name__ == "__main__":
@@ -251,7 +285,14 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--synthetic-only", action="store_true", required=True,
                         help="Isolated pilot only. No native Pachyderm user authentication.")
-    parser.add_argument("--restore", metavar="PROJECT")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--restore", metavar="PROJECT", help="Reconcile recorded work without execution")
+    mode.add_argument("--resume-released", metavar="PROJECT",
+                      help="Reverify native evidence and execute a still-unclaimed synthetic release")
+    mode.add_argument("--stop-after-release", action="store_true",
+                      help="End the synthetic exercise before the broker can claim the job")
     options = parser.parse_args()
     os.umask(0o077)
-    run(options.runtime.resolve(strict=True), options.restore)
+    resume = options.resume_released is not None
+    run(options.runtime.resolve(strict=True), options.resume_released if resume else options.restore,
+        resume=resume, stop_after_release=options.stop_after_release)
