@@ -14,6 +14,7 @@ from pach_harness import isolation_check as isolation
 READY = dict(conditions=[dict(type="Ready", status="True")])
 SCOPE = isolation.SCOPE
 LABEL = isolation._LABEL
+WORKLOADS = "deployments,statefulsets,daemonsets,replicationcontrollers"
 
 
 class Kube:
@@ -26,12 +27,15 @@ class Kube:
         self.after = b"open open open"
         self.injection = False
         self.answers = {
-            "deployment/pachd": dict(metadata=dict(namespace=SCOPE, annotations={
+            "deployment/pachd": dict(spec=dict(template=dict(spec=dict(containers=[{}]))),
+                metadata=dict(namespace=SCOPE, annotations={
                 "meta.helm.sh/release-name": SCOPE, "meta.helm.sh/release-namespace": SCOPE})),
             "node/desktop-worker": dict(metadata=dict(labels={"kubernetes.io/hostname": "desktop-worker"}),
                                         status=READY),
             "daemonsets": dict(items=[dict(metadata=dict(name="kindnet"))]),
             "pods": dict(items=[]), "networkpolicies": dict(items=[]),
+            WORKLOADS: dict(items=[]), "rolebindings": dict(items=[]), "ingresses": dict(items=[]),
+            "services": dict(items=[dict(metadata=dict(name="pachd"), spec=dict(type="ClusterIP"))]),
         }
 
     def __call__(self, verb, target, *args, namespace=SCOPE, body=None):
@@ -102,7 +106,7 @@ class IsolationTests(unittest.TestCase):
     def test_defaults_only_read_and_do_not_qualify_cni_or_openshell(self):
         self.api.answers["networkpolicies"]["items"].append(dict(metadata={}))
         self.api.answers["pods"]["items"].append(dict(
-            metadata={}, spec=dict(volumes=[{"projected": {"sources": [{"serviceAccountToken": {}}]}}])))
+            metadata={}, spec=dict(containers=[{}], volumes=[{"projected": {"sources": [{"serviceAccountToken": {}}]}}])))
         report = self.invoke()
         self.assertEqual(report["network_policy"]["provider_hints"], ["kindnet"])
         self.assertEqual(report["network_policy"]["ingress"], "not_tested")
@@ -111,6 +115,44 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(report["pods_with_projected_tokens"], 1)
         self.assertEqual(report["pods_without_explicit_automount_opt_out"], 1)
         self.assertTrue(all(c[0] in {"get", "config"} for c in self.api.calls))
+
+    def test_exposure_report_counts_references_without_revealing_private_values(self):
+        answers = self.api.answers
+        answers["services"]["items"][0]["spec"]["type"] = "NodePort"
+        answers["ingresses"]["items"].append({})
+        answers["rolebindings"]["items"].append(dict(subjects=[dict(kind="Group", name="system:unauthenticated")]))
+        template = answers["deployment/pachd"]["spec"]["template"]
+        template["spec"]["containers"][0]["env"] = [
+            dict(name="ACTIVATE_AUTH", value="true"),
+            dict(name="DATABASE", valueFrom=dict(secretKeyRef=dict(name="private fixture")))]
+        answers[WORKLOADS]["items"].append(dict(spec=dict(template=template)))
+        answers["pods"]["items"].append(dict(metadata={}, spec=dict(hostNetwork=True, containers=[{}])))
+        report = self.invoke()
+        self.assertNotIn("private fixture", json.dumps(report))
+        self.assertFalse(any(c[1].startswith("secret") for c in self.api.calls))
+        exposure = report["pilot_exposure"]
+        for key in ("services_with_external_endpoints", "ingresses", "pods_with_host_network_or_port",
+                    "namespace_rolebindings_to_anonymous", "templates_without_explicit_automount_opt_out",
+                    "templates_with_secret_references"):
+            self.assertEqual(exposure[key], 1, key)
+        self.assertTrue(exposure["auth_bootstrap_requested"])
+        self.assertEqual(exposure["anonymous_whoami"], "not_tested")
+
+    def test_anonymous_request_distinguishes_auth_inactive_from_rejection_and_unknown(self):
+        with patch.object(isolation.pach_auth, "_read", return_value=None) as read:
+            self.invoke()
+            read.assert_not_called()
+            exposure = self.invoke("--check-anonymous")["pilot_exposure"]
+            read.assert_called_once_with(Path.cwd() / "bin/pachctl", "auth", "whoami")
+            self.assertEqual(exposure["anonymous_whoami"], "rejected")
+            self.assertFalse(exposure["direct_native_access_qualified"])
+            read.side_effect = isolation.pach_auth.Blocked("auth_inactive")
+            self.assertEqual(self.invoke("--check-anonymous")["pilot_exposure"]["anonymous_whoami"],
+                             "auth_inactive")
+            read.side_effect = isolation.pach_auth.Blocked("anonymous_check_failed")
+            result = self.invoke("--check-anonymous", "--probe-network-policy", code=1)
+            self.assertEqual(result["reason"], "anonymous_check_incomplete")
+            self.assertFalse(self.api.created)
 
     def test_installed_controller_and_crd_do_not_establish_network_enforcement(self):
         self.api.answers["crd/" + isolation._CRD] = dict(spec=dict(versions=[dict(served=True)]),

@@ -6,6 +6,10 @@ the cached Python digest, plus one NetworkPolicy at a time. It contacts only
 its own synthetic listener. Exit 2 means a complete local check with release
 on hold. Exit 1 means incomplete evidence. Inspect any remaining resources
 labelled pam.pachyderm.io/network-probe before trying again.
+
+Use --check-anonymous only with a verified pilot port forward on 127.0.0.1:30650.
+It checks token-free whoami there. Service configuration, role bindings and
+bootstrap flags alone cannot establish effective PFS or S3 access.
 """
 import argparse
 from contextlib import ExitStack
@@ -17,6 +21,7 @@ import secrets
 import subprocess
 import time
 
+from . import pach_auth
 from .dispatch_pach import PYTHON_IMAGE, SCOPE
 
 
@@ -96,9 +101,39 @@ class Pilot:
         node = self.get("node/" + _NODE)
         require(node["metadata"]["labels"]["kubernetes.io/hostname"] == _NODE
                 and _ready(node), "worker_unavailable")
+        return deployment
+
+    def exposure(self, deployment, pods):
+        services = self.get("services")["items"]
+        require(any(s["metadata"]["name"] == "pachd" for s in services), "missing_pachd_service")
+        bindings = self.get("rolebindings")["items"]
+        workloads = self.get("deployments,statefulsets,daemonsets,replicationcontrollers")["items"]
+        templates = [w["spec"]["template"]["spec"] for w in workloads]
+        pachd = deployment["spec"]["template"]["spec"]
+        return {
+            "auth_bootstrap_requested": any(
+                e["name"] == "ACTIVATE_AUTH" and e.get("value") == "true"
+                for c in pachd["containers"] for e in c.get("env", [])),
+            "anonymous_whoami": "not_tested",
+            "direct_native_access_qualified": False,
+            "services_with_external_endpoints": sum(
+                s["spec"].get("type") in ("NodePort", "LoadBalancer") or bool(s["spec"].get("externalIPs"))
+                or any(p.get("nodePort") for p in s["spec"].get("ports", [])) for s in services),
+            "ingresses": len(self.get("ingresses")["items"]),
+            "pods_with_host_network_or_port": sum(
+                bool(p["spec"].get("hostNetwork")) or any(
+                    port.get("hostPort") for c in p["spec"]["containers"] for port in c.get("ports", []))
+                for p in pods),
+            "namespace_rolebindings_to_anonymous": sum(any(
+                (s["kind"], s["name"]) in {("User", "system:anonymous"), ("Group", "system:unauthenticated")}
+                for s in binding.get("subjects", [])) for binding in bindings),
+            "templates_without_explicit_automount_opt_out":
+                sum(t.get("automountServiceAccountToken") is not False for t in templates),
+            "templates_with_secret_references": sum(_secret(t) for t in templates),
+        }
 
     def inventory(self):
-        self.verify()
+        deployment = self.verify()
         crd = self.get("crd/" + _CRD, optional=True)
         established = (any(c["type"] == "Established" and c["status"] == "True"
                            for c in crd.get("status", {}).get("conditions", []))
@@ -121,6 +156,7 @@ class Pilot:
             "openshell_kubernetes": {"sandbox_crd_established_and_served": established,
                                      "controller_ready": controller, "gateway_qualified": False},
             "macos_microvm": "separate_not_tested",
+            "pilot_exposure": self.exposure(deployment, pods),
             "pilot_pods": len(pods),
             "pods_with_projected_tokens": sum(_token(p["spec"]) for p in pods),
             "pods_without_explicit_automount_opt_out":
@@ -140,6 +176,17 @@ def _ready(obj):
 def _token(spec):
     return any("serviceAccountToken" in source for volume in spec.get("volumes", [])
                for source in volume.get("projected", {}).get("sources", []))
+
+
+def _secret(spec):
+    # Count references without reading Secret resources or printing identifiers.
+    for volume in spec.get("volumes", []):
+        if "secret" in volume or any("secret" in s for s in volume.get("projected", {}).get("sources", [])):
+            return True
+    containers = spec.get("initContainers", []) + spec["containers"]
+    return any(any("secretRef" in ref for ref in c.get("envFrom", []))
+               or any("secretKeyRef" in e.get("valueFrom", {}) for e in c.get("env", []))
+               for c in containers)
 
 
 def _pod(role, marker):
@@ -265,9 +312,20 @@ class NetworkProbe:
         evidence["cleanup"] = "confirmed"
 
 
-def check(runtime, *, probe_network_policy=False):
+def check(runtime, *, probe_network_policy=False, check_anonymous=False):
     pilot = Pilot(runtime)
     report = pilot.inventory()
+    if check_anonymous:
+        # The local auth helper supplies a fresh empty pachctl context. Only
+        # exact known unauthenticated responses count as rejection.
+        try:
+            result = pach_auth._read(pilot.root / "bin/pachctl", "auth", "whoami")
+        except pach_auth.Blocked as exc:
+            require(str(exc) == "auth_inactive", "anonymous_check_incomplete")
+            report["pilot_exposure"]["anonymous_whoami"] = "auth_inactive"
+        else:
+            require(result is None, "anonymous_check_incomplete")
+            report["pilot_exposure"]["anonymous_whoami"] = "rejected"
     if probe_network_policy:
         NetworkProbe(pilot).run(report["network_policy"])
     return report
@@ -277,9 +335,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--probe-network-policy", action="store_true")
+    parser.add_argument("--check-anonymous", action="store_true")
     args = parser.parse_args(argv)
     try:
-        report = check(args.runtime, probe_network_policy=args.probe_network_policy)
+        report = check(args.runtime, probe_network_policy=args.probe_network_policy,
+                       check_anonymous=args.check_anonymous)
     except (Hold, OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         reason = str(exc) if isinstance(exc, Hold) else "unverified_cluster_response"
         print(json.dumps(dict(decision="hold", reason=reason, cleanup="unconfirmed_or_not_started")))
