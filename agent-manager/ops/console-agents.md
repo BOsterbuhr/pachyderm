@@ -4,15 +4,17 @@ Use the prepared Docker Desktop pilot with the [local Console build](https://git
 
 ## Try the sample brief
 
-1. Choose **Create agent**. Name it **Capacity reviewer**, select **Qwen 2.5 · 0.5B** and keep the default **System instructions**.
+If you see **Capacity reviewer** in **Saved agents**, select it and choose **Run** to try the installed example. Review its permissions before approving publication. To build your own version, follow these steps.
+
+1. Choose **Create agent**. Name it **Brief reader**, select **Qwen 2.5 · 0.5B** and enter “Extract facts from the source text only. Keep the response short and accurate. Do not do any calculations or recommend deployment.” under **System instructions**.
 2. Enter this **Objective**.
 
-   > How many extra replicas are planned? Multiply that number by the CPU needed per replica. Compare the total with free CPU and report the shortfall or surplus in millicores.
+   > Summarize the cart capacity brief. List the current replica count, planned replica count, CPU per replica and free CPU as four separate labeled facts. Include the units and stop there.
 
 3. Keep **Isolated** under **Sandbox**. Check **Read a PFS file** and leave **Repository** at `agent-inputs` and **File path** at `/brief.txt`. Check **Delegate to a specialist** to see a second pass using the same model and shared output budget.
 4. Check **Require approval**. Leave **Publish to PFS and run PPS** off for a draft only. To create a real versioned report and run a local pipeline after approval, turn it on now.
-5. Choose **Save & run**. Keep the tab visible. Console polls the active run about once a second. Select **Specialist** or **Capacity reviewer** under **Agent hierarchy** to follow each response. **Activity** shows tool calls and links to the exact file versions and job when available.
-6. At **Needs approval**, check the math. The supplied brief goes from three replicas to five. Two extra replicas require 500 millicores. With 400 free, the shortfall is 100. Choose **Reject** to stop or **Approve** to finish the draft or publish it as configured. This is a check by the signed-in user. No application is deployed.
+5. Choose **Save & run**. Keep the tab visible. Console polls the active run about once a second. Select **Specialist** or the main agent under **Agent hierarchy** to follow each response. **Activity** shows tool calls and links to the exact file versions and job when available.
+6. At **Needs approval**, check the facts against the original brief. It lists three current replicas, five planned replicas, 250 millicores per replica and 400 millicores free. The small model sometimes confuses per-replica and total CPU. Choose **Reject** to stop or **Approve** to finish the draft or publish it as configured. This is a check by the signed-in user. No application is deployed.
 
 ## Check a published report
 
@@ -24,7 +26,7 @@ Approval is optional. Leaving it off allows automatic publication, even for a sc
 
 - **Pause** and **Resume** apply to queued or running work. A paused generation holds the single worker. **Cancel run** stops the run before publication. An in-flight model request can still consume tokens.
 - In **Saved agents**, change **Objective** and choose **Run** for a one-time task. **Edit → Save changes** creates a new revision. **Run history → Run again** uses that run's original settings and objective. Each run reads the current finished `master` head, so the file may have changed. Use **Compare with** to see two outputs and their metrics side by side.
-- Enable **Run on a schedule** to repeat the saved objective, starting one interval after saving. The schedule continues with the browser closed. It skips a due run if the same agent has unfinished work, including a draft awaiting approval. Uncheck the option and save to stop future runs. **Delete** also stops future runs and preserves history. Cancel outstanding work separately.
+- Enable **Run on a schedule** to repeat the saved objective, starting one interval after saving. The schedule continues with the browser closed. It skips a due run if the same agent has unfinished work, including a draft awaiting approval. Uncheck the option and save to stop future runs. **Delete** also stops future runs and preserves history. Cancel outstanding work separately. If publication fails and the schedule is suspended, check the previous job before saving the schedule again.
 
 ## Local limits
 
