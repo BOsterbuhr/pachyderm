@@ -22,6 +22,9 @@ static_resources:
                             cluster: dex
                             host_rewrite_literal: "pam-dex.pam-e237-pilot.svc:5556"
                           request_headers_to_remove: ["authn-token", "authorization", "cookie"]
+                        - match: {prefix: "/agent-studio/v1/"}
+                          route: {cluster: agents, timeout: 12s}
+                          request_headers_to_remove: ["authorization", "cookie"]
                         - match: {prefix: "/api/"}
                           route: {cluster: http, timeout: 0s}
                         - match: {prefix: "/pfs/"}
@@ -47,6 +50,15 @@ static_resources:
                 stat_prefix: review
                 cluster: grpc
   clusters:
+    - name: agents
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: agents
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: 127.0.0.1, port_value: 18449}
     - name: backend
       connect_timeout: 3s
       load_assignment:

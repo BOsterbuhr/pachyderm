@@ -10,7 +10,7 @@ COPY .env.production ../
 COPY frontend/ ./
 COPY --from=protos / /src/typescript/
 COPY --from=schemas / /src/internal/jsonschema/pps_v2/
-RUN REACT_APP_RUNTIME_DISABLE_TELEMETRY=true REACT_APP_RUNTIME_AGENT_REVIEW=true npm run build
+RUN REACT_APP_RUNTIME_DISABLE_TELEMETRY=true REACT_APP_RUNTIME_AGENT_REVIEW=true REACT_APP_RUNTIME_AGENTS=true npm run build
 
 FROM node AS backend
 WORKDIR /app/backend
