@@ -9,6 +9,7 @@ import re
 import ssl
 import stat
 import sys
+from urllib.parse import unquote_plus
 
 from . import console, dispatch_server, native_console, native_dispatch, pach_auth
 
@@ -16,6 +17,33 @@ from . import console, dispatch_server, native_console, native_dispatch, pach_au
 _DENIED = b'{"error":"review unavailable"}'
 _FIELDS = ("seq", "at", "agent_id", "kind", "tool", "summary", "detail")
 _PAGE_SIZE = 32
+_SEARCH_STYLE = """
+#event-search {padding-bottom:0; gap:10px; justify-content:flex-start}
+#event-search span {font-weight:600; color:var(--ink)}
+#event-search input {font:inherit; color:var(--ink); width:15em; min-width:0; flex:1;
+  height:36px; padding:6px 10px; border:1px solid #a9bac7; border-radius:7px; cursor:text}
+"""
+_SEARCH = """
+// Filter only the redacted decision log already fetched for this reader. No query history.
+const search = el("label", "tools");
+search.id = "event-search";
+const query = el("input");
+query.type = "search";
+query.maxLength = 80;
+query.autocomplete = "off";
+query.placeholder = "Agent, tool or public text";
+query.setAttribute("aria-controls", "records");
+search.append(el("span", "", "Search events"), query);
+get("views").after(search);
+const events = data.events;
+query.addEventListener("input", () => {
+  const term = query.value.trim().toLowerCase();
+  data.events = events.filter(row => [row.agent_id, nameFor(row), row.tool, row.kind, row.summary, row.detail]
+    .some(text => text?.toLowerCase().includes(term)));
+  refresh();
+});
+get("views").addEventListener("click", () => { search.hidden = view !== "events"; });
+"""
 _POLL = """
 (() => {
   const {version, run_id} = JSON.parse(document.getElementById("snapshot").textContent);
@@ -65,9 +93,12 @@ def _page(html):
     head, delim, body = html.partition(marker)
     original = f"<script>{console._SCRIPT}</script>"
     digest = "script-src 'sha256-" + console._hash(console._SCRIPT) + "'"
-    if not delim or head.count(digest) != 1 or body.count(original) != 1:
+    if (not delim or head.count(digest) != 1 or body.count(original) != 1
+            or head.count(console._STYLE) != 1 or head.count(console._hash(console._STYLE)) != 1):
         raise ValueError("unknown_template")
-    script = "(() => {\n" + console._SCRIPT + "\n})();\n" + _POLL
+    style = console._STYLE + _SEARCH_STYLE
+    head = head.replace(console._STYLE, style).replace(console._hash(console._STYLE), console._hash(style))
+    script = "(() => {\n" + console._SCRIPT + _SEARCH + "\n})();\n" + _POLL
     head = head.replace(digest, "connect-src 'self'; script-src 'sha256-" + console._hash(script) + "'")
     head = head.replace("<body>", "<body hidden>", 1)
     head = head.replace("Read-only offline snapshot", "Read-only review")
@@ -80,16 +111,39 @@ def _page(html):
 
 def _route(path):
     if path == "/":
-        return None
-    match = re.fullmatch(r"/events(?:\?after=(0|[1-9][0-9]{0,2}))?", path)
-    if not match:
+        return None, ""
+    if path == "/events":
+        return 0, ""
+    if len(path) > 1024 or not path.startswith("/events?"):
         raise ValueError("unknown_route")
-    return int(match[1] or 0)
+    args = {}
+    for field in path.removeprefix("/events?").split("&"):
+        key, _, raw = field.partition("=")
+        if key in args or key not in ("after", "q"):
+            raise ValueError("invalid_filter")
+        if key == "after":
+            if not re.fullmatch("0|[1-9][0-9]{0,2}", raw):
+                raise ValueError("invalid_cursor")
+            args[key] = int(raw)
+        else:
+            if not re.fullmatch(r"(?:[a-zA-Z0-9._~+-]|%[0-9a-fA-F]{2})+", raw):
+                raise ValueError("invalid_query")
+            text = unquote_plus(raw, errors="strict")
+            if not (text.isprintable() and text.strip() and len(text) <= 80):
+                raise ValueError("invalid_query")
+            args[key] = text.strip().lower()
+    return args.get("after", 0), args.get("q", "")
 
 
-def _events(view, after):
+def _events(view, after, term=""):
+    # Advance past scanned rows, including nonmatches. Never search private state.
     rows = view["events"][:_PAGE_SIZE]
     events = [{k: row[k] for k in _FIELDS if k in row} for row in rows]
+    if term:
+        names = {a["id"]: a["name"] for a in view["agents"]}
+        events = [e for e in events if term in names[e["agent_id"]].lower()
+                  or any(term in (e.get(k) or "").lower()
+                         for k in ("agent_id", "tool", "kind", "summary", "detail"))]
     result = dict(run_id=view["run_id"], version=view["version"], after=after, next=after + len(rows),
                   events=events, target_effect="unknown")
     return json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode()
@@ -139,12 +193,12 @@ class ViewServer(dispatch_server.DispatchServer):
 
     def read(self, connection, path):
         project, name = self._observer(connection)
-        after = _route(path)
+        after, term = _route(path)
         feed, run, token = native_console._reader(self._runtime, project, name, host_step=self._host_step)
         if after is None:
             kind, raw = "text/html", _page(feed.console(run, token))
         else:
-            kind, raw = "application/json", _events(feed.read(run, token, after=after), after)
+            kind, raw = "application/json", _events(feed.read(run, token, after=after), after, term)
         if (not 0 < len(raw) <= 1 << 20 or token.encode() in raw
                 or self._observer(connection) != (project, name)):
             raise PermissionError

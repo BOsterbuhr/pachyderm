@@ -121,6 +121,9 @@ class ViewTests(unittest.TestCase):
         self.assertIn("connect-src 'self'", page)
         script = page.split("<script>")[1].split("</script>")[0]
         self.assertIn("script-src 'sha256-" + console._hash(script) + "'", page)
+        style = page.split("<style>")[1].split("</style>")[0]
+        self.assertIn("style-src 'sha256-" + console._hash(style) + "'", page)
+        self.assertIn("Search events", script)
         self.assertIn('fetch("/events?after="', script)
         self.assertIn("document.documentElement.replaceChildren", script)
         if shutil.which("node"):
@@ -156,6 +159,30 @@ class ViewTests(unittest.TestCase):
         self.private(self.policy, dict(schema=1, principals=[]))
         self.request("/events?after=8", status=403)
         self.assertEqual(self.grants.call_count, 2)
+
+    def test_scoped_search_reauthorizes_and_scans_only_public_events(self):
+        self.start()
+        for query, expected in (("q=CaPaCiTy", [1, 2, 3, 5]), ("after=4&q=capacity", [5]),
+                                ("q=COORDINATOR&after=5", [6, 7, 8]), ("q=pps_run", [5]),
+                                ("q=CPU+request", [2]), ("q=100m", []), ("q=" + PROJECT, []),
+                                ("q=.%2A", [])):
+            with self.subTest(query=query):
+                result = json.loads(self.request("/events?" + query))
+                self.assertEqual(result["next"], 8)
+                self.assertEqual([row["seq"] for row in result["events"]], expected)
+        self.request("/events?q=capacity", name="peer", status=403)
+        self.assertEqual(self.grants.call_count, 8)
+        self.grants.side_effect = PermissionError
+        self.request("/events?q=CaPaCiTy", status=403)
+        self.assertEqual(self.grants.call_count, 9)
+
+    def test_search_rejects_control_characters_duplicate_fields_and_scope_changes(self):
+        self.start()
+        for query in ("q=", "q=+", "q=%00", "q=%ff", "q=%XX", "q=abc&q=def", "q=" + "a" * 81,
+                      "q=abc&project=" + PROJECT, "q=abc&name=reviewer", "q=abc&tenant=synthetic"):
+            with self.subTest(query=query):
+                self.request("/events?" + query, status=403)
+        self.grants.assert_not_called()
 
     def test_cert_uri_role_and_project_must_match(self):
         for name in ("manager", "other"):
@@ -194,6 +221,29 @@ class ViewTests(unittest.TestCase):
 
 
 class BrowserTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node needed to exercise the event filter")
+    def test_search_widget_restricts_the_decision_log_and_clears(self):
+        setup = """
+const assert = require("assert");
+const data = {events:[{agent_id:"a1",summary:"public",secret:"private"},
+                      {agent_id:"a2",tool:"complete"}]};
+let changes = 0;
+const refresh = () => changes++;
+const nameFor = row => row.agent_id === "a2" ? "Capacity" : "Coordinator";
+const get = () => ({after(){}, addEventListener(){}});
+const el = () => ({append(){}, setAttribute(){}, addEventListener(key, fn){this[key]=fn;}});
+"""
+        check = """
+query.value = "caPacIty"; query.input();
+assert.deepStrictEqual(data.events.map(e=>e.agent_id), ["a2"]);
+query.value = "private"; query.input();
+assert.strictEqual(data.events.length, 0);
+query.value = ""; query.input();
+assert.strictEqual(data.events.length, 2);
+assert.strictEqual(changes, 3);
+"""
+        subprocess.run(["node"], input=(setup + service._SEARCH + check).encode(), check=True, timeout=5)
+
     @unittest.skipUnless(shutil.which("node"), "Node needed to exercise the browser poll callback")
     def test_rejected_poll_clears_the_dom(self):
         setup = """
@@ -225,3 +275,11 @@ poll().then(() => assert.strictEqual(document.body.textContent, "Review unavaila
         response = json.loads(service._events(dict(run_id="run", version=49, events=rows), 0))
         self.assertEqual(response["next"], 32)
         self.assertEqual(response["events"], [dict(seq=n, summary="ok") for n in range(1, 33)])
+        view = dict(run_id="run", version=49, agents=[dict(id="a1", name="Coordinator")],
+                    events=[dict(row, agent_id="a1") for row in rows])
+        view["events"][-1]["summary"] = "needle"
+        first = json.loads(service._events(view, 0, "needle"))
+        self.assertEqual((first["next"], first["events"]), (32, []))
+        view["events"] = view["events"][first["next"]:]
+        last = json.loads(service._events(view, first["next"], "needle"))
+        self.assertEqual((last["next"], last["events"][0]["seq"]), (49, 49))

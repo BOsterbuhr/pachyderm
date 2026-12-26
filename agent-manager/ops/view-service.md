@@ -56,3 +56,11 @@ read_review unlisted '/events'
 Expect four events, an empty page at the current version and a generic 403 denial respectively. The endpoint returns at most 32 events and 1 MiB. Start at `/events` and use `next` as the next `after` until it equals `version`. Responses contain event metadata and public text. File bodies, credentials, policy records and runtime diagnostics stay on the workstation. All responses disable caching. Only GET is supported.
 
 Every request reloads the certificate policy and the local native session. Native grant, profile, policy and checkpoint failures each deny the request, including an unchanged cursor. To revoke a certificate, atomically replace the private policy without its entry. Recheck the same cursor and expect 403. Restart with a fresh approved mapping to change a profile or project. Stop with Ctrl-C, remove temporary browser credentials and securely dispose of the private test directory.
+
+## Search this review
+
+Type a term in **Search events** above the decision log. The filter combines with the selected agent and the decisions checkbox. Clear it to see the full log again. Typing filters the current authorized page locally, keeping the query out of navigation history. Polling continues during searches.
+
+For an authenticated API search, add a literal `q` term of up to 80 printable characters, URL-encoded as UTF-8. For example, `read_review reviewer '/events?after=4&q=capacity'` matches event 5 on the HOLD fixture. Use public terms only. The service searches the current review’s agent names and IDs, tool names, event kinds, summaries and public explanations case-insensitively. It excludes file bodies, private state and other projects. Each API search rechecks live access.
+
+Keep the same term across pages. The cursor advances over all scanned events even if the page contains zero matches. Stop when `next` equals `version`. Reset `after` to zero when changing the query.
