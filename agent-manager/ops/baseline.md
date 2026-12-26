@@ -43,7 +43,7 @@ The checker verifies Go metadata and the pinned hash. The operator must still es
 
 ## Reproduce the restricted fork image
 
-The [local ARM64 image report](../evidence/fork-image.json) covers the [reviewed fork](https://github.com/BOsterbuhr/pachyderm/commit/ac6ffec0f923fee34d77838e2ab15c5914d6c078). Two local clones with separate, initially empty compiler caches and a shared module cache produced identical binaries and OCI archives. The binary reports `2.12.2-pam.ac6ffec0f923`. Keep that prerelease separate from the stock 2.12.2 pilot. A different revision needs an explicit review of the build pins and observer checks.
+The [local ARM64 image report](../evidence/fork-image.json) covers the [reviewed fork](https://github.com/BOsterbuhr/pachyderm/commit/23ebd2e584d49fcefac989a76971d35ec025db9b). Two local clones with separate, initially empty compiler caches and a shared module cache produced identical binaries and OCI archives. The binary reports `2.12.2-pam.23ebd2e584d4`. Keep that prerelease separate from the stock 2.12.2 pilot. A different revision needs an explicit review of the build pins and observer checks.
 
 The packager verifies the [observed index](pachd-2.12.2/index.json) against [the stack lock](stack.lock.json). The [ARM64 registry manifest](pachd-2.12.2/linux-arm64.json) and Docker Desktop's uncompressed export share the same image configuration. The configuration binds the ordered, uncompressed filesystem digests. The packager removes the release server layer and adds the pinned fork executable as the sole `/pachd`. It checks the license files, Dex CSS, temporary directory and CA bundle. A local Docker run verifies the non-root entrypoint and exact version without networking. The tool removes its own test container and temporary image tag. The metadata flag is set in the image. Version mode does not start the server or evaluate its access policy.
 
@@ -56,7 +56,7 @@ set -eu
 umask 077
 fork=$(cd ../pachyderm && pwd)
 build=$(mktemp -d)
-rev=ac6ffec0f923fee34d77838e2ab15c5914d6c078
+rev=23ebd2e584d49fcefac989a76971d35ec025db9b
 export GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off
 for copy in first second
 do
@@ -66,7 +66,7 @@ do
     git checkout --detach "$rev"
     test -z "$(git status --porcelain)"
     GOCACHE="$build/cache-$copy" go build -p 5 -mod=readonly -trimpath -buildvcs=true \
-      -ldflags="-X github.com/pachyderm/pachyderm/v2/src/version.AppVersion=2.12.2 -X github.com/pachyderm/pachyderm/v2/src/version.AdditionalVersion=-pam.ac6ffec0f923" \
+      -ldflags="-X github.com/pachyderm/pachyderm/v2/src/version.AppVersion=2.12.2 -X github.com/pachyderm/pachyderm/v2/src/version.AdditionalVersion=-pam.23ebd2e584d4" \
       -o "$build/$copy-pam-pachd" ./src/server/cmd/pachd
     test -z "$(git status --porcelain)"
   )
@@ -93,24 +93,22 @@ do
     test -z "$(git status --porcelain)"
     GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOCACHE="$build/cache-cli" \
       go build -p 4 -mod=readonly -trimpath -buildvcs=true \
-        -ldflags="-X github.com/pachyderm/pachyderm/v2/src/version.AppVersion=2.12.2 -X github.com/pachyderm/pachyderm/v2/src/version.AdditionalVersion=-pam.ac6ffec0f923" \
+        -ldflags="-X github.com/pachyderm/pachyderm/v2/src/version.AppVersion=2.12.2 -X github.com/pachyderm/pachyderm/v2/src/version.AdditionalVersion=-pam.23ebd2e584d4" \
         -o "$build/$copy-pam-pachctl" ./src/server/cmd/pachctl
     test -z "$(git status --porcelain)"
   )
 done
-cmp "$build/first-pam-pachctl" "$build/second-pam-pachctl"
-test "$(shasum -a 256 "$build/first-pam-pachctl" | cut -d ' ' -f 1)" = \
-  f201ff63bd41f63af7736ca09c42d42c42e062c5b04c29b6952cc31b02fbd56a
-mkdir "$build/empty-home"
-env -i HOME="$build/empty-home" PACH_CONFIG="$build/empty-home/config" \
-  "$build/first-pam-pachctl" version --client-only --raw
+python3 -I -B -S -W error ops/fork_cli.py "$build/first-pam-pachctl" "$build/second-pam-pachctl" > "$build/cli.json"
+diff -u evidence/fork-cli.json "$build/cli.json"
 ```
+
+The [CLI verifier](fork_cli.py) compares two distinct files, checks the recorded hash, build revision, toolchain and platform, and runs the client-only version check on a private copy with an empty configuration. It does not contact the pilot.
 
 Only use the matching client as `bin/pachctl` in a separate authorized fork runtime. The [read probe](observer-access.md#qualify-generic-s3-object-denials) compares both build identities before assessing grants. The [write probe](observer-mutation.md#restricted-fork-mode) also requires the read result and its own fixed native helper.
 
 ### Release limits
 
-**Do not deploy this archive.** It lacks the PostgreSQL 17 clients required by the [upstream image test](https://github.com/BOsterbuhr/pachyderm/blob/ac6ffec0f923fee34d77838e2ab15c5914d6c078/oci/pachd_image_test.yaml). The [locked packages](https://github.com/BOsterbuhr/pachyderm/blob/ac6ffec0f923fee34d77838e2ab15c5914d6c078/private/apt/apt.lock.json) for `postgresql-client-17`, `libpq5` and `postgresql-client-common` were unavailable at the pinned URLs and archive paths. Obtain hash-matching packages or review an updated package lock separately. Verify the full build, database recovery, worker and sidecar compatibility, issuer, restricted role checks and rollback in a dedicated environment. This check authorizes no deployment, licensing, staging or production change.
+**Do not deploy this archive.** It lacks the PostgreSQL 17 clients required by the [upstream image test](https://github.com/BOsterbuhr/pachyderm/blob/23ebd2e584d49fcefac989a76971d35ec025db9b/oci/pachd_image_test.yaml). The [locked packages](https://github.com/BOsterbuhr/pachyderm/blob/23ebd2e584d49fcefac989a76971d35ec025db9b/private/apt/apt.lock.json) for `postgresql-client-17`, `libpq5` and `postgresql-client-common` were unavailable at the pinned URLs and archive paths. Obtain hash-matching packages or review an updated package lock separately. Verify the full build, database recovery, worker and sidecar compatibility, issuer, restricted role checks and rollback in a dedicated environment. This check authorizes no deployment, licensing, staging or production change.
 
 ## Recheck the cached release
 

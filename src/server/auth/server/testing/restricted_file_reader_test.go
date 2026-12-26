@@ -24,9 +24,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// restrictedAuthEnv requires a disposable network-isolated runner and fresh
-// databases for each test process. Never use a developer's existing database.
 func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
+	t.Helper()
+	return isolatedAuthEnv(t, true)
+}
+
+// isolatedAuthEnv requires a disposable network-isolated runner and fresh
+// databases for each test process. Never use a developer's existing database.
+func isolatedAuthEnv(t *testing.T, restrictMetadata bool) *realenv.RealEnv {
 	t.Helper()
 	if os.Getenv("PAM_ISOLATED_AUTH_TEST") != "1" {
 		t.Skip("requires isolated disposable Postgres")
@@ -61,7 +66,7 @@ func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
 		c.PostgresPort, c.PGBouncerPort = 5432, 5432
 		c.PostgresUser, c.PostgresPassword = "postgres", ""
 		c.PostgresDBName, c.IdentityServerDatabase = "pamtest_"+id, "pamidentity_"+id
-		c.PFSRestrictMetadata = true
+		c.PFSRestrictMetadata = restrictMetadata
 	})
 	root := env.PachClient
 	token := uuid.NewWithoutDashes()
@@ -76,6 +81,72 @@ func restrictedAuthEnv(t *testing.T) *realenv.RealEnv {
 		t.Fatal("activate PPS auth")
 	}
 	return env
+}
+
+// Exercise legacy public reads with the flag off in a separate database.
+func TestMetadataFlagOff(t *testing.T) {
+	root := isolatedAuthEnv(t, false).PachClient
+	const project, name, path = "compat", "example", "/marker.txt"
+	check := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", step, status.Code(err))
+		}
+	}
+	check("create compatibility project", root.CreateProject(project))
+	check("create output repo", root.CreateRepo(project, name))
+	repo := client.NewSystemRepo(project, name, pfs.SpecRepoType)
+	_, err := root.PfsAPIClient.CreateRepo(root.Ctx(), &pfs.CreateRepoRequest{Repo: repo})
+	check("create spec repo", err)
+	const body = "synthetic version marker\n"
+	check("write spec version", root.PutFile(repo.NewCommit("master", ""), path, strings.NewReader(body)))
+	ready, err := root.PfsAPIClient.InspectCommit(root.Ctx(), &pfs.InspectCommitRequest{
+		Commit: repo.NewCommit("master", ""), Wait: pfs.CommitState_FINISHED,
+	})
+	check("wait for spec marker", err)
+	id := ready.GetCommit().GetId()
+	if id == "" || ready.GetError() != "" || ready.GetFinished() == nil {
+		t.Fatal("unfinished spec marker")
+	}
+	session, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: "compat", Ttl: 300})
+	check("issue compatibility session", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	peer := root.WithCtx(ctx)
+	peer.SetAuthToken(session.Token)
+	who, err := peer.WhoAmI(peer.Ctx(), &auth.WhoAmIRequest{})
+	check("verify compatibility principal", err)
+	if who.Username != "robot:compat" || who.Expiration == nil {
+		t.Fatal("unexpected compatibility principal")
+	}
+	branch, err := peer.PfsAPIClient.InspectBranch(peer.Ctx(), &pfs.InspectBranchRequest{Branch: repo.NewBranch("master")})
+	check("inspect legacy spec branch", err)
+	list, err := peer.PfsAPIClient.ListBranch(peer.Ctx(), &pfs.ListBranchRequest{Repo: repo})
+	check("start legacy branch listing", err)
+	row, err := list.Recv()
+	check("read legacy branch", err)
+	if branch.GetHead().GetId() != id || row.GetHead().GetId() != id {
+		t.Fatal("legacy branch resolved the wrong revision")
+	}
+	set, err := peer.PfsAPIClient.InspectCommitSet(peer.Ctx(), &pfs.InspectCommitSetRequest{CommitSet: client.NewCommitSet(id)})
+	check("inspect legacy commit set", err)
+	ci, err := set.Recv()
+	check("read legacy commit set", err)
+	if ci.GetCommit().GetId() != id || ci.GetCommit().AccessRepo().String() != repo.String() {
+		t.Fatal("unexpected legacy commit set")
+	}
+	sets, err := peer.PfsAPIClient.ListCommitSet(peer.Ctx(), &pfs.ListCommitSetRequest{Project: client.NewProject(project)})
+	check("start legacy commit set listing", err)
+	first, err := sets.Recv()
+	check("read legacy commit set list", err)
+	if first.GetCommitSet().GetId() != id {
+		t.Fatal("unexpected legacy commit set list")
+	}
+	var got bytes.Buffer
+	check("read legacy spec file", peer.GetFile(repo.NewCommit("master", id), path, &got))
+	if got.String() != body {
+		t.Fatal("unexpected legacy spec file bytes")
+	}
 }
 
 func TestRestrictedFileReader(t *testing.T) {
@@ -352,6 +423,82 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	named(observer, "unknown-project", output, false)
 	named(viewer, project, output, true)
 
+	// This set spans two user repositories and an older spec dependency.
+	// A readable spec or input alone must not yield even the first row.
+	verifySet := func(rows []*pfs.CommitInfo) {
+		t.Helper()
+		want := map[string]bool{commit.String(): true, spec.String(): true,
+			client.NewCommit(project, output, "master", commit.Id).String(): true}
+		for _, row := range rows {
+			delete(want, row.GetCommit().String())
+		}
+		if len(want) != 0 {
+			t.Fatal("incomplete mixed commit set or missing upstream alias")
+		}
+	}
+	commitSets := func(c *client.APIClient, allowed bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
+		defer cancel()
+		inspect := func(id string, wait, visible bool) {
+			t.Helper()
+			stream, err := c.PfsAPIClient.InspectCommitSet(ctx, &pfs.InspectCommitSetRequest{
+				CommitSet: client.NewCommitSet(id), Wait: wait,
+			})
+			check("start commit set inspection", err)
+			if !visible {
+				row, err := stream.Recv()
+				if row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+					t.Fatalf("expected commit set denial before any row, got %s", status.Code(err))
+				}
+				return
+			}
+			var rows []*pfs.CommitInfo
+			for {
+				row, err := stream.Recv()
+				if err == io.EOF {
+					break
+				}
+				check("receive commit set member", err)
+				rows = append(rows, row)
+			}
+			verifySet(rows)
+		}
+		inspect(commit.Id, false, allowed)
+		if !allowed {
+			// The synthetic output remains unfinished without a worker.
+			// Authorization must precede both the first send and the wait.
+			inspect(commit.Id, true, false)
+		}
+		inspect("", false, false)
+		inspect(uuid.NewWithoutDashes(), false, false)
+		for _, filter := range []*pfs.Project{nil, client.NewProject(project)} {
+			list, err := c.PfsAPIClient.ListCommitSet(ctx, &pfs.ListCommitSetRequest{Project: filter})
+			check("list commit sets", err)
+			found := false
+			for {
+				set, err := list.Recv()
+				if err == io.EOF {
+					break
+				}
+				check("receive commit set", err)
+				if set.GetCommitSet().GetId() == "" || len(set.GetCommits()) == 0 {
+					t.Fatal("empty commit set in inventory")
+				}
+				if set.CommitSet.Id == commit.Id {
+					if !allowed || found {
+						t.Fatal("unexpected mixed commit set")
+					}
+					verifySet(set.Commits)
+					found = true
+				}
+			}
+			if allowed != found {
+				t.Fatal("commit set inventory disagrees with inspection")
+			}
+		}
+	}
+
 	// The public spec metadata paths must agree with the pipeline output
 	// policy. Check the first row itself, never just a final stream status.
 	specResult := func(ci *pfs.CommitInfo, err error, allowed bool) {
@@ -371,6 +518,39 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 		t.Helper()
 		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
 		defer cancel()
+		branchResult := func(info *pfs.BranchInfo, err error, want *pfs.Repo, visible bool) {
+			t.Helper()
+			if !visible {
+				if info != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+					t.Fatalf("expected explicit branch metadata denial, got %s", status.Code(err))
+				}
+				return
+			}
+			check("read branch metadata", err)
+			if info.GetBranch().GetName() != "master" || info.GetBranch().GetRepo().String() != want.String() ||
+				info.GetHead().GetRepo().String() != want.String() || info.GetHead().GetId() == "" ||
+				(want.Type == pfs.SpecRepoType && info.Head.Id != spec.Id) {
+				t.Fatal("unexpected branch or head identity")
+			}
+		}
+		// Both the ordinary output and its spec follow the same discovery
+		// rule, including missing names, input-only access and withdrawal.
+		for _, target := range []*pfs.Repo{client.NewRepo(project, repo.Name), repo} {
+			info, err := c.PfsAPIClient.InspectBranch(ctx, &pfs.InspectBranchRequest{Branch: target.NewBranch("master")})
+			branchResult(info, err, target, allowed)
+		}
+		for _, target := range []*pfs.Repo{repo, nil, {}, client.NewSystemRepo(project, "", pfs.SpecRepoType)} {
+			branches, err := c.PfsAPIClient.ListBranch(ctx, &pfs.ListBranchRequest{Repo: target})
+			check("start branch list", err)
+			info, err := branches.Recv()
+			visible := target == repo && allowed
+			branchResult(info, err, target, visible)
+			if visible {
+				if _, err := branches.Recv(); err != io.EOF {
+					t.Fatal("expected exactly one spec branch")
+				}
+			}
+		}
 		for _, id := range []string{"", spec.Id} {
 			ci, err := c.PfsAPIClient.InspectCommit(ctx, &pfs.InspectCommitRequest{Commit: repo.NewCommit("master", id)})
 			specResult(ci, err, allowed)
@@ -388,9 +568,107 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 		check("start spec subscription", err)
 		ci, err = sub.Recv()
 		specResult(ci, err, allowed)
+		commitSets(c, false)
+		if c == viewer {
+			commitSets(root, true)
+			// Explicit read access to both repos suffices without a project role.
+			for _, repo := range []string{input, output} {
+				check("grant mixed read control", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, auth.RobotPrefix+"pipeline-observer", []string{auth.RepoFileReaderRole}))
+			}
+			commitSets(observer, true)
+			for _, repo := range []string{input, output} {
+				check("withdraw mixed read control", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, auth.RobotPrefix+"pipeline-observer", nil))
+			}
+		}
 	}
 	specAccess(viewer, specRepo, true)
 	specAccess(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
+
+	// Validate the typed repository components before resolving a file
+	// or issuing a fileset handle, even for an authorized project viewer.
+	for _, invalidRepo := range []*pfs.Repo{
+		client.NewRepo(project, "bad.name"),
+		client.NewRepo("bad/project", output),
+		client.NewSystemRepo(project, output, "bad.type"),
+	} {
+		response, err := viewer.PfsAPIClient.GetFileSet(viewer.Ctx(), &pfs.GetFileSetRequest{
+			Commit: invalidRepo.NewCommit("master", spec.Id),
+		})
+		if response != nil || status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != "invalid repository reference" {
+			t.Fatal("expected a bounded repository validation error")
+		}
+	}
+
+	// PPS writes an empty marker commit. A caller without visibility must
+	// receive neither a fileset capability nor even an empty successful stream.
+	specFiles := func(c *client.APIClient, repo *pfs.Repo, allowed bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
+		defer cancel()
+		denied := func(op string, received bool, err error) {
+			t.Helper()
+			if received || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "repo metadata access denied" {
+				t.Fatalf("expected spec %s denial, got %s", op, status.Code(err))
+			}
+		}
+		ref := repo.NewCommit("master", spec.Id)
+		fs, err := c.PfsAPIClient.GetFileSet(ctx, &pfs.GetFileSetRequest{Commit: ref})
+		if allowed {
+			check("get spec fileset", err)
+			if fs.GetFileSetId() == "" {
+				t.Fatal("missing spec fileset")
+			}
+		} else {
+			denied("fileset", fs != nil, err)
+		}
+		mixed := repo.NewCommit("master", spec.Id)
+		mixed.Repo = commit.Repo
+		fs, err = c.PfsAPIClient.GetFileSet(ctx, &pfs.GetFileSetRequest{Commit: mixed})
+		denied("inconsistent fileset reference", fs != nil, err)
+		head := &pfs.Commit{Branch: repo.NewBranch("master")}
+		glob, err := c.PfsAPIClient.GlobFile(ctx, &pfs.GlobFileRequest{Commit: head, Pattern: "/missing"})
+		check("start spec glob", err)
+		info, err := glob.Recv()
+		if allowed {
+			if info != nil || err != io.EOF {
+				t.Fatalf("expected empty spec glob, got %s", status.Code(err))
+			}
+			return
+		}
+		denied("glob", info != nil, err)
+		file := &pfs.File{Commit: ref, Path: "/"}
+		info, err = c.PfsAPIClient.InspectFile(ctx, &pfs.InspectFileRequest{File: file})
+		denied("inspect", info != nil, err)
+		list, err := c.PfsAPIClient.ListFile(ctx, &pfs.ListFileRequest{File: file})
+		check("start spec list file", err)
+		info, err = list.Recv()
+		denied("list", info != nil, err)
+		walk, err := c.PfsAPIClient.WalkFile(ctx, &pfs.WalkFileRequest{File: file})
+		check("start spec walk", err)
+		info, err = walk.Recv()
+		denied("walk", info != nil, err)
+		get, err := c.PfsAPIClient.GetFile(ctx, &pfs.GetFileRequest{File: file})
+		check("start spec get file", err)
+		data, err := get.Recv()
+		denied("get", data != nil, err)
+		tar, err := c.PfsAPIClient.GetFileTAR(ctx, &pfs.GetFileRequest{File: file})
+		check("start spec tar", err)
+		data, err = tar.Recv()
+		denied("tar", data != nil, err)
+		ordinary := &pfs.File{Commit: commit, Path: "/"}
+		for _, req := range []*pfs.DiffFileRequest{
+			{NewFile: file},
+			{NewFile: ordinary, OldFile: file},
+			{NewFile: file, OldFile: ordinary},
+		} {
+			diff, err := c.PfsAPIClient.DiffFile(ctx, req)
+			check("start spec diff", err)
+			row, err := diff.Recv()
+			denied("diff", row != nil, err)
+		}
+	}
+	specFiles(viewer, specRepo, true)
+	specFiles(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
 
 	access := func(repo, role string) {
 		t.Helper()
@@ -398,6 +676,7 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 		canListJobs := repo == output && role == auth.RepoReaderRole
 		named(observer, project, output, fileOnly || canListJobs)
 		specAccess(observer, specRepo, fileOnly || canListJobs)
+		specFiles(observer, specRepo, fileOnly || canListJobs)
 		var got bytes.Buffer
 		err := observer.GetFile(commit, "/report.md", &got)
 		if repo == input {
@@ -470,6 +749,61 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	access(output, auth.RepoFileReaderRole)
 	grant(output, auth.RepoReaderRole)
 	access(output, auth.RepoReaderRole)
+	// ListJobSet scans across projects before applying the project filter.
+	// A newer hidden set must neither abort the stream nor consume its limit.
+	const hidden = "hidden-jobs"
+	check("create hidden project", root.CreateProject(hidden))
+	check("create hidden input", root.CreateRepo(hidden, input))
+	check("create hidden pipeline", root.CreatePipeline(hidden, output, image,
+		[]string{"cp", "/pfs/reports/report.md", "/pfs/out/report.md"}, nil,
+		&pps.ParallelismSpec{Constant: 1}, client.NewPFSInput(hidden, input, "/*"), "master", false))
+	other, err := root.StartCommit(hidden, input, "master")
+	check("start hidden input", err)
+	check("write hidden input", root.PutFile(other, "/report.md", strings.NewReader("Synthetic report.\n")))
+	check("finish hidden input", root.FinishCommit(hidden, input, "master", other.Id))
+	jobs, err := root.InspectJobSet(other.Id, false)
+	check("inspect hidden control job set", err)
+	if !slices.ContainsFunc(jobs, func(ji *pps.JobInfo) bool {
+		return ji.GetJob().GetId() == other.Id && ji.GetJob().GetPipeline().GetProject().GetName() == hidden
+	}) {
+		t.Fatal("missing hidden control job")
+	}
+	grant(input, auth.RepoReaderRole)
+	inventoryCtx, cancelInventory := context.WithTimeout(observer.Ctx(), 15*time.Second)
+	defer cancelInventory()
+	denied, err := observer.PpsAPIClient.InspectJobSet(inventoryCtx, &pps.InspectJobSetRequest{JobSet: client.NewJobSet(other.Id)})
+	check("start hidden job set inspection", err)
+	if row, err := denied.Recv(); row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+		t.Fatal("expected explicit hidden job set denial")
+	}
+	for _, req := range []*pps.ListJobSetRequest{{}, {Projects: []*pfs.Project{client.NewProject(project)}, Number: 1}} {
+		list, err := observer.PpsAPIClient.ListJobSet(inventoryCtx, req)
+		check("start restricted job set inventory", err)
+		found := false
+		for {
+			set, err := list.Recv()
+			if err == io.EOF {
+				break
+			}
+			check("read restricted job set inventory", err)
+			if len(set.GetJobs()) == 0 || set.GetJobSet().GetId() == other.Id {
+				t.Fatal("unexpected empty or hidden job set")
+			}
+			for _, ji := range set.Jobs {
+				if ji.GetJob().GetPipeline().GetProject().GetName() != project || ji.GetJob().GetId() != set.GetJobSet().GetId() {
+					t.Fatal("unexpected job set member")
+				}
+				if ji.GetJob().GetId() == commit.Id {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing visible job set")
+		}
+	}
+	grant(input)
+
 	// Keep the same authenticated subscription open across withdrawal. A
 	// successful update supplies a second spec commit and forces a new send.
 	ctx, cancel := context.WithTimeout(observer.Ctx(), 20*time.Second)
@@ -494,4 +828,92 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	// must still return exactly the redacted v1 row to an authorized viewer.
 	listHistory(viewer, project, output, true, client.NewCommitSet(spec.Id))
 	listHistory(observer, project, output, false, client.NewCommitSet(spec.Id))
+}
+
+// Both commits belong to one transaction, without any jobs or provenance
+// linking them. Withdrawing access to the first must stop the open set even
+// though the reader can still wait for the second commit individually.
+func TestRestrictedCommitSetWait(t *testing.T) {
+	env := restrictedAuthEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	root := env.PachClient.WithCtx(ctx)
+	const project, first, pending, robot = "wait-test", "first", "pending", "wait-reader"
+	check := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s failed (%s)", step, status.Code(err))
+		}
+	}
+	session, err := root.GetRobotToken(root.Ctx(), &auth.GetRobotTokenRequest{Robot: robot, Ttl: 300})
+	check("issue wait session", err)
+	reader := root.WithCtx(ctx)
+	reader.SetAuthToken(session.Token)
+	who, err := reader.WhoAmI(reader.Ctx(), &auth.WhoAmIRequest{})
+	check("verify wait session", err)
+	if who.Username != auth.RobotPrefix+robot || who.Expiration == nil {
+		t.Fatal("unexpected wait identity or lifetime")
+	}
+	grant := func(repo string, roles ...string) {
+		t.Helper()
+		check("change wait reader grant", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, who.Username, roles))
+	}
+	check("create wait project", root.CreateProject(project))
+	for _, repo := range []string{first, pending} {
+		check("create wait repo", root.CreateRepo(project, repo))
+		grant(repo, auth.RepoFileReaderRole)
+	}
+	txn, err := root.RunBatchInTransaction(func(batch *client.TransactionBuilder) error {
+		if _, err := batch.StartCommit(project, first, "master"); err != nil {
+			return err
+		}
+		_, err := batch.StartCommit(project, pending, "master")
+		return err
+	})
+	check("start two independent commits", err)
+	id := txn.GetTransaction().GetId()
+	if id == "" {
+		t.Fatal("missing wait commit set ID")
+	}
+	finish := func(repo string) {
+		t.Helper()
+		check("finish wait commit", root.FinishCommit(project, repo, "master", id))
+		ci, err := reader.WaitCommit(project, repo, "master", id)
+		check("wait for individual commit", err)
+		if ci.GetCommit().GetId() != id || ci.GetCommit().GetRepo().GetName() != repo || ci.Finished == nil || ci.Error != "" {
+			t.Fatal("unexpected individual commit")
+		}
+	}
+	finish(first)
+	stream, err := reader.PfsAPIClient.InspectCommitSet(reader.Ctx(), &pfs.InspectCommitSetRequest{
+		CommitSet: client.NewCommitSet(id), Wait: true,
+	})
+	check("open commit set wait", err)
+	row, err := stream.Recv()
+	check("receive first finished member", err)
+	if row.GetCommit().GetId() != id || row.GetCommit().GetRepo().GetName() != first || row.Finished == nil {
+		t.Fatal("unexpected first set member")
+	}
+	// The first delivery is the synchronization point. The only remaining
+	// member cannot finish until the grant change has committed.
+	grant(first)
+	finish(pending)
+	row, err = stream.Recv()
+	if row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+		t.Fatalf("expected withdrawal denial before second member, got %s", status.Code(err))
+	}
+	grant(first, auth.RepoFileReaderRole)
+	rows, err := reader.WaitCommitSetAll(id)
+	check("wait after restoring access", err)
+	want := map[string]bool{first: true, pending: true}
+	for _, ci := range rows {
+		name := ci.GetCommit().GetRepo().GetName()
+		if !want[name] || ci.GetCommit().GetId() != id || ci.Finished == nil {
+			t.Fatal("unexpected restored set member")
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatal("incomplete restored commit set")
+	}
 }

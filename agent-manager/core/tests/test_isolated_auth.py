@@ -22,7 +22,7 @@ def passed(case):
 
 class EvidenceTests(unittest.TestCase):
     def test_specific_case_only(self):
-        first, second = runner.TESTS
+        first, second = runner.TESTS[:2]
         runner.verify_output(passed(first), first)
         for raw in (b"", b"PASS\n", passed(second), passed(first) * 2,
                     passed(first).replace(b"PASS:", b"SKIP:"),
@@ -85,8 +85,11 @@ class ContainerTests(unittest.TestCase):
     def test_separate_test_containers_and_database_ids(self):
         for case in runner.TESTS:
             runner.isolated(self.path, case)
-        self.assertNotEqual(self.runs[0][0], self.runs[1][0])
-        self.assertNotEqual(self.runs[0][1], self.runs[1][1])
+        self.assertEqual(set(runner.TESTS), {"TestRestrictedFileReader", "TestRestrictedS3FileReader",
+                                            "TestMetadataFlagOff", "TestRestrictedCommitSetWait"})
+        self.assertEqual(len(self.runs), len(runner.TESTS))
+        for field in (0, 1):
+            self.assertEqual(len({run[field] for run in self.runs}), len(runner.TESTS))
         self.assertFalse(self.removed)
 
     def test_timeout_cleans_only_our_container(self):

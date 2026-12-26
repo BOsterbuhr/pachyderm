@@ -8,10 +8,10 @@ import subprocess
 import time
 
 
-REVISION = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+REVISION = "23ebd2e584d49fcefac989a76971d35ec025db9b"
 TARGET = "github.com/pachyderm/pachyderm/v2/src/server/cmd/pachd"
 TOOLCHAIN = "go1.24.2"
-EXPECTED_SHA256 = "8efd3a4e245f0a1e32450a6d4af9a2d5c956080d0279d70d43582b7d9c9056c3"
+EXPECTED_SHA256 = "42c88faaa821df309989c6a795ba1291f875cfc36de78b858a02dc99d9851c90"
 EXPECTED = {
     "-trimpath": "true",
     "CGO_ENABLED": "0",

@@ -11,7 +11,8 @@ import tempfile
 
 
 IMAGE = "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5"
-TESTS = ("TestRestrictedFileReader", "TestRestrictedS3FileReader")
+TESTS = ("TestRestrictedFileReader", "TestRestrictedS3FileReader", "TestMetadataFlagOff",
+         "TestRestrictedCommitSetWait")
 PACKAGE = "./src/server/auth/server/testing"
 DOCKER = ("docker", "--context", "desktop-linux")
 SCRIPT = r"""

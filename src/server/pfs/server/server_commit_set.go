@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/pachyderm/pachyderm/v2/src/auth"
 	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	"github.com/pachyderm/pachyderm/v2/src/internal/errors"
 	"github.com/pachyderm/pachyderm/v2/src/internal/pfsdb"
@@ -70,53 +73,127 @@ func TopologicalSort(cis []*pfsdb.Commit) []*pfsdb.Commit {
 	return result
 }
 
-func (a *apiServer) inspectCommitSetImmediate(ctx context.Context, commitset *pfs.CommitSet, cb func(*pfs.CommitInfo) error) error {
-	var commits []*pfsdb.Commit
-	if err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
-		var err error
-		commits, err = a.inspectCommitSetImmediateTx(ctx, txnCtx, commitset, true)
-		return err
-	}); err != nil {
-		return err
+// Public sets are indivisible. A readable commit can name hidden repositories
+// through provenance or subvenance even if none of their rows are in this set.
+func (a *apiServer) checkCommitSetMetadata(ctx context.Context, txnCtx *txncontext.TransactionContext, infos []*pfs.CommitInfo, permission auth.Permission) error {
+	if !a.env.RestrictMetadata {
+		return nil
 	}
-	for _, commit := range commits {
-		if err := cb(commit.CommitInfo); err != nil {
+	if len(infos) == 0 || txnCtx.Username() == "" {
+		return pfsserver.ErrCommitSetMetadataDenied
+	}
+	seen := make(map[string]bool)
+	check := func(ref *pfs.Commit) error {
+		repo := ref.AccessRepo()
+		if ref.GetId() == "" || repo.GetName() == "" || repo.GetProject().GetName() == "" {
+			return pfsserver.ErrCommitSetMetadataDenied
+		}
+		if branch := ref.GetBranch().GetRepo(); branch != nil && !proto.Equal(branch, repo) {
+			return pfsserver.ErrCommitSetMetadataDenied
+		}
+		if seen[repo.Key()] {
+			return nil
+		}
+		// Do not let implicit spec access substitute for output visibility,
+		// or project metadata access substitute for commit permissions.
+		if err := a.checkRepoMetadata(ctx, txnCtx, repo); err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				return pfsserver.ErrCommitSetMetadataDenied
+			}
 			return err
+		}
+		if err := a.env.Auth.CheckRepoIsAuthorizedInTransaction(ctx, txnCtx, repo, permission); err != nil {
+			if errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{}) {
+				return pfsserver.ErrCommitSetMetadataDenied
+			}
+			return err
+		}
+		seen[repo.Key()] = true
+		return nil
+	}
+	for _, ci := range infos {
+		if err := check(ci.GetCommit()); err != nil {
+			return err
+		}
+		if ci.ParentCommit != nil {
+			if err := check(ci.ParentCommit); err != nil {
+				return err
+			}
+		}
+		for _, refs := range [][]*pfs.Commit{ci.ChildCommits, ci.DirectProvenance, ci.DirectSubvenance} {
+			for _, ref := range refs {
+				if err := check(ref); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
 }
 
-func (a *apiServer) inspectCommitSet(ctx context.Context, commitset *pfs.CommitSet, wait bool, cb func(*pfs.CommitInfo) error) error {
-	if !wait {
-		return a.inspectCommitSetImmediate(ctx, commitset, cb)
+// Keep the public check in the same snapshot as the read. Transactional
+// callers such as PPS job creation retain their existing internal path.
+func (a *apiServer) readPublicCommitSet(ctx context.Context, set *pfs.CommitSet, permission auth.Permission) ([]*pfs.CommitInfo, error) {
+	// An empty ID removes the database filter.
+	if a.env.RestrictMetadata && set.GetId() == "" {
+		return nil, pfsserver.ErrCommitSetMetadataDenied
 	}
-	sent := map[string]struct{}{}
-	send := func(ci *pfs.CommitInfo) error {
-		if _, ok := sent[pfsdb.CommitKey(ci.Commit)]; ok {
-			return nil
-		}
-		sent[pfsdb.CommitKey(ci.Commit)] = struct{}{}
-		return cb(ci)
-	}
-	var unfinishedCommits []*pfs.Commit
-	if err := a.inspectCommitSetImmediate(ctx, commitset, func(ci *pfs.CommitInfo) error {
-		if ci.Finished != nil {
-			return send(ci)
-		}
-		unfinishedCommits = append(unfinishedCommits, proto.Clone(ci.Commit).(*pfs.Commit))
-		return nil
-	}); err != nil {
-		return err
-	}
-	for _, uc := range unfinishedCommits {
-		// TODO: make a dedicated call just for the blocking part, waitForCommit is a little heavyweight?
-		c, err := a.waitForCommit(ctx, uc, pfs.CommitState_FINISHED)
+	var infos []*pfs.CommitInfo
+	err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+		commits, err := a.inspectCommitSetImmediateTx(ctx, txnCtx, set, true)
 		if err != nil {
 			return err
 		}
-		ci := c.CommitInfo
-		if err := send(ci); err != nil {
+		infos = infos[:0]
+		for _, c := range commits {
+			infos = append(infos, c.CommitInfo)
+		}
+		return a.checkCommitSetMetadata(ctx, txnCtx, infos, permission)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return infos, nil
+}
+
+func (a *apiServer) inspectCommitSet(ctx context.Context, set *pfs.CommitSet, wait bool, cb func(*pfs.CommitInfo) error) error {
+	infos, err := a.readPublicCommitSet(ctx, set, auth.Permission_REPO_INSPECT_COMMIT)
+	if err != nil {
+		return err
+	}
+	// Never retain a transaction over a stream send or wait. After either,
+	// recheck the whole projection, including any updated commit references.
+	sent := make(map[string]bool)
+	send := func(ci *pfs.CommitInfo, waited bool) error {
+		if a.env.RestrictMetadata && (waited || len(sent) > 0) {
+			if err := a.txnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+				return a.checkCommitSetMetadata(ctx, txnCtx, infos, auth.Permission_REPO_INSPECT_COMMIT)
+			}); err != nil {
+				return err
+			}
+		}
+		key := pfsdb.CommitKey(ci.Commit)
+		if sent[key] {
+			return nil
+		}
+		sent[key] = true
+		return cb(ci)
+	}
+	var pending []int
+	for i, ci := range infos {
+		if wait && ci.Finished == nil {
+			pending = append(pending, i)
+		} else if err := send(ci, false); err != nil {
+			return err
+		}
+	}
+	for _, i := range pending {
+		c, err := a.waitForCommit(ctx, proto.Clone(infos[i].Commit).(*pfs.Commit), pfs.CommitState_FINISHED)
+		if err != nil {
+			return err
+		}
+		infos[i] = c.CommitInfo
+		if err := send(infos[i], true); err != nil {
 			return err
 		}
 	}
@@ -132,18 +209,21 @@ func (a *apiServer) listCommitSet(ctx context.Context, project *pfs.Project, cb 
 	// timestamp due to triggers or deferred processing)
 	err := pfsdb.ForEachCommit(ctx, a.env.DB, nil, func(commit pfsdb.Commit) error {
 		commitInfo := commit.CommitInfo
-		if project != nil && commitInfo.Commit.AccessRepo().Project.Name != project.Name {
+		if a.env.RestrictMetadata && commitInfo.GetCommit().GetId() == "" {
+			return nil
+		}
+		if project != nil && commitInfo.GetCommit().AccessRepo().GetProject().GetName() != project.Name {
 			return nil
 		}
 		if _, ok := seen[commitInfo.Commit.Id]; ok {
 			return nil
 		}
 		seen[commitInfo.Commit.Id] = struct{}{}
-		var commitInfos []*pfs.CommitInfo
-		if err := a.inspectCommitSet(ctx, &pfs.CommitSet{Id: commitInfo.Commit.Id}, false, func(ci *pfs.CommitInfo) error {
-			commitInfos = append(commitInfos, ci)
+		commitInfos, err := a.readPublicCommitSet(ctx, client.NewCommitSet(commitInfo.Commit.Id), auth.Permission_REPO_LIST_COMMIT)
+		if errors.Is(err, pfsserver.ErrCommitSetMetadataDenied) {
 			return nil
-		}); err != nil {
+		}
+		if err != nil {
 			return err
 		}
 		return cb(&pfs.CommitSetInfo{

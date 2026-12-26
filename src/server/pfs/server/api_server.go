@@ -18,6 +18,7 @@ import (
 	pfsserver "github.com/pachyderm/pachyderm/v2/src/server/pfs"
 	taskapi "github.com/pachyderm/pachyderm/v2/src/task"
 
+	"github.com/pachyderm/pachyderm/v2/src/internal/ancestry"
 	"github.com/pachyderm/pachyderm/v2/src/internal/client"
 	col "github.com/pachyderm/pachyderm/v2/src/internal/collection"
 	"github.com/pachyderm/pachyderm/v2/src/internal/dbutil"
@@ -29,6 +30,7 @@ import (
 	"github.com/pachyderm/pachyderm/v2/src/internal/storage/chunk"
 	"github.com/pachyderm/pachyderm/v2/src/internal/storage/fileset"
 	"github.com/pachyderm/pachyderm/v2/src/internal/storage/metrics"
+	"github.com/pachyderm/pachyderm/v2/src/internal/stream"
 	"github.com/pachyderm/pachyderm/v2/src/internal/task"
 	txnenv "github.com/pachyderm/pachyderm/v2/src/internal/transactionenv"
 	"github.com/pachyderm/pachyderm/v2/src/internal/transactionenv/txncontext"
@@ -344,6 +346,18 @@ func (a *apiServer) InspectCommitInTransaction(ctx context.Context, txnCtx *txnc
 	return c.CommitInfo, nil
 }
 
+// pickCommitTx converts typed references to a text picker. Validate each
+// nonempty component independently before that conversion. Empty fields
+// on list filters and omitted default projects retain their normal meaning.
+func validRepoComponents(repo *pfs.Repo) bool {
+	for _, field := range []string{repo.GetProject().GetName(), repo.GetName(), repo.GetType()} {
+		if field != "" && ancestry.ValidateName(field) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // The implicit PPS spec grant is insufficient for public metadata access.
 // Validate all references before resolving a branch or starting a watch.
 func (a *apiServer) checkSpecCommitMetadata(ctx context.Context, repo *pfs.Repo, refs ...*pfs.Commit) error {
@@ -353,11 +367,17 @@ func (a *apiServer) checkSpecCommitMetadata(ctx context.Context, repo *pfs.Repo,
 	if repo == nil {
 		return status.Error(codes.InvalidArgument, "no repo specified")
 	}
+	if !validRepoComponents(repo) {
+		return status.Error(codes.InvalidArgument, "invalid repository reference")
+	}
 	for _, ref := range refs {
 		if ref == nil {
 			continue
 		}
 		branchRepo := ref.GetBranch().GetRepo()
+		if !validRepoComponents(ref.AccessRepo()) || !validRepoComponents(branchRepo) {
+			return status.Error(codes.InvalidArgument, "invalid repository reference")
+		}
 		if repo.Type != pfs.SpecRepoType && ref.AccessRepo().GetType() != pfs.SpecRepoType && branchRepo.GetType() != pfs.SpecRepoType {
 			continue
 		}
@@ -460,10 +480,13 @@ func (a *apiServer) InspectCommitSetInTransaction(ctx context.Context, txnCtx *t
 // InspectCommitSet implements the protobuf pfs.InspectCommitSet RPC
 func (a *apiServer) InspectCommitSet(request *pfs.InspectCommitSetRequest, server pfs.API_InspectCommitSetServer) (retErr error) {
 	var count int
-	if err := a.inspectCommitSet(server.Context(), request.CommitSet, request.Wait, func(ci *pfs.CommitInfo) error {
+	if err := a.inspectCommitSet(server.Context(), request.GetCommitSet(), request.GetWait(), func(ci *pfs.CommitInfo) error {
 		count++
 		return server.Send(ci)
 	}); err != nil {
+		if a.env.RestrictMetadata && (errors.Is(err, pfsserver.ErrCommitSetMetadataDenied) || errors.As(err, &auth.ErrNotAuthorized{}) || errors.As(err, &auth.ErrNoRoleBinding{})) {
+			return pfsserver.ErrCommitSetMetadataDenied
+		}
 		return err
 	}
 	if count == 0 {
@@ -474,7 +497,7 @@ func (a *apiServer) InspectCommitSet(request *pfs.InspectCommitSetRequest, serve
 
 // ListCommitSet implements the protobuf pfs.ListCommitSet RPC
 func (a *apiServer) ListCommitSet(request *pfs.ListCommitSetRequest, serv pfs.API_ListCommitSetServer) (retErr error) {
-	return a.listCommitSet(serv.Context(), request.Project, func(commitSetInfo *pfs.CommitSetInfo) error {
+	return a.listCommitSet(serv.Context(), request.GetProject(), func(commitSetInfo *pfs.CommitSetInfo) error {
 		return errors.EnsureStack(serv.Send(commitSetInfo))
 	})
 }
@@ -586,10 +609,57 @@ func (a *apiServer) CreateBranch(ctx context.Context, request *pfs.CreateBranchR
 	return &emptypb.Empty{}, nil
 }
 
+var errBranchMetadataDenied = status.Error(codes.PermissionDenied, "repo metadata access denied")
+
+// Public branch inspection follows InspectRepo. For a spec repo this checks
+// the owning output, before lookup can distinguish missing and hidden names.
+func (a *apiServer) checkBranchMetadata(ctx context.Context, repo *pfs.Repo, list bool) error {
+	if repo.GetName() == "" || repo.GetProject().GetName() == "" {
+		return errBranchMetadataDenied
+	}
+	err := a.env.TxnEnv.WithReadContext(ctx, func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
+		if err := a.checkRepoMetadata(ctx, txnCtx, repo); err != nil {
+			return err
+		}
+		if list {
+			return a.checkListBranchInTransaction(ctx, txnCtx, repo)
+		}
+		return nil
+	})
+	if status.Code(err) == codes.PermissionDenied {
+		return errBranchMetadataDenied
+	}
+	return err
+}
+
+func (a *apiServer) checkBranchResult(ctx context.Context, repo *pfs.Repo, info *pfs.BranchInfo) error {
+	head := info.GetHead()
+	if !proto.Equal(info.GetBranch().GetRepo(), repo) || !proto.Equal(head.AccessRepo(), repo) ||
+		(head.GetBranch().GetRepo() != nil && !proto.Equal(head.GetBranch().GetRepo(), repo)) {
+		return errBranchMetadataDenied
+	}
+	return a.checkBranchMetadata(ctx, repo, false)
+}
+
 // InspectBranch implements the protobuf pfs.InspectBranch RPC
 func (a *apiServer) InspectBranch(ctx context.Context, request *pfs.InspectBranchRequest) (response *pfs.BranchInfo, retErr error) {
-	request.GetBranch().GetRepo().EnsureProject()
-	return a.inspectBranch(ctx, request.Branch)
+	branch := request.GetBranch()
+	repo := branch.GetRepo()
+	repo.EnsureProject()
+	if !a.env.RestrictMetadata {
+		return a.inspectBranch(ctx, branch)
+	}
+	if err := a.checkBranchMetadata(ctx, repo, false); err != nil {
+		return nil, err
+	}
+	info, err := a.inspectBranch(ctx, branch)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.checkBranchResult(ctx, repo, info); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 func (a *apiServer) InspectBranchInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, request *pfs.InspectBranchRequest) (*pfs.BranchInfo, error) {
@@ -599,12 +669,38 @@ func (a *apiServer) InspectBranchInTransaction(ctx context.Context, txnCtx *txnc
 
 // ListBranch implements the protobuf pfs.ListBranch RPC
 func (a *apiServer) ListBranch(request *pfs.ListBranchRequest, srv pfs.API_ListBranchServer) (retErr error) {
-	request.GetRepo().EnsureProject()
-	if request.Repo == nil {
-		return a.listBranch(srv.Context(), request.Reverse, srv.Send)
+	repo := request.GetRepo()
+	repo.EnsureProject()
+	ctx := srv.Context()
+	if a.env.RestrictMetadata {
+		// No all-repo enumeration. An empty name and type also removes
+		// both filters from the SQL branch iterator.
+		if repo == nil || (repo.Name == "" && repo.Type == "") {
+			return errBranchMetadataDenied
+		}
+		if repo.Type == pfs.SpecRepoType {
+			if err := a.checkBranchMetadata(ctx, repo, true); err != nil {
+				return err
+			}
+			// Page outside the authorization transaction. A serializable
+			// snapshot held across Send would miss grant withdrawals.
+			iter, err := pfsdb.NewBranchIterator(ctx, a.env.DB, 0, 100, &pfs.Branch{Repo: repo}, branchListOrder(request.Reverse)...)
+			if err != nil {
+				return err
+			}
+			return stream.ForEach(ctx, iter, func(b pfsdb.Branch) error {
+				if err := a.checkBranchResult(ctx, repo, b.BranchInfo); err != nil {
+					return err
+				}
+				return srv.Send(b.BranchInfo)
+			})
+		}
 	}
-	return a.env.TxnEnv.WithReadContext(srv.Context(), func(ctx context.Context, txnCtx *txncontext.TransactionContext) error {
-		return a.listBranchInTransaction(srv.Context(), txnCtx, request.Repo, request.Reverse, srv.Send)
+	if repo == nil {
+		return a.listBranch(ctx, request.Reverse, srv.Send)
+	}
+	return a.env.TxnEnv.WithReadContext(ctx, func(_ context.Context, txnCtx *txncontext.TransactionContext) error {
+		return a.listBranchInTransaction(ctx, txnCtx, repo, request.Reverse, srv.Send)
 	})
 }
 

@@ -1,6 +1,6 @@
 # One image commit, two jobs
 
-Verified at `6e34b9a2320cd8e4d98d6bc55d6629bb6c9511f3`.
+Verified at `e15112ac8e5ad64f6949d94aab01045049e514d7`.
 
 Pachyderm records which versions of data and pipeline specifications produced an
 output. PFS (Pachyderm File System) owns versions and their dependency graph.
@@ -47,7 +47,7 @@ transforms with automatic propagation and unchanged specs.
    downstream commits and pins their direct upstream versions. The edges output's
    parent is the previous edges output. Its inputs include the new images commit
    and the applicable edges spec.
-2. In that same metadata transaction, [PPS creates jobs](../../../../src/server/pps/server/api_server.go#L3455)
+2. In that same metadata transaction, [PPS creates jobs](../../../../src/server/pps/server/api_server.go#L3493)
    for edges and montage. Each uses `C` within its own pipeline. The ID by itself
    identifies a set. Keep the project and pipeline to select one job. The jobs
    can already exist while the images commit is empty and open.
@@ -67,13 +67,19 @@ transforms with automatic propagation and unchanged specs.
 ## Check what the reviewer can see
 
 An operator and a reviewer can see different results for the same commit set.
-With restricted metadata enabled, [named pipeline reads](../../../../src/server/pps/server/api_server.go#L2831)
+With restricted metadata enabled, [named pipeline reads](../../../../src/server/pps/server/api_server.go#L2869)
 require project visibility or read access to the output repo. Listing jobs for
-a [specific pipeline](../../../../src/server/pps/server/api_server.go#L783)
-also requires `PIPELINE_LIST_JOB`. In the [isolated role test](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L265),
+a [specific pipeline](../../../../src/server/pps/server/api_server.go#L821)
+also requires `PIPELINE_LIST_JOB`. In the [isolated role test](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L336),
 an output file reader sees the pipeline and its spec commit but cannot list its
 jobs. Check the caller's permissions before interpreting a missing job as a
 failure of propagation.
+
+When an expected job set is absent, compare [commit set visibility](../../../../src/server/pfs/server/server_commit_set.go#L78)
+with the caller's repository grants. The [restricted job set inventory](../../../../src/server/pps/server/api_server.go#L613)
+can omit a set even with a matching project filter. The
+[two-project control](../../../../src/server/auth/server/testing/restricted_file_reader_test.go#L772)
+shows why an unrelated hidden set must not displace a visible result.
 
 ## Test the explanation
 

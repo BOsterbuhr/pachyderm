@@ -15,7 +15,7 @@ _PROJECT = "pam-tree-59958b9891"
 _REPOS = ("evidence-a1", "evidence-a4", "evidence-a6", "tasks", "review-notes")
 _TREE = Path(__file__).resolve().parents[2] / "evidence" / "native-tree.json"
 _TREE_SHA256 = "5663dcbb9fec356d12ed88b4047b5bbfe81c26a73a46bff770ca2d5c238291ba"
-_FORK_COMMIT = "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+_FORK_COMMIT = "23ebd2e584d49fcefac989a76971d35ec025db9b"
 _FORK_SUFFIX = "-pam." + _FORK_COMMIT[:12]
 # v2.12.2 src/server/auth/server/roles.go. PROJECT_CREATE is cluster-scoped.
 _MUTATIONS = {

@@ -26,7 +26,7 @@ METADATA = """/dev/stdin: go1.24.2
 \tbuild\tGOARM64=v8.0
 \tbuild\tGOOS=linux
 \tbuild\tvcs=git
-\tbuild\tvcs.revision=ac6ffec0f923fee34d77838e2ab15c5914d6c078
+\tbuild\tvcs.revision=23ebd2e584d49fcefac989a76971d35ec025db9b
 \tbuild\tvcs.modified=false
 \tbuild\tunreported=private
 """

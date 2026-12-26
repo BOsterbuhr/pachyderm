@@ -532,7 +532,7 @@ func (a *apiServer) InspectJobSet(request *pps.InspectJobSetRequest, server pps.
 		return errors.EnsureStack(server.Send(jobInfo))
 	}
 
-	if err := forEachCommitInJob(pachClient, request.JobSet.Id, request.Wait, func(ci *pfs.CommitInfo) error {
+	if err := a.forEachCommitInJob(pachClient, request.JobSet.Id, request.Wait, func(ci *pfs.CommitInfo) error {
 		if ci.Commit.Repo.Type != pfs.UserRepoType {
 			return nil
 		}
@@ -563,7 +563,24 @@ func (a *apiServer) InspectJobSet(request *pps.InspectJobSetRequest, server pps.
 	return nil
 }
 
-func forEachCommitInJob(pachClient *client.APIClient, jobID string, wait bool, cb func(*pfs.CommitInfo) error) error {
+// collectJobSetRows preserves the exact hidden-set status across both
+// non-waiting inspection RPCs. Keep the convenience clients' error handling
+// for every other failure, and never return a partial set.
+func collectJobSetRows[T proto.Message](stream grpcutil.ClientStream[T], err error) ([]T, error) {
+	var rows []T
+	if err == nil {
+		rows, err = grpcutil.Collect[T](stream)
+	}
+	if errors.Is(err, pfsServer.ErrCommitSetMetadataDenied) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, grpcutil.ScrubGRPC(err)
+	}
+	return rows, nil
+}
+
+func (a *apiServer) forEachCommitInJob(pachClient *client.APIClient, jobID string, wait bool, cb func(*pfs.CommitInfo) error) error {
 	if wait {
 		// Note that while this will return jobs in the same topological sort as the
 		// commitset, it will block on commits that don't have a job associated with
@@ -571,7 +588,15 @@ func forEachCommitInJob(pachClient *client.APIClient, jobID string, wait bool, c
 		return pachClient.WaitCommitSet(jobID, cb)
 	}
 
-	commitInfos, err := pachClient.InspectCommitSet(jobID)
+	var commitInfos []*pfs.CommitInfo
+	var err error
+	if a.env.Config.PFSRestrictMetadata {
+		commitInfos, err = collectJobSetRows[*pfs.CommitInfo](pachClient.PfsAPIClient.InspectCommitSet(pachClient.Ctx(), &pfs.InspectCommitSetRequest{
+			CommitSet: client.NewCommitSet(jobID),
+		}))
+	} else {
+		commitInfos, err = pachClient.InspectCommitSet(jobID)
+	}
 	if err != nil {
 		return err
 	}
@@ -628,7 +653,20 @@ func (a *apiServer) ListJobSet(request *pps.ListJobSetRequest, serv pps.API_List
 				return nil
 			}
 		}
-		jobInfos, err := pachClient.InspectJobSet(id, request.Details)
+		// The project filter runs after inspection. Skip only the exact PFS
+		// hidden-set status, without hiding other authorization or RPC errors.
+		var jobInfos []*pps.JobInfo
+		var err error
+		if a.env.Config.PFSRestrictMetadata {
+			jobInfos, err = collectJobSetRows[*pps.JobInfo](pachClient.PpsAPIClient.InspectJobSet(pachClient.Ctx(), &pps.InspectJobSetRequest{
+				JobSet: client.NewJobSet(id), Details: request.Details,
+			}))
+			if errors.Is(err, pfsServer.ErrCommitSetMetadataDenied) {
+				return nil
+			}
+		} else {
+			jobInfos, err = pachClient.InspectJobSet(id, request.Details)
+		}
 		if err != nil {
 			return err
 		}

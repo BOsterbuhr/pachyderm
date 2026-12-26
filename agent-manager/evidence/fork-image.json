@@ -1,5 +1,5 @@
 {
-  "archive_sha256": "417ba69ea69435b795da38c55140676d1720d1f3c36ad62415635ffe90bff33a",
+  "archive_sha256": "ab5191adbd29b3a736a0305e2fb41526329495257e66d76546111cafbed5cf3b",
   "assets": [
     "LICENSE",
     "dex-assets/static/main.css",
@@ -16,17 +16,17 @@
       "GOOS": "linux",
       "vcs": "git",
       "vcs.modified": "false",
-      "vcs.revision": "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+      "vcs.revision": "23ebd2e584d49fcefac989a76971d35ec025db9b"
     },
-    "sha256": "8efd3a4e245f0a1e32450a6d4af9a2d5c956080d0279d70d43582b7d9c9056c3",
-    "size": 145645984,
+    "sha256": "42c88faaa821df309989c6a795ba1291f875cfc36de78b858a02dc99d9851c90",
+    "size": 145658810,
     "target": "github.com/pachyderm/pachyderm/v2/src/server/cmd/pachd",
     "toolchain": "go1.24.2"
   },
   "candidate": {
-    "config": "sha256:3998fd485ad20c6d74619094deb5e1a5f5d358c7bb6053c057118dccdfad0003",
-    "manifest": "sha256:55f47ec412001ee8314add6a3313c2547615cb0de552de129732d0a99a5c3d94",
-    "server_layer": "sha256:2590c7d97b618713a692784a136f41ece0a517ba6d9ca7fb477edbfa809d0c2a"
+    "config": "sha256:f4a40d176e0274295076a9d52fe6d6128b27cb587bec10d948b0f8d43d37a204",
+    "manifest": "sha256:60b14172827b92c6754aa9ca92daf2b50570096193a27bfea15844cee41da318",
+    "server_layer": "sha256:32f127483eb698af6be256405f263e243ca51cbfc69b91b6cf675a20435b83df"
   },
   "copies": 2,
   "deployed": false,
@@ -50,5 +50,5 @@
   "stage_authorized": false,
   "status": "verified",
   "upstream_image_parity": false,
-  "version": "2.12.2-pam.ac6ffec0f923"
+  "version": "2.12.2-pam.23ebd2e584d4"
 }
