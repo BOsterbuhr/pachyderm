@@ -1,0 +1,92 @@
+# Check native authentication on the local pilot
+
+The prepared Docker Desktop installation already has Pachyderm 2.12.2 authentication and a dedicated Dex provider. Use the two synthetic accounts on this host only. The checks below use live file receipts and temporary review trees. They never deploy an application or call a model.
+
+## Start the existing installation
+
+From the Agent Manager root in each terminal, select the same private runtime. Use the prepared Python 3.11+ host and the binaries under `$RUNTIME/bin`. The helpers use `$RUNTIME/kube/config`, context `docker-desktop`, and namespace and Helm release `pam-e237-pilot`. Leave global Kubernetes and Pachyderm contexts unchanged.
+
+```sh
+umask 077
+export RUNTIME="$PWD/.runtime"
+```
+
+In terminal one, check status. Run `resume` only if the pilot is paused. It starts storage, Dex and pachd. Leave `forward-auth` in the foreground. It includes the ordinary pachd forward, so stop any earlier `forward` for this pilot first.
+
+```sh
+sh ops/pilot-cluster.sh "$RUNTIME" status
+sh ops/pilot-cluster.sh "$RUNTIME" resume
+sh ops/pilot-cluster.sh "$RUNTIME" forward-auth
+```
+
+In terminal two, keep the Dex forward running.
+
+```sh
+sh ops/pilot-cluster.sh "$RUNTIME" forward-oidc
+```
+
+| Loopback port | Purpose |
+| --- | --- |
+| 30650 | Pachyderm gRPC |
+| 30600 | Pachyderm S3 gateway |
+| 30657 | pachd authorization code callback |
+| 15556 | Dex HTTPS through service port 5556 |
+
+Keep the forwards on `127.0.0.1`. The local gRPC, S3 and callback connections use plaintext. Verify the trusted host and service targets before login. The helpers check the cluster and deployment IDs in `$RUNTIME/native/cluster.json`. The operator's private Pachyderm config is `$RUNTIME/native/admin.json`. Use it only as a process-specific `PACH_CONFIG` for authorized administration. The commands below select their own configurations.
+
+## Verify the two sessions
+
+pachd uses the direct HTTPS issuer `https://pam-dex.pam-e237-pilot.svc:5556/dex`, client `pam-pachd`, verified email and the callback `http://127.0.0.1:30657/authorization-code/callback`. The login helper trusts the pinned Dex certificate in `$RUNTIME/native/oidc/ca.crt` over `https://127.0.0.1:15556`. The embedded identity service's connector inventory cannot validate this configuration.
+
+Keep the runtime, `native` and `native/oidc` directories operator-owned with mode 700. Keep credentials and session files at mode 600. Never print or share their contents, login URLs, callback codes or raw authentication configuration.
+
+In terminal three run `cd harness`. **If both sessions already exist, start with the review check below.** For a missing session, run only the corresponding login command. It uses the existing private login profile, checks the live user and expiry, then publishes `native/<name>-session.json`. Expect `session_verified`.
+
+```sh
+python3 -B -S -m pach_harness.local_login --runtime "$RUNTIME" --name reviewer
+python3 -B -S -m pach_harness.local_login --runtime "$RUNTIME" --name peer
+```
+
+To replace a still-valid session for the same user, append `--replace` to that user's command. Replacement checks both identities and updates the local file. Treat the earlier session as valid until expiry or verified revocation. If identity, expiry, deployment or trust checks fail, stop and resolve the mismatch with the pilot operator. Do not bypass checks with an admin session.
+
+| Account | Review tenant | Assigned project |
+| --- | --- | --- |
+| `reviewer` | `synthetic` | `pam-d-81ee394d61` |
+| `peer` | `peer` | `pam-d-336da8d4ef` |
+
+Each account has `projectViewer` on its project and `repoReader` on `tasks` and `review-notes`. The following operator check uses the administrator identity to verify provider configuration. Each file check uses the corresponding user session and the original case's pinned `/receipt.json` commit and digest.
+
+```sh
+python3 -B -S -m pach_harness.native_review --runtime "$RUNTIME"
+```
+
+Expect two successful checks. Each account reads its own receipt through PFS and S3. Both interfaces deny the other project's receipt. The temporary review feed denies the other tree and rejects a subsequent read after local policy revocation. This tests feed revocation separately from user session revocation.
+
+**Foreign metadata remains visible.** On this release, project and repository inspection can return metadata even without grants. Check `foreign_metadata_visible` and the file denials separately. These checks cover specific reads. They do not establish mutation denial or authorize dispatch.
+
+## Check the original evidence with temporary robots
+
+From `harness`, run these operator checks only with the original private case records present. Both **create and revoke temporary robot credentials and change repository grants**. They leave the original commits and jobs in place.
+
+```sh
+python3 -B -S -m pach_harness.native_dispatch --runtime "$RUNTIME" --readback
+python3 -B -S -m pach_harness.native_pilot --runtime "$RUNTIME" --audit
+```
+
+- Readback compares three reports and three jobs from `pam-live-03` with [the recorded result](../evidence/readback.json). Expect `matched` and `session_revoked` to be true.
+- Audit tests four temporary readers across `pam-live-02` and `pam-live-03`. Each can read its own report. Sibling and foreign report reads must fail through PFS and S3. The audit checks denial again after removing each grant, then verifies session revocation. Treat an outage or interrupted cleanup as unresolved.
+
+To run a new synthetic job with a project-scoped robot, follow [dispatch recovery](recovery.md) with `--native`. Only execution needs the VM gateway. A recorded completion uses `--restore` without `--native`.
+
+## Pause when idle
+
+Check that all runs have ended and the dispatch workers are stopped. Stop both foreground forwards with Ctrl+C and stop the VM gateway if you started it. From the Agent Manager root, pause the workloads and confirm status. The helper retains the PVCs, node data and private host files.
+
+```sh
+sh ops/pilot-cluster.sh "$RUNTIME" pause
+sh ops/pilot-cluster.sh "$RUNTIME" status
+```
+
+## Fresh disposable installation only
+
+**Do not reactivate this installation.** For a separate, uninitialized disposable pilot, the operator command from `harness` is `python3 -B -S -m pach_harness.native_setup --runtime "$RUNTIME" --activate`. It changes cluster authentication. Activation precedes the `local_provider` install and configure phases. Provider installation rolls pachd to install Dex trust, so re-establish its forward before configuration. A new cluster needs its own projects, grants and private records.

@@ -8,20 +8,15 @@ This local pilot writes to Kubernetes and Pachyderm and retains a SQLite ledger 
 
 Use the [dedicated installation](../README.md) with one operator, Python 3.11+, OpenSSL, Pachyderm 2.12.2, OpenShell 0.1.10 and dynamic storage. Verify the `docker-desktop` context, `pam-e237-pilot` namespace and release, and `desktop-worker` node. From the Agent Manager root in each terminal, set `RUNTIME` to the same absolute, operator-owned directory with mode 700. Leave loopback port 18443 free.
 
-In the first terminal, resume the paused release and keep the pachd forward running on `127.0.0.1:30650`.
+Follow [native authentication startup](native-auth.md) to resume the prepared release and leave both loopback forwards running. The examples below use `--native` for new projects and unclaimed releases. It grants a temporary robot project write access for provisioning or repository read access for resumption. The host removes the grants and revokes the session on normal exit. Keep `--synthetic-only` in every mode.
 
-```sh
-sh ops/pilot-cluster.sh "$RUNTIME" resume
-sh ops/pilot-cluster.sh "$RUNTIME" forward
-```
-
-In the second terminal, leave the VM gateway running.
+For execution, leave the VM gateway running in another terminal. A recorded completion needs neither the VM nor a native Pachyderm session.
 
 ```sh
 sh ops/start-vm.sh "$RUNTIME"
 ```
 
-In the third terminal, register or check `pam-vm`. Run all Python commands below from `harness`.
+In a separate terminal, register or check `pam-vm`. Run all Python commands below from `harness`.
 
 ```sh
 sh ops/start-vm.sh "$RUNTIME" register
@@ -31,7 +26,7 @@ cd harness
 ## Run the full exercise
 
 ```sh
-python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only
+python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --native
 ```
 
 Set the shell variable `PROJECT` to the name printed after `Synthetic project` (`pam-d-` plus ten hex digits). Older [disposable dispatch](dispatch.md) cases lack the retained ledger.
@@ -42,7 +37,7 @@ Expect exit 0 and `Two replacements, one claim and one immutable result`. Check 
 
 Confirm the previous process and dispatch pod have stopped. Restore and resume create temporary resources and reconnect to the original PVC with fresh manager-only access.
 
-**Restore a recorded result.** Restore requires `volume.json`, `binding.json`, the full `release.json` and a trusted `execution.json` under `$RUNTIME/$PROJECT`. It inspects first and can submit the saved completion for a matching consumed claim. It never claims or executes work.
+**Restore a recorded result.** Omit `--native` for `--restore`. Restore requires `volume.json`, `binding.json`, the full `release.json` and a trusted `execution.json` under `$RUNTIME/$PROJECT`. It inspects first and can submit the saved completion for a matching consumed claim. It never claims or executes work.
 
 ```sh
 python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --restore "$PROJECT"
@@ -51,7 +46,7 @@ python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synt
 **Simulate a lost release reply.** Run once for a new case. The host saves the verified PPS evidence in `intent.json` before requesting release. The exercise discards the reply after the ledger commits the delivery, then stops before writing `release.json` or claiming the delivery. Expect `Stopped after losing the release reply. Resume explicitly.` and exit 0. Set `PROJECT` to the new name.
 
 ```sh
-python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --stop-after-release
+python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --native --stop-after-release
 ```
 
 **Resume an unclaimed release.** Leave the PPS pipeline stopped. Resume uses `release.json` when present. Only if that file is absent can it use `intent.json`. An invalid release record blocks recovery.
@@ -59,20 +54,14 @@ python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synt
 In either case the ledger must show the exact matching `released` state with one reservation, one delivery and zero claims. Resume rejects `reserved` or `claimed` work and any existing `execution.json`. It rechecks the pinned PPS job, input, revision and receipt, saves any recovered `release.json` durably, then claims and executes once.
 
 ```sh
-python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --resume-released "$PROJECT"
+python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --native --resume-released "$PROJECT"
 ```
 
 Both recovery modes save the first confirmed completion in `readback.json` and print `Recovered the recorded completion with fresh credentials` on success. Subsequent readbacks must match the original exactly, including the sandbox ID. If records disagree or the outcome is uncertain, hold the case, preserve all records and investigate the original job, claim and sandbox. Never remove a journal to enable execution.
 
 ## Check the isolation boundary
 
-The dispatch service uses mutual TLS. A peer tenant shares the project, dispatch and attempt IDs but has a distinct synthetic input and reservation. It never receives a delivery. The full exercise checks tenant, project and role denials and observer revocation. Native Pachyderm, PFS and S3 isolation remain unverified.
-
-With pachd forwarded, run the native preflight separately. Authentication is disabled here. Expect **exit 1**, status `blocked` and reason `auth_inactive`. Investigate any other failure. Use synthetic data only.
-
-```sh
-python3 -B -S -W error -m pach_harness.pach_auth --runtime "$RUNTIME" --project "$PROJECT"
-```
+The dispatch service uses mutual TLS. A peer tenant shares the project, dispatch and attempt IDs but has a distinct synthetic input and reservation. It never receives a delivery. The full exercise checks tenant, project and role denials and observer revocation. The [native session checks](native-auth.md) separately exercise two OIDC users and PFS and S3 reads. Foreign project and repository metadata can remain visible even when file reads are denied.
 
 Optional observer access lasts only while the full exercise forwards `127.0.0.1:18443` and the grant remains valid. In another terminal under `harness`, use the same `RUNTIME` and `PROJECT` and set `OBSERVER_DIR` to the authorized temporary `reviewer` TLS directory. Exit 2 means inspection failed. Hold the case.
 
@@ -85,7 +74,7 @@ python3 -B -S -W error -m pach_harness.dispatch_review --directory "$OBSERVER_DI
 
 Normal cleanup removes the dispatch forward, pod, Service, code and policy ConfigMaps, two Secrets and temporary certificates. The stopped pipeline, project, private host records and **128Mi ReadWriteOnce PVC** named `<project>-ledger` remain. The PVC can survive a failed launch. It is not a backup. Check the PVC UID and ledger ID against `volume.json`. Investigate missing or changed identities and leftover resources manually. Follow [OpenShell recovery](openshell.md) for pending sandboxes. Never delete by prefix.
 
-Once idle, stop the two foreground processes with Ctrl+C. From the Agent Manager root, inspect status and confirm the dispatch worker has zero desired and actual replicas before pausing. Resolve any unfamiliar workers first.
+Once idle, stop both foreground forwards and any VM gateway you started with Ctrl+C. From the Agent Manager root, inspect status and confirm the dispatch worker has zero desired and actual replicas before pausing. Resolve any unfamiliar workers first.
 
 ```sh
 sh ops/pilot-cluster.sh "$RUNTIME" status
