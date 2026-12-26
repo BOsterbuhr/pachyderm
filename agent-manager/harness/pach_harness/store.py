@@ -27,8 +27,28 @@ def _encode(value: dict, field: str) -> str:
 _APP_ID = 0x50414D54  # PAMT
 
 
+class TurnBudgetExhausted(ValueError):
+    """All run-wide turns have been reserved, including interrupted attempts."""
+
+
 def _initialize(db):
     """Upgrade existing checkpoints under the same write lock used to acquire leases."""
+    app = db.execute("PRAGMA application_id").fetchone()[0]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if (app, version) == (_APP_ID, 2):
+        return
+    _initialize_v1(db)
+    db.execute("ALTER TABLE runs ADD COLUMN turn_limit INTEGER CHECK(turn_limit>0)")
+    # Earlier trees allowed 10 actors with 20 steps each. Count their prior checkpoints.
+    for run_id, spec in db.execute("SELECT run_id, spec FROM runs").fetchall():
+        if "tree_v1" in json.loads(spec):
+            db.execute("""UPDATE runs SET turn_limit=200, turn_generation=MAX(turn_generation,
+                            version+EXISTS(SELECT 1 FROM tree_leases WHERE run_id=runs.run_id))
+                          WHERE run_id=?""", (run_id,))
+    db.execute("PRAGMA user_version=2")
+
+
+def _initialize_v1(db):
     app = db.execute("PRAGMA application_id").fetchone()[0]
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if (app, version) == (_APP_ID, 1):
@@ -90,20 +110,22 @@ class Store:
             self.close()
             raise
 
-    def create(self, key: str, spec: dict, initial: dict) -> str:
+    def create(self, key: str, spec: dict, initial: dict, *, turn_limit=None) -> str:
+        if turn_limit is not None and (type(turn_limit) is not int or not 1 <= turn_limit < 2**63):
+            raise ValueError("Invalid turn budget")
         if not isinstance(key, str) or not key.strip():
             raise ValueError("key must be a nonempty string")
         canonical = _encode(spec, "spec")
         with self._db:
             self._db.execute(
-                """INSERT INTO runs (run_id, request_key, spec, state)
-                   VALUES (?, ?, ?, ?) ON CONFLICT(request_key) DO NOTHING""",
-                (str(uuid4()), key, canonical, _encode(initial, "initial")),
+                """INSERT INTO runs (run_id, request_key, spec, state, turn_limit)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(request_key) DO NOTHING""",
+                (str(uuid4()), key, canonical, _encode(initial, "initial"), turn_limit),
             )
-            run_id, existing = self._db.execute(
-                "SELECT run_id, spec FROM runs WHERE request_key = ?", (key,)
+            run_id, existing, limit = self._db.execute(
+                "SELECT run_id, spec, turn_limit FROM runs WHERE request_key = ?", (key,)
             ).fetchone()
-            if existing != canonical:
+            if existing != canonical or limit != turn_limit:
                 raise ValueError("key already used with a different spec")
             return run_id
 
@@ -123,30 +145,49 @@ class Store:
         payload = _encode(event, "event")
         if "seq" in event or "at" in event:
             raise ValueError("event fields seq and at are reserved")
-        version = expected_version + 1
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
             if lease is not None:
                 self.require_lease(run_id, expected_version, lease)
             elif self._db.execute(
-                    "SELECT 1 FROM runs WHERE run_id=? AND turn_generation>0", (run_id,)
+                    "SELECT 1 FROM runs WHERE run_id=? AND (turn_generation>0 OR turn_limit IS NOT NULL)",
+                    (run_id,)
             ).fetchone():
                 raise RuntimeError("A managed turn requires its lease")
-            cursor = self._db.execute(
-                """UPDATE runs SET version = ?, state = ?
-                   WHERE run_id = ? AND version = ?""",
-                (version, checkpoint, run_id, expected_version),
-            )
-            if cursor.rowcount != 1:
-                actual, _ = self.load(run_id)
-                raise RuntimeError(f"stale checkpoint: expected {expected_version}, found {actual}")
-            self._db.execute(
-                "INSERT INTO events (run_id, seq, at, payload) VALUES (?, ?, ?, ?)",
-                (run_id, version, datetime.now(UTC).isoformat(), payload),
-            )
-            if lease is not None:
-                self._db.execute("DELETE FROM tree_leases WHERE run_id=?", (run_id,))
+            return self._save(run_id, expected_version, checkpoint, payload)
+
+    def _save(self, run_id, expected_version, checkpoint, payload):
+        """Within a write transaction, publish state, log the event and retire the turn."""
+        version = expected_version + 1
+        cursor = self._db.execute(
+            "UPDATE runs SET version=?, state=? WHERE run_id=? AND version=?",
+            (version, checkpoint, run_id, expected_version))
+        if cursor.rowcount != 1:
+            actual, _ = self.load(run_id)
+            raise RuntimeError(f"stale checkpoint: expected {expected_version}, found {actual}")
+        self._db.execute("INSERT INTO events (run_id, seq, at, payload) VALUES (?, ?, ?, ?)",
+                         (run_id, version, datetime.now(UTC).isoformat(), payload))
+        self._db.execute("DELETE FROM tree_leases WHERE run_id=?", (run_id,))
         return version
+
+    def _interrupt(self, run_id, stop):
+        """Trusted local control only. Never run model or external work under this lock."""
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            version, state = self.load(run_id)
+            event = stop(state)
+            if event is None:
+                return False
+            self._save(run_id, version, _encode(state, "state"), _encode(event, "event"))
+            return True
+
+    def remaining(self, run_id):
+        """Remaining shared reservations, or None for an unbudgeted checkpoint."""
+        row = self._db.execute("SELECT turn_limit-turn_generation FROM runs WHERE run_id=?",
+                               (run_id,)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        return None if row[0] is None else max(0, row[0])
 
     def events(self, run_id: str) -> list[dict]:
         rows = self._db.execute(
@@ -171,11 +212,15 @@ class Store:
             now = time.time()
             expires = _deadline(now, duration)
             row = self._db.execute("""
-                SELECT turn_generation FROM runs WHERE run_id=? AND version=?
+                SELECT turn_generation, turn_limit FROM runs WHERE run_id=? AND version=?
                 AND NOT EXISTS (SELECT 1 FROM tree_leases WHERE run_id=? AND expires>?)""",
                 (run_id, version, run_id, now)).fetchone()
             if row is None:
                 return None
+            # Charge when reserving the turn, before any model work. A dead process
+            # must not allow another model call beyond the configured run limit.
+            if row[1] is not None and row[0] >= row[1]:
+                raise TurnBudgetExhausted("Shared turn budget exhausted")
             generation = row[0] + 1
             holder = f"{generation}:{uuid4().hex}"
             self._db.execute("UPDATE runs SET turn_generation=? WHERE run_id=?",

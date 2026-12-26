@@ -3,7 +3,7 @@ from copy import deepcopy
 import hashlib
 import re
 
-from .store import Store
+from .store import Store, TurnBudgetExhausted
 
 TOOLS = {
     "spawn_agent": {"name": "Reviewer", "task": "Review the change"},
@@ -19,6 +19,7 @@ TOOLS = {
 }
 TERMINAL = {"completed", "cancelled", "failed", "incomplete"}
 MAX_AGENTS, MAX_DEPTH, MAX_STEPS = 10, 3, 20
+MAX_TURNS = MAX_AGENTS * MAX_STEPS
 
 
 def bounded(value, limit):
@@ -52,6 +53,14 @@ def _visible(state, agent):
     return _descendants(state, agent["id"]) | {agent["id"]}
 
 
+def _cancel_pending(state, branch):
+    scope = _visible(state, branch)
+    for agent in state["agents"]:
+        if agent["id"] in scope and agent["status"] not in TERMINAL:
+            agent["status"] = "cancelled"
+            state["waiting"].pop(agent["id"], None)
+
+
 def _read(items, ident, scope):
     item = _find(items, ident)
     if item["agent_id"] not in scope:
@@ -75,12 +84,16 @@ class AgentTree:
         self.store, self.run_id = store, run_id
 
     @classmethod
-    def create(cls, store, goal, key, profile="fixture"):
+    def create(cls, store, goal, key, profile="fixture", *, budget=MAX_TURNS):
+        if type(budget) is not int or not 1 <= budget <= MAX_TURNS:
+            raise ValueError(f"Shared turn budget must be between 1 and {MAX_TURNS}")
         root = _node("a1", "Coordinator", bounded(goal, 4096))
         initial = {"goal": goal, "mode": "simulation", "agents": [root],
                    "artifacts": [], "jobs": [], "history": {"a1": []},
                    "waiting": {}, "cursor": 0}
-        return cls(store, store.create(key, {"tree_v1": goal, "profile": profile}, initial))
+        run_id = store.create(key, {"tree_v1": goal, "profile": profile}, initial,
+                              turn_limit=budget)
+        return cls(store, run_id)
 
     def snapshot(self):
         version, state = self.store.load(self.run_id)
@@ -113,10 +126,11 @@ class AgentTree:
         if any(a["status"] not in TERMINAL for a in children):
             tools.pop("complete")
         waited = state["waiting"].get(ident)
+        remaining = min(MAX_STEPS - len(state["history"][ident]), self.store.remaining(self.run_id))
         return version, {"agent": agent, "children": children, "tools": tools,
                          "wait_result": _find(state["agents"], waited) if waited else None,
                          "history": state["history"][ident][-16:],
-                         "remaining": MAX_STEPS - len(state["history"][ident])}
+                         "remaining": remaining}
 
     def _operation(self, s, actor, tool, args):
         aid = actor["id"]
@@ -145,9 +159,7 @@ class AgentTree:
                 if child["status"] not in TERMINAL:
                     s["waiting"][aid] = target
                 return child, "decision", f'Checked dependency on {child["name"]}'
-            for a in s["agents"]:
-                if a["id"] in _visible(s, child) and a["status"] not in TERMINAL:
-                    a["status"] = "cancelled"
+            _cancel_pending(s, child)
             return child, "cancel", f'Closed pending work under {child["name"]}'
         if tool == "pfs_put":
             c = _put(s, aid, bounded(args["path"], 200), bounded(args["content"], 8192))
@@ -182,7 +194,39 @@ class AgentTree:
         actor.update(result=bounded(args["result"], 2048), status="completed")
         return {"status": "completed"}, "complete", f'Completed {actor["name"]}'
 
+    def cancel(self, agent_id="a1"):
+        """Trusted manager operation. Model requests still use the scoped cancel_agent tool."""
+        def stop(state):
+            actor = _find(state["agents"], agent_id)
+            if actor["status"] in TERMINAL:
+                return None
+            _cancel_pending(state, actor)
+            return {"agent_id": agent_id, "kind": "cancel", "tool": "cancel_agent",
+                    "summary": f'Cancelled {actor["name"]}', "detail": "Manager stopped this branch."}
+        return self.store._interrupt(self.run_id, stop)
+
+    def _exhausted(self):
+        def stop(state):
+            root = state["agents"][0]
+            if root["status"] in TERMINAL:
+                return None
+            _cancel_pending(state, root)
+            root["status"] = "failed"
+            return {"agent_id": root["id"], "kind": "decision", "summary": "Stopped tree",
+                    "detail": "Shared turn budget exhausted."}
+        self.store._interrupt(self.run_id, stop)
+        return self.snapshot()
+
+    def _direct(self, method, version, *args):
+        """Direct host calls use the same reservation as model-driven turns."""
+        with self.store.claim(self.run_id, version) as holder:
+            if holder is None:
+                raise RuntimeError("Stale or already claimed agent turn")
+            return method(version, *args, lease=holder)
+
     def apply(self, version, call, *, lease=None):
+        if lease is None:
+            return self._direct(self.apply, version, call)
         current, state = self.store.load(self.run_id)
         if current != version:
             raise RuntimeError("Stale agent turn")
@@ -204,6 +248,7 @@ class AgentTree:
             bounded(value, 8192)
         state["waiting"].pop(aid, None)
         actor["status"] = "running"
+        self.store.require_lease(self.run_id, version, lease)
         result, kind, summary = self._operation(state, actor, tool, args)
         state["history"][aid].append(deepcopy(dict(call, result=result)))
         state["cursor"] = (state["agents"].index(actor) + 1) % len(state["agents"])
@@ -213,16 +258,16 @@ class AgentTree:
         return result
 
     def fail(self, version, *, lease=None):
+        if lease is None:
+            return self._direct(self.fail, version)
         current, state = self.store.load(self.run_id)
         if version != current:
             raise RuntimeError("Stale agent turn")
         actor = self._next(state)
         if actor is None:
             raise ValueError("No active agent")
+        _cancel_pending(state, actor)
         actor["status"] = "failed"
-        for a in state["agents"]:
-            if a["id"] in _descendants(state, actor["id"]) and a["status"] not in TERMINAL:
-                a["status"] = "cancelled"
         self.store.commit(self.run_id, version, state, {
             "agent_id": actor["id"], "kind": "decision", "summary": "Stopped agent",
             "detail": "Invalid operation, provider failure or exhausted step budget."}, lease=lease)
@@ -232,9 +277,16 @@ class AgentTree:
             version, context = self.context()
             if context is None:
                 return self.snapshot()
-            with self.store.claim(self.run_id, version) as claimed:
-                if not claimed:
-                    return self.snapshot()
+            try:
+                claimed = self.store.acquire(self.run_id, version)
+            except TurnBudgetExhausted:
+                return self._exhausted()
+            if claimed is None:
+                return self.snapshot()
+            try:
+                self.store.require_lease(self.run_id, version, claimed)
+                # Another attempt may have expired since the scheduler read this version.
+                context["remaining"] = min(context["remaining"], self.store.remaining(self.run_id) + 1)
                 if not context["remaining"]:
                     self.fail(version, lease=claimed)
                     continue
@@ -247,3 +299,12 @@ class AgentTree:
                     self.apply(version, call, lease=claimed)
                 except (ValueError, TypeError):
                     self.fail(version, lease=claimed)
+            except RuntimeError:
+                # A peer may have cancelled the branch or taken over an expired turn.
+                try:
+                    self.store.require_lease(self.run_id, version, claimed)
+                except RuntimeError:
+                    return self.snapshot()
+                raise
+            finally:
+                self.store.release(self.run_id, claimed)
