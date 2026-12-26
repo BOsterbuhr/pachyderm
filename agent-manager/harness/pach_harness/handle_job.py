@@ -1,5 +1,5 @@
 """Trusted host only. Bind one authorized evidence handle to one native PPS job."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import copy
 import fcntl
 import os
@@ -127,11 +127,20 @@ def run(path, *, client, resolve, handle_id, create=False):
                and client.project == client._credentials.project)
         failure = "handle_unavailable"
         source = _source(resolve, handle_id, client.project)
-        failure = "job_binding_unavailable"
-        with client._lock, _locked(Path(path), create) as (records, append):
-            failure = "pipeline_unavailable"
-            spec = client._revision(allow_stopped=not create)
-            _check(client._spec_id == spec or (not create and client._spec_id is None))
+        with client._lock, ExitStack() as locks:
+            if create:
+                # A failed read-only preflight must not consume the path.
+                # LivePach.publish repeats the revision check under both locks.
+                failure = "pipeline_unavailable"
+                spec = client._revision()
+                _check(client._spec_id == spec and client.before_upload is None
+                       and _TASKS not in client._blocked)
+            failure = "job_binding_unavailable"
+            records, append = locks.enter_context(_locked(Path(path), create))
+            if not create:
+                failure = "pipeline_unavailable"
+                spec = client._revision(allow_stopped=True)
+                _check(client._spec_id in (None, spec))
             failure = "job_binding_mismatch"
             packet = dict(schema=1, task_id=uuid4().hex if create else _id(records[0]["packet"]["task_id"]),
                           **source)

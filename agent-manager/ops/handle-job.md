@@ -25,7 +25,11 @@ receipt = run(path, client=writer, resolve=resolve, handle_id=handle, create=Tru
 receipt = run(path, client=fresh_client, resolve=resolve, handle_id=handle)
 ```
 
-Creation exclusively opens the 0600 binding and holds a local file lock.
+Creation checks the provisioned pipeline before opening the 0600 binding
+exclusively. If this preflight returns `pipeline_unavailable` and the original
+path is still absent, restore access and retry the same first admission with
+`create=True`. Once a binding exists, use recovery only. The writer rechecks
+the revision under the local file lock immediately before publication.
 The host records intent before starting the input commit. Branch propagation
 can create a job at that point, before the task is ready. The host syncs the
 commit ID and packet digest before uploading. Recovery uses these IDs only.

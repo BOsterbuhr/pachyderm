@@ -105,6 +105,27 @@ print(json.dumps(result))
             self.assertNotIn(value, saved + task)
         self.assertEqual(self.cluster.count, 1)
 
+    def test_failed_native_preflight_preserves_path_for_first_publication(self):
+        with patch.object(self.client, "_revision", side_effect=PachError("offline")), \
+                self.assertRaisesRegex(HandleJobError, "^pipeline_unavailable$"):
+            self.invoke(create=True)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.cluster.count, 0)
+        receipt = self.invoke(create=True)
+        self.assertEqual(self.invoke(), receipt)
+        self.assertEqual(self.cluster.count, 1)
+
+    def test_revision_change_after_preflight_holds_without_publication(self):
+        with patch.object(self.client, "_revision", side_effect=[fake.SPEC, "5" * 32]), \
+                self.assertRaisesRegex(HandleJobError, "^publication_unknown$"):
+            self.invoke(create=True)
+        self.assertEqual(len(self.path.read_bytes().splitlines()), 1)
+        with self.assertRaises(HandleJobError):
+            self.invoke(create=True)
+        with self.assertRaisesRegex(HandleJobError, "^publication_unknown$"):
+            self.invoke()
+        self.assertEqual(self.cluster.count, 0)
+
     def test_unconfirmed_start_and_missing_binding_never_publish(self):
         with self.assertRaises(HandleJobError):
             self.invoke()
