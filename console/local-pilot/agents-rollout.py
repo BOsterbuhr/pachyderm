@@ -34,6 +34,7 @@ def _sidecars(studio_image):
 
     volumes = [
         dict(name="state", persistentVolumeClaim={"claimName": STATE}),
+        dict(name="chat-ingress", secret=dict(secretName="pam-chat-ingress", defaultMode=0o440, optional=True)),
         dict(name="native", secret=dict(secretName="pam-agents-native", defaultMode=0o440)),
         dict(name="astra", secret=dict(secretName="pam-agents-astra", defaultMode=0o440, optional=True,
                                        items=[dict(key="api-key", path="api-key")])),
@@ -41,7 +42,7 @@ def _sidecars(studio_image):
         dict(name="model-tmp", emptyDir=dict(medium="Memory", sizeLimit="32Mi")),
     ]
     studio = container("studio", studio_image, [
-        mount("native", "/native"), mount("astra", "/astra"), mount("state", "/data", False),
+        mount("chat-ingress", "/chat-ingress"), mount("native", "/native"), mount("astra", "/astra"), mount("state", "/data", False),
         mount("studio-tmp", "/tmp", False)], "384Mi")
     probe = ("from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1',18449,timeout=2); "
              "c.request('GET','/health'); raise SystemExit(c.getresponse().status!=200)")
@@ -82,7 +83,10 @@ def _patch(deployment, console_image, studio_image, gateway):
 
     managed = {v["name"] for v in mounts}
     existing = {v["name"]: v for v in pod["volumes"]}
-    _require((managed & existing.keys()) == (managed if previous else set()), "Unexpected managed volumes")
+    expected_volumes = (managed, managed - {"chat-ingress"}) if previous else (set(),)
+    _require((managed & existing.keys()) in expected_volumes, "Unexpected managed volumes")
+    if "chat-ingress" in existing:
+        _require(existing["chat-ingress"]["secret"]["secretName"] == "pam-chat-ingress", "Unexpected chat ingress")
     if previous:
         _require(existing["state"]["persistentVolumeClaim"]["claimName"] == STATE, "Unexpected state claim")
     for role in ("client", "relay"):

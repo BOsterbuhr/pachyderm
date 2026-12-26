@@ -130,3 +130,9 @@ Expect five ready containers. [Reconnect](#reconnect) and verify the sample, the
 GPT-6.3 Astra is optional. The pilot reads `api-key` from the optional `pam-agents-astra` Secret on startup. Use the operator's secret management channel and a funded API account. Restart Console and reconnect to load a changed key. Selecting Astra explicitly sends instructions, selected file text and any specialist notes to the API. The availability indicator checks configuration only. Check actual billing separately. Never store a key in this checkout.
 
 The publisher token expires separately from browser sessions and relay TLS. Before expiry, pause scheduling, drain runs and rotate the dedicated robot credential through the cluster operator. Preserve its project, permissions, pipeline spec ID, Secret name, keys and labels. Restart Console and verify a new run before resuming schedules. The relay renewal command alone does not renew the publisher.
+
+### Connect browser conversations
+
+Use the [chat setup and isolation guide](../../agent-manager/ops/chat.md) to prepare the separate `pam-chat` project **before** the Agents rollout. This is a one-time operation. The rollout mounts only the private snapshot key in Studio. Keep the project writer profile on the operator machine. An upgrade preserves the existing Agents claim. The model and browser receive neither credential.
+
+Start `./pam chat` from the standalone Agent Manager checkout. Choose **Code**, send a Python task and follow **Console ↗** to [Conversations](http://localhost:4000/project/pam-chat/conversations). Use the reviewer account. Expect a live agent graph, a sandbox result and then a native pipeline with a verified job for each completed answer. Select **Project DAG** to see the underlying PFS and PPS resources. Stopping chat retains both the local history and published results. The chat writer's 720-hour token requires separate operator renewal.

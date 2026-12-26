@@ -49,11 +49,15 @@ class Rollout(unittest.TestCase):
         self.assertEqual(volumes[2]["configMap"]["name"], "pam-agents-envoy")
         studio, model = containers[-2:]
         self.assertEqual(studio["image"], IMAGES[1])
+        self.assertIn(dict(name="chat-ingress", mountPath="/chat-ingress", readOnly=True), studio["volumeMounts"])
+        self.assertTrue(all("chat-ingress" not in str(c) for c in containers if c["name"] != "studio"))
         self.assertEqual([m["mountPath"] for m in model["volumeMounts"]], ["/tmp"])
         self.assertEqual(model["resources"]["limits"]["memory"], "1152Mi")
         self.assertTrue(all(c["securityContext"]["readOnlyRootFilesystem"] for c in (studio, model)))
         obj["spec"]["template"]["metadata"]["annotations"] = values["/spec/template/metadata/annotations"]
         pod.update(containers=containers, volumes=volumes)
+        self.assertEqual(installer._patch(obj, *IMAGES, ROUTE), changes)
+        pod["volumes"] = [v for v in volumes if v["name"] != "chat-ingress"]
         self.assertEqual(installer._patch(obj, *IMAGES, ROUTE), changes)
 
     def test_reject_unexpected_target_or_privileges(self):
