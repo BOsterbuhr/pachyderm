@@ -83,7 +83,7 @@ def _hidden(cli, token):
                                token=token).strip(), "foreign_metadata_visible")
 
 
-def _sample(root, cli, pin, name, targets, *, require_hidden=False):
+def _sample(root, cli, pin, name, targets, *, require_hidden=False, require_sanitized_s3=False):
     email = name + "@pam.local"
     user = "user:" + email
     profile = root / "native" / f"{name}-session.json"
@@ -102,22 +102,30 @@ def _sample(root, cli, pin, name, targets, *, require_hidden=False):
     own = native_review.SCOPES[name][1]
     control = native_review._receipt(root, own)
     native_review._check_receipt(cli, token, user, control, True)
+    controls = dict(project=own, pfs="verified", s3="verified")
+    expected_s3 = "access_denied_403" if require_sanitized_s3 else "forbidden"
     reads = []
     for target in targets:
         pfs = native_access._pfs(cli, token, user, target, False)
-        s3 = native_access._s3(token, user, target)
-        auth._require(pfs == "forbidden" and s3 == "forbidden", "tree_file_denial_unconfirmed")
+        s3 = native_access._s3(token, user, target, require_sanitized=require_sanitized_s3)
+        auth._require(pfs == "forbidden" and s3 == expected_s3, "tree_file_denial_unconfirmed")
         reads.append(dict(repo=target["repo"], commit=target["commit"], path=target["path"],
                           pfs=pfs, s3=s3))
+    if require_sanitized_s3:
+        # A 403 carries no principal. Bracket this user's reads with the same
+        # pinned receipt, anonymous rejection and signed, digest-checked reads.
+        native_review._check_receipt(cli, token, user, control, True)
+        controls["signed_s3_before_after"] = True
     local_login._cluster(cli, pin)
     auth._require(local_login._session(cli, pin["deployment_id"], profile, email) == token,
                   "session_changed")
-    return dict(profile=name, project=project, repos=repos, tree_reads=reads,
-                control=dict(project=own, pfs="verified", s3="verified"))
+    return dict(profile=name, project=project, repos=repos, tree_reads=reads, control=controls)
 
 
-def check(root, *, require_hidden=False):
+def check(root, *, require_hidden=False, require_sanitized_s3=False):
     """Check two existing user sessions. Never request a grant or use an admin session."""
+    auth._require(type(require_hidden) is bool and type(require_sanitized_s3) is bool
+                  and (not require_sanitized_s3 or require_hidden), "invalid_check_mode")
     native = root / "native"
     for directory in (root, native):
         native_console._owned(directory, stat.S_ISDIR, 0o700)
@@ -132,24 +140,31 @@ def check(root, *, require_hidden=False):
         v.get("additional", "") == "" and [v.get(k) for k in ("major", "minor", "micro")] == [2, 12, 2]
         for v in versions), "version_mismatch")
 
-    rows = [_sample(root, cli, pin, name, targets, require_hidden=require_hidden)
+    rows = [_sample(root, cli, pin, name, targets, require_hidden=require_hidden,
+                    require_sanitized_s3=require_sanitized_s3)
             for name in ("reviewer", "peer")]
-    return dict(schema=2 if require_hidden else 1, status="verified", project=_PROJECT,
-                version="2.12.2", checks=rows,
-                foreign_metadata_visible=not require_hidden, mutation_permissions_absent=_MUTATIONS,
-                permission_source=("GetPermissions, viewer inspection and peer metadata denials"
-                                   if require_hidden else "GetPermissions and inspect auth_info"),
-                write_probes_performed=False, cluster_permissions_checked=False,
-                tree_object_existence_rechecked=False, dispatch_authorized=False)
+    report = dict(schema=2 if require_hidden else 1, status="verified", project=_PROJECT,
+                  version="2.12.2", checks=rows,
+                  foreign_metadata_visible=not require_hidden, mutation_permissions_absent=_MUTATIONS,
+                  permission_source=("GetPermissions, viewer inspection and peer metadata denials"
+                                     if require_hidden else "GetPermissions and inspect auth_info"),
+                  write_probes_performed=False, cluster_permissions_checked=False,
+                  tree_object_existence_rechecked=False, dispatch_authorized=False)
+    if require_sanitized_s3:
+        report.update(schema=3, sanitized_s3_required=True)
+    return report
 
 
 def main(argv=None):
     parser = auth._Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--require-hidden-metadata", action="store_true")
+    parser.add_argument("--require-sanitized-s3", action="store_true",
+                        help="Require restricted fork S3 denials with --require-hidden-metadata")
     args = parser.parse_args(argv)
     try:
-        report = check(args.runtime.resolve(strict=True), require_hidden=args.require_hidden_metadata)
+        report = check(args.runtime.resolve(strict=True), require_hidden=args.require_hidden_metadata,
+                       require_sanitized_s3=args.require_sanitized_s3)
     except auth.Blocked as exc:
         report = {"status": "blocked", "reason": str(exc)}
     except (OSError, RuntimeError, KeyError, ValueError, TypeError, HTTPException, subprocess.SubprocessError):
