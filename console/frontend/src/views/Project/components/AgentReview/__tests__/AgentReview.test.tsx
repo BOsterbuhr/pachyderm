@@ -86,6 +86,23 @@ const snapshot: AgentReviewSnapshot = {
 const reply = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status});
 
+const cursorHeader = 'X-Pach-Review-Cursor';
+const afterHeader = 'X-Pach-Review-After';
+const cursor = (version: number) => `v1.${version}.${'a'.repeat(64)}`;
+const page = (view: AgentReviewSnapshot, after = 0) =>
+  new Response(JSON.stringify(view), {
+    headers: {
+      [cursorHeader]: cursor(view.version),
+      [afterHeader]: String(after),
+    },
+  });
+const extra = {seq: 3, agent_id: 'a1', kind: 'result', summary: 'New event'};
+const suffix = {...snapshot, version: 3, events: [extra]};
+const refresh = () =>
+  act(async () => {
+    fireEvent.click(screen.getByRole('button', {name: 'Refresh'}));
+  });
+
 const openReview = () =>
   render(
     <MemoryRouter initialEntries={[`/project/${project}/agent-review?tab=old`]}>
@@ -171,11 +188,352 @@ describe('project agent review', () => {
     expect(screen.getByText('No matching events')).toBeInTheDocument();
   });
 
+  it('shows public reasons only for the selected actor, independent of timeline search', async () => {
+    const delegated = 'Ask Capacity to check the available budget.';
+    const checked = 'The requested replicas exceed the recorded quota.';
+    const stop = 'Manager stopped work on Capacity.';
+    request.mockResolvedValueOnce(
+      page({
+        ...snapshot,
+        version: 4,
+        events: [
+          {...snapshot.events[0], summary: 'Capacity', detail: delegated},
+          {...snapshot.events[1], kind: 'complete', detail: checked},
+          {...extra, agent_id: 'a3', kind: 'decision', detail: stop},
+          {
+            ...extra,
+            seq: 4,
+            agent_id: 'a3',
+            tool: 'inspect_agent',
+            detail: '   ',
+          },
+        ],
+      }),
+    );
+    openReview();
+    const reasons = within(
+      await screen.findByRole('region', {name: 'Stated reasons'}),
+    );
+    expect(reasons.getByText('#1 · spawn_agent')).toBeVisible();
+    expect(reasons.getByText('Delegation')).toBeVisible();
+    expect(reasons.getByText(delegated)).toBeVisible();
+    expect(reasons.queryByText(checked)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), {
+      target: {value: 'unmatched'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: /capacity failed/i}));
+    expect(reasons.getByText('#2 · complete')).toBeVisible();
+    expect(reasons.getByText(checked)).toBeVisible();
+    expect(reasons.queryByText(delegated)).not.toBeInTheDocument();
+    expect(
+      reasons.queryByText('Insufficient capacity'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('No matching events')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', {name: /ticket cancelled/i}));
+    expect(reasons.getByText('No stated reasons recorded')).toBeVisible();
+    expect(reasons.queryByText(stop)).not.toBeInTheDocument();
+    expect(reasons.queryByText(checked)).not.toBeInTheDocument();
+  });
+
+  it('updates the selected actor’s reasons from a suffix and clears them on denial', async () => {
+    const first = 'Inspect the recorded quota.';
+    const latest = 'Confirm the two-replica shortfall.';
+    request
+      .mockResolvedValueOnce(
+        page({
+          ...snapshot,
+          events: [
+            snapshot.events[0],
+            {...snapshot.events[1], tool: 'pfs_get', detail: first},
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        page(
+          {
+            ...suffix,
+            events: [
+              {...extra, agent_id: child.id, tool: 'complete', detail: latest},
+            ],
+          },
+          2,
+        ),
+      )
+      .mockResolvedValueOnce(reply(null, 403));
+    openReview();
+    fireEvent.click(
+      await screen.findByRole('button', {name: /capacity failed/i}),
+    );
+    const reasons = within(
+      screen.getByRole('region', {name: 'Stated reasons'}),
+    );
+    expect(reasons.getByText(first)).toBeVisible();
+    await refresh();
+    expect(reasons.getByText('#3 · complete')).toBeVisible();
+    expect(reasons.getByText(latest)).toBeVisible();
+    expect(reasons.getByText(first)).not.toBeVisible();
+    fireEvent.click(reasons.getByText('Earlier reasons (1)'));
+    expect(reasons.getByText('#2 · pfs_get')).toBeVisible();
+    expect(reasons.getByText(first)).toBeVisible();
+    expect(reasons.queryByText(child.task)).not.toBeInTheDocument();
+    await refresh();
+    expect(
+      screen.queryByRole('region', {name: 'Stated reasons'}),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(first)).not.toBeInTheDocument();
+    expect(screen.queryByText(latest)).not.toBeInTheDocument();
+  });
+
+  it('resumes polls, retains earlier events and replaces all metadata', async () => {
+    jest.useFakeTimers();
+    const persist = jest.spyOn(Storage.prototype, 'setItem');
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(page(suffix, 2))
+      .mockResolvedValueOnce(
+        page(
+          {
+            ...suffix,
+            events: [],
+            agents: [{...root, result: 'Updated'}, child],
+          },
+          3,
+        ),
+      );
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    expect(request.mock.calls[0][1]?.headers).not.toHaveProperty(cursorHeader);
+    await act(async () => {
+      jest.advanceTimersByTime(15000);
+    });
+    expect(request.mock.calls[1][1]?.headers).toMatchObject({
+      [cursorHeader]: cursor(2),
+    });
+    expect(screen.getByText('Version 3')).toBeInTheDocument();
+    await refresh();
+    expect(request.mock.calls[2][1]?.headers).toMatchObject({
+      [cursorHeader]: cursor(3),
+    });
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(screen.getByText('Insufficient capacity')).toBeInTheDocument();
+    expect(screen.getByText(extra.summary)).toBeInTheDocument();
+    expect(screen.queryByText('Ticket')).not.toBeInTheDocument();
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('replaces stale prefixes and switched runs, then forgets cursors on legacy replies', async () => {
+    const reset = {...snapshot, run_id: 'next', version: 0, events: []};
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(
+        page({
+          ...snapshot,
+          events: [
+            snapshot.events[0],
+            {...snapshot.events[1], summary: 'Corrected'},
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(page(reset))
+      .mockResolvedValueOnce(reply(snapshot))
+      .mockResolvedValueOnce(reply(snapshot));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    expect(screen.getByText('Corrected')).toBeInTheDocument();
+    expect(screen.queryByText('Insufficient capacity')).not.toBeInTheDocument();
+    await refresh();
+    expect(screen.getByText('next')).toBeInTheDocument();
+    expect(screen.queryByText('Corrected')).not.toBeInTheDocument();
+    await refresh();
+    expect(request.mock.calls[3][1]?.headers).toMatchObject({
+      [cursorHeader]: cursor(0),
+    });
+    await refresh();
+    expect(request.mock.calls[4][1]?.headers).not.toHaveProperty(cursorHeader);
+  });
+
+  it.each([
+    page({...suffix, run_id: 'foreign'}, 2),
+    page({...suffix, project: 'foreign'}, 2),
+    page({...suffix, events: [{...extra, seq: 4}]}, 2),
+    page({...suffix, events: []}, 2),
+    page(suffix, 1),
+    page({...snapshot, version: 1, events: [snapshot.events[0]]}),
+    page({...suffix, agents: [root], jobs: [], artifacts: []}, 2),
+  ])(
+    'drops the prefix and cursor on an invalid continuation %#',
+    async (invalid) => {
+      request
+        .mockResolvedValueOnce(page(snapshot))
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce(page(snapshot));
+      openReview();
+      expect(await screen.findByText(root.result)).toBeInTheDocument();
+      await refresh();
+      expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+      expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+      await refresh();
+      expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(
+        cursorHeader,
+      );
+    },
+  );
+
+  it.each([
+    [cursor(2), null],
+    [null, '0'],
+    [cursor(1), '0'],
+    [cursor(2), '00'],
+    [cursor(2), '1'],
+    [cursor(2).replace('v1.2', 'v1.02'), '0'],
+    [cursor(2).toUpperCase(), '0'],
+    [cursor(2) + 'a', '0'],
+    [cursor(211), '0'],
+  ])('rejects invalid resume headers %#', async (next, after) => {
+    const headers = new Headers();
+    if (next !== null) headers.set(cursorHeader, next);
+    if (after !== null) headers.set(afterHeader, after);
+    request.mockResolvedValueOnce(
+      new Response(JSON.stringify(snapshot), {headers}),
+    );
+    openReview();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Access denied');
+  });
+
+  it('blocks repeated rollbacks after discarding a cursor and recovers at the last version', async () => {
+    const older = {...snapshot, version: 1, events: [snapshot.events[0]]};
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(page(older))
+      .mockResolvedValueOnce(page(older))
+      .mockResolvedValueOnce(page(snapshot));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    await refresh();
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+    await refresh();
+    expect(screen.getByText('Version 2')).toBeInTheDocument();
+  });
+
+  it.each([403, 503])(
+    'retains only the version check after HTTP %i and resets it for another account',
+    async (status) => {
+      const older = {...snapshot, version: 1, events: [snapshot.events[0]]};
+      request
+        .mockResolvedValueOnce(page(snapshot))
+        .mockResolvedValueOnce(reply(null, status))
+        .mockResolvedValueOnce(reply(older))
+        .mockResolvedValueOnce(page(older));
+      openReview();
+      expect(await screen.findByText(root.result)).toBeInTheDocument();
+      await refresh();
+      expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+      await refresh();
+      expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(
+        cursorHeader,
+      );
+      expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+      window.localStorage.setItem('auth-token', 'replacement');
+      await refresh();
+      expect(request.mock.calls[3][1]?.headers).not.toHaveProperty(
+        cursorHeader,
+      );
+      expect(screen.getByText('Version 1')).toBeInTheDocument();
+    },
+  );
+
+  it('keeps the original deadline when refresh is clicked during a hung request', async () => {
+    jest.useFakeTimers();
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockImplementation(() => new Promise<Response>(() => undefined));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    act(() => {
+      jest.advanceTimersByTime(10000);
+    });
+    await refresh();
+    act(() => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to load');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  });
+
+  it('starts a fresh request when this tab changes accounts without a storage event', async () => {
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(page(suffix, 2));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    window.localStorage.setItem('auth-token', 'replacement');
+    await refresh();
+    expect(request.mock.calls[1][1]?.headers).not.toHaveProperty(cursorHeader);
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+  });
+
+  it('discards a late continuation after the page is hidden and restored', async () => {
+    let resolve!: (response: Response) => void;
+    request
+      .mockResolvedValueOnce(page(snapshot))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((done) => {
+            resolve = done;
+          }),
+      )
+      .mockResolvedValueOnce(page({...snapshot, run_id: 'restored'}));
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    fireEvent(window, new Event('pagehide'));
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+    fireEvent(window, new Event('pageshow'));
+    expect(await screen.findByText('restored')).toBeInTheDocument();
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
+    await act(async () => {
+      resolve(page(suffix, 2));
+    });
+    expect(screen.getByText('restored')).toBeInTheDocument();
+    expect(screen.queryByText(extra.summary)).not.toBeInTheDocument();
+  });
+
+  it('discards an in-flight update when the current session changes', async () => {
+    let resolve!: (response: Response) => void;
+    request.mockResolvedValueOnce(page(snapshot)).mockImplementationOnce(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    );
+    openReview();
+    expect(await screen.findByText(root.result)).toBeInTheDocument();
+    await refresh();
+    window.localStorage.setItem('auth-token', 'replacement');
+    await act(async () => {
+      resolve(page(suffix, 2));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(root.result)).not.toBeInTheDocument();
+  });
+
   it('drops the entire snapshot and search on revocation at the next poll', async () => {
     jest.useFakeTimers();
     request
-      .mockResolvedValueOnce(reply(snapshot))
-      .mockResolvedValueOnce(reply('private error', 403));
+      .mockResolvedValueOnce(page(snapshot))
+      .mockResolvedValueOnce(reply('private error', 403))
+      .mockResolvedValueOnce(page(snapshot));
     openReview();
     expect(await screen.findByText(root.result)).toBeInTheDocument();
     fireEvent.change(screen.getByRole('searchbox'), {
@@ -188,12 +546,14 @@ describe('project agent review', () => {
     expect(screen.queryByText(root.result)).not.toBeInTheDocument();
     expect(screen.queryByText('private error')).not.toBeInTheDocument();
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    await refresh();
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
   });
 
   it('aborts an in-flight refresh and ignores its late result on project change', async () => {
     let resolve!: (response: Response) => void;
     request
-      .mockResolvedValueOnce(reply(snapshot))
+      .mockResolvedValueOnce(page(snapshot))
       .mockImplementationOnce(
         () =>
           new Promise<Response>((done) => {
@@ -206,6 +566,7 @@ describe('project agent review', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Refresh'}));
     fireEvent.click(screen.getByText('Switch project'));
     expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
     expect(screen.queryByText(root.result)).not.toBeInTheDocument();
     await act(async () => {
       resolve(reply(snapshot));
@@ -249,7 +610,7 @@ describe('project agent review', () => {
   it('aborts a hung poll, clears the prior review and retries', async () => {
     jest.useFakeTimers();
     request
-      .mockResolvedValueOnce(reply(snapshot))
+      .mockResolvedValueOnce(page(snapshot))
       .mockImplementationOnce(() => new Promise<Response>(() => undefined))
       .mockResolvedValueOnce(reply(snapshot));
     openReview();
@@ -264,6 +625,7 @@ describe('project agent review', () => {
       jest.advanceTimersByTime(15000);
     });
     expect(await screen.findByText(root.result)).toBeInTheDocument();
+    expect(request.mock.calls[2][1]?.headers).not.toHaveProperty(cursorHeader);
   });
 
   it('handles an empty run and a failed refresh', async () => {

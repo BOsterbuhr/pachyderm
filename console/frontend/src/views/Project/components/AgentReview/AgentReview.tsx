@@ -25,6 +25,53 @@ const Status = ({value}: {value: string}) => (
   </span>
 );
 
+const StatedReasons = ({
+  events,
+  agentId,
+}: {
+  events: AgentReviewSnapshot['events'];
+  agentId: string;
+}) => {
+  // Tool-less decision rows describe manager stops and budget failures.
+  // A spawn records the actor's reason for delegating, not a child's intent.
+  const reasons = events.filter(
+    ({agent_id, detail, tool, kind}) =>
+      agent_id === agentId &&
+      detail?.trim() &&
+      (tool?.trim() ||
+        ['action', 'spawn', 'pfs', 'pps', 'complete'].includes(kind)),
+  );
+  const renderReason = (event: AgentReviewSnapshot['events'][number]) => (
+    <div key={event.seq}>
+      <div className={styles.metadata}>
+        <span>
+          #{event.seq} · {event.tool?.trim() || event.kind}
+        </span>
+        {(event.kind === 'spawn' || event.tool === 'spawn_agent') && (
+          <strong>Delegation</strong>
+        )}
+      </div>
+      <p>{event.detail}</p>
+    </div>
+  );
+  return (
+    <section aria-label="Stated reasons">
+      <h3>Stated reasons</h3>
+      {reasons.length ? (
+        renderReason(reasons[reasons.length - 1])
+      ) : (
+        <p>No stated reasons recorded</p>
+      )}
+      {reasons.length > 1 && (
+        <details key={agentId}>
+          <summary>Earlier reasons ({reasons.length - 1})</summary>
+          {reasons.slice(0, -1).map(renderReason)}
+        </details>
+      )}
+    </section>
+  );
+};
+
 const Related = ({
   view,
   agent,
@@ -156,6 +203,7 @@ const Snapshot = ({view}: {view: AgentReviewSnapshot}) => {
             )}
             <h3>Task</h3>
             <p>{selected.task}</p>
+            <StatedReasons events={events} agentId={selected.id} />
             <h3>Result</h3>
             <p className={styles.result}>
               {selected.result || 'No result recorded'}

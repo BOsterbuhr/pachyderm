@@ -126,31 +126,101 @@ const matchesProject = (view: AgentReviewSnapshot, project: string) => {
   );
 };
 
-export const getAgentReview = async (project: string, signal: AbortSignal) => {
-  const headers = getHeaders();
-  if (!headers['authn-token'] || !validName(project)) return 'denied' as const;
+const CURSOR = 'X-Pach-Review-Cursor';
+const AFTER = 'X-Pach-Review-After';
+const decimal = /^(0|[1-9]\d{0,2})$/;
+const cursorVersion = (cursor: string) =>
+  /^v1\.(0|[1-9]\d{0,2})\.[a-f0-9]{64}$/.exec(cursor)?.[1];
 
+export type ReviewPage = {
+  view: AgentReviewSnapshot;
+  cursor: string | null;
+  isCurrent: () => boolean;
+};
+
+// Bind a page to its in-memory session without putting credentials into React
+// state or keeping references to earlier pages.
+const sameSession = (token: string) => () => {
+  try {
+    return getHeaders()['authn-token'] === token;
+  } catch {
+    return false;
+  }
+};
+
+export const getAgentReview = async (
+  project: string,
+  signal: AbortSignal,
+  previous?: ReviewPage,
+): Promise<ReviewPage | 'denied' | 'missing'> => {
+  const headers = getHeaders();
+  if (!headers['authn-token'] || !validName(project)) return 'denied';
+  const isCurrent = sameSession(headers['authn-token']);
+  const prior =
+    previous?.view.project === project && previous.isCurrent()
+      ? previous
+      : undefined;
+  const resume = prior?.cursor;
+  if (
+    prior &&
+    resume !== null &&
+    (!resume ||
+      cursorVersion(resume) !== String(prior.view.version) ||
+      prior.view.version > 210)
+  )
+    return 'denied';
   const response = await fetch(
     `/agent-manager/v1/reviews/${encodeURIComponent(project)}`,
     {
       method: 'GET',
-      headers,
+      headers: resume ? {...headers, [CURSOR]: resume} : headers,
       signal,
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
     },
   );
-  if (response.status === 401 || response.status === 403)
-    return 'denied' as const;
-  if (response.status === 404) return 'missing' as const;
+  if (response.status === 401 || response.status === 403) return 'denied';
+  if (response.status === 404) return 'missing';
   if (response.status !== 200) throw new Error('Review unavailable');
 
   const view: AgentReviewSnapshot = await response.json();
+  const cursor = response.headers.get(CURSOR);
+  const after = response.headers.get(AFTER);
   if (
-    headers['authn-token'] !== getHeaders()['authn-token'] ||
-    !matchesProject(view, project)
+    signal.aborted ||
+    !isCurrent() ||
+    !view ||
+    !Array.isArray(view.events) ||
+    view.events.length > 210 ||
+    !Number.isSafeInteger(view.version) ||
+    view.version < 0 ||
+    view.version > 210
   )
-    return 'denied' as const;
-  return view;
+    return 'denied';
+
+  // Older relays send neither header and always return the whole snapshot.
+  if (cursor !== null || after !== null) {
+    if (
+      cursor === null ||
+      cursorVersion(cursor) !== String(view.version) ||
+      after === null ||
+      !decimal.test(after) ||
+      Number(after) > view.version
+    )
+      return 'denied';
+    if (after !== '0') {
+      if (
+        !prior?.cursor ||
+        prior.view.run_id !== view.run_id ||
+        prior.view.version !== Number(after)
+      )
+        return 'denied';
+      view.events = [...prior.view.events, ...view.events];
+    }
+  }
+
+  // Recheck every retained event against the fresh agent list and sequence.
+  if (!matchesProject(view, project)) return 'denied';
+  return {view, cursor, isCurrent};
 };
