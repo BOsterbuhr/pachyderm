@@ -38,7 +38,12 @@ def _identities(directory, project):
 
 
 def _boundary(clients, binding, claim):
-    peer = dict(binding, tenant="peer")
+    # A physical PFS input may be bound once. The peer has its own synthetic
+    # input while colliding on project, dispatch and attempt. It never releases.
+    packet = {k: binding[k] for k in ("schema", "project", "dispatch_id", "attempt_id")}
+    packet.update(tenant="peer", task_sha256=_sha(TASK))
+    peer = dict(binding, tenant="peer", input_commit=secrets.token_hex(16),
+                packet_sha256=_sha(_encode(packet)))
     observer = clients["observer"]
     manager = clients["manager"]
     _require(clients["peer"]("bind", peer) == {"state": "bound"}, "Peer binding failed")
