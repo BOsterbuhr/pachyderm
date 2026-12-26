@@ -121,19 +121,19 @@ def bridge_trial():
     print("registration bridge verified")
 
 
-def local_suspension_checks():
+def local_checks(label, *modules):
     """Run both offline ledgers from the same committed archive as the SQL trial."""
     import unittest
 
     tests = Path(__file__).resolve().parents[2] / "harness" / "tests"
     suite = unittest.TestSuite()
-    for name in ("test_grant_suspension", "test_suspended_gateway", "test_postgres_suspension"):
+    for name in modules:
         group = unittest.TestLoader().discover(str(tests), pattern=name + ".py")
         require(group.countTestCases() > 0)
         suite.addTest(group)
     result = unittest.TextTestRunner(verbosity=0).run(suite)
     require(result.wasSuccessful() and not result.skipped and not result.expectedFailures)
-    print(f"manager local suspension checks verified ({result.testsRun})")
+    print(f"manager local {label} checks verified ({result.testsRun})")
 
 
 def run():
@@ -238,7 +238,8 @@ def run():
     refused("refused", PostgresStore, "alpha", PROJECT, lambda: session("tenant_a"))
     (SHARE / "rejected").touch(exist_ok=False)
     print("manager PostgreSQL adapter verified")
-    local_suspension_checks()
+    local_checks("suspension", "test_grant_suspension", "test_suspended_gateway", "test_postgres_suspension")
+    local_checks("scale", "test_scale_approval", "test_postgres_scale", "test_scale_uncertainty")
 
 
 if __name__ == "__main__":
