@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from .models import parse_json
+from .sandbox_attempt import LiveShellCancelled, LiveShellError, SandboxAttempt
 
 VERSION = "0.1.10"
 _DRIVERS = {"docker": "docker", "vm": "openshell-driver-vm"}
@@ -54,10 +55,6 @@ exec(compile(request['source'], '<trusted-step>', 'exec'), {'__name__': '__main_
 """
 
 
-class LiveShellError(RuntimeError):
-    """No trusted result. Never include raw CLI output or step data."""
-
-
 def _encode(value):
     try:
         return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
@@ -72,8 +69,21 @@ def _decode(data):
         raise LiveShellError("invalid OpenShell JSON") from None
 
 
+def _valid_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value)
+
+
 class LiveOpenShell:
-    def __init__(self, *, cli, home, gateway, image, driver="docker"):
+    """Local broker with optional durable accounting for a single manager claim.
+
+    Supply the same attempt_id on all processes using the same private HOME.
+    A reserved ID cannot run twice. Cancellation and successful cleanup cannot
+    prove whether an interrupted command executed. Only the manager may issue
+    a new attempt. Legacy callers without an ID retain manual reap(name).
+    """
+
+    def __init__(self, *, cli, home, gateway, image, driver="docker", attempt_id=None):
+        """Pass a trusted 32-hex attempt ID for single-use, recoverable execution."""
         self.cli, self.home = Path(cli), Path(home)
         if (not self.cli.is_absolute() or not self.cli.is_file() or not os.access(self.cli, os.X_OK)
                 or not self.home.is_absolute() or not self.home.is_dir()
@@ -86,16 +96,24 @@ class LiveOpenShell:
         if driver not in _DRIVERS:
             raise LiveShellError("unsupported OpenShell compute driver")
         self.gateway, self.image, self.driver = gateway, image, driver
+        self._attempt = None
+        if attempt_id is not None:
+            self._attempt = SandboxAttempt(self.home, attempt_id, gateway=gateway,
+                                           image=image, driver=driver, version=VERSION,
+                                           workspace="default")
 
     def _call(self, *args, data=b"", timeout=10, limit=256 * 1024):
         """Bound stdout while it arrives. Do not inherit credentials, contexts or stdin."""
         command = [str(self.cli), "--gateway", self.gateway, "--workspace", "default", *args]
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "NO_COLOR": "1"}
         stage = " ".join(args[:2])
+        cancellable = self._attempt and stage in ("sandbox create", "sandbox exec")
         try:
             with tempfile.TemporaryFile(dir=self.home) as stdin, selectors.DefaultSelector() as poll:
                 stdin.write(data)
                 stdin.seek(0)
+                if cancellable:
+                    self._attempt.check_cancelled()
                 with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, cwd=self.home, env=env) as proc:
                     deadline = time.monotonic() + timeout
@@ -103,16 +121,30 @@ class LiveOpenShell:
                     out = bytearray()
                     try:
                         while True:
+                            if cancellable:
+                                self._attempt.check_cancelled()
                             remaining = deadline - time.monotonic()
-                            if remaining <= 0 or not poll.select(remaining):
+                            if remaining <= 0:
                                 raise LiveShellError(f"OpenShell {stage} timed out")
+                            if not poll.select(min(remaining, 0.2) if cancellable else remaining):
+                                continue
                             chunk = os.read(proc.stdout.fileno(), 16384)
                             if not chunk:
                                 break
                             out.extend(chunk)
                             if len(out) > limit:
                                 raise LiveShellError(f"OpenShell {stage} exceeded output limit")
-                        if proc.wait(timeout=max(0, deadline - time.monotonic())):
+                        while proc.poll() is None:
+                            if cancellable:
+                                self._attempt.check_cancelled()
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise LiveShellError(f"OpenShell {stage} timed out")
+                            try:
+                                proc.wait(timeout=min(remaining, 0.2) if cancellable else remaining)
+                            except subprocess.TimeoutExpired:
+                                continue
+                        if proc.returncode:
                             raise LiveShellError(f"OpenShell {stage} exited {proc.returncode}")
                         return bytes(out)
                     finally:
@@ -159,7 +191,7 @@ class LiveOpenShell:
         if (not isinstance(item, dict) or item.get("name") != name
                 or item.get("workspace") != "default" or not isinstance(item.get("labels"), dict)
                 or item["labels"].get("pam-attempt") != nonce
-                or not isinstance(item.get("id"), str) or not item["id"]
+                or not _valid_id(item.get("id"))
                 or (expected_id and item["id"] != expected_id)):
             raise LiveShellError(f"quarantined mismatched sandbox {name}")
         return item["id"]
@@ -185,13 +217,18 @@ class LiveOpenShell:
         return revision
 
     def _find(self, name, nonce, sandbox_id):
+        if (not isinstance(name, str) or not re.fullmatch(r"pam-[0-9a-f]{15}", name)
+                or not isinstance(nonce, str) or not re.fullmatch("[a-f0-9]{32}", nonce)
+                or (sandbox_id is not None and not _valid_id(sandbox_id))):
+            raise LiveShellError("invalid sandbox ownership record")
         page = self._json("sandbox", "list")
         if (not isinstance(page, dict) or page.get("next_page_token") != ""
                 or not isinstance(page.get("sandboxes"), list)):
             raise LiveShellError("incomplete OpenShell inventory")
         matches = []
         for entry in page["sandboxes"]:
-            if not isinstance(entry, dict) or not entry.get("name") or not entry.get("id"):
+            if (not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+                    or not entry["name"] or not _valid_id(entry.get("id"))):
                 raise LiveShellError("malformed OpenShell inventory")
             if entry["name"] == name or entry["id"] == sandbox_id:
                 matches.append(self._owned(entry, name, nonce, sandbox_id))
@@ -200,6 +237,8 @@ class LiveOpenShell:
         return matches[0] if matches else None
 
     def _dispose(self, name, nonce, sandbox_id):
+        if not sandbox_id:
+            raise LiveShellError(f"creation unconfirmed for {name}")
         found = self._find(name, nonce, sandbox_id)
         if found:
             self._call("sandbox", "delete", name, timeout=30)
@@ -208,19 +247,87 @@ class LiveOpenShell:
                     return
                 time.sleep(0.5)
             raise LiveShellError(f"deletion unconfirmed for {name}")
-        if not sandbox_id:
-            raise LiveShellError(f"creation unconfirmed for {name}")
 
     def reap(self, name):
         """Recover a pending sandbox after the original broker process has stopped."""
+        if self._attempt:
+            raise LiveShellError("use reconcile() for a recorded attempt")
         if not re.fullmatch(r"pam-[0-9a-f]{15}", name):
             raise LiveShellError("invalid recovery name")
         marker = self.home / (name + ".pending")
         state = _decode(marker.read_bytes())
         if state["gateway"] != self.probe() or state["name"] != name:
             raise LiveShellError("recovery target mismatch")
+        if state["id"] is None:
+            # Legacy reap(name) is explicit approval for this recorded name
+            # and nonce. Pin the adopted ID before sending the delete RPC.
+            state["id"] = self._find(name, state["nonce"], None)
+            if state["id"]:
+                self._save_pending(marker, state)
         self._dispose(name, state["nonce"], state["id"])
         marker.unlink()
+
+    def _save_pending(self, marker, state):
+        with tempfile.NamedTemporaryFile(dir=self.home, delete=False) as updated:
+            updated.write(_encode(state))
+            updated.flush()
+            os.fsync(updated.fileno())
+        os.replace(updated.name, marker)
+
+    def _journal(self):
+        if self._attempt is None:
+            raise LiveShellError("explicit attempt ID required")
+        return self._attempt
+
+    def status(self):
+        """Read the local attempt without contacting or modifying the gateway."""
+        return self._journal().status()
+
+    def cancel(self):
+        """Request cancellation durably. This cannot confirm remote termination."""
+        self._journal().update(cancel=True)
+        return self.status()
+
+    def _cleanup(self, adopt_id=None):
+        journal = self._journal()
+        state = journal.update()
+        if state["cleanup"] in ("not_required", "confirmed"):
+            return
+        if state["gateway"] != self.probe():
+            raise LiveShellError("attempt gateway changed")
+        name, nonce, sandbox_id = state["sandbox"], state["nonce"], state["sandbox_id"]
+        if sandbox_id is None:
+            # A lost create reply leaves the remote ID unknown. Never infer
+            # non-creation from an empty list or adopt a similarly named guest.
+            candidate = self._find(name, nonce, state["candidate_id"])
+            if not candidate:
+                raise LiveShellError(f"creation unconfirmed for {name}")
+            if adopt_id is None:
+                journal.update(candidate_id=candidate, cleanup="approval_required")
+                return
+            if adopt_id != candidate or adopt_id != state["candidate_id"]:
+                raise LiveShellError("approval must match the recorded candidate")
+            sandbox_id = candidate
+            journal.update(sandbox_id=candidate, cleanup="unknown")
+        elif adopt_id is not None and adopt_id != sandbox_id:
+            raise LiveShellError("sandbox ID mismatch")
+        self._dispose(name, nonce, sandbox_id)
+        journal.update(cleanup="confirmed")
+
+    def reconcile(self, *, adopt_id=None):
+        """Clean up only this attempt and never rerun it.
+
+        After a lost create reply, inspect the candidate_id returned with
+        cleanup=approval_required. Only pass that exact ID as adopt_id after
+        confirming ownership. Missing evidence remains unresolved.
+        """
+        journal = self._journal()
+        with journal.owner():
+            state = journal.update()
+            if state["phase"] not in ("completed", "cancelled", "failed"):
+                journal.update(finish=False)
+            self._cleanup(adopt_id)
+            return journal.status()
 
     def run(self, *, source=None, payload=None):
         """Source must come from the trusted application, never a model or artifact."""
@@ -229,19 +336,40 @@ class LiveOpenShell:
         request = _encode(dict(source=source or _SMOKE, payload=payload))
         if len(request) > _LIMIT:
             raise LiveShellError("step input too large")
-        gateway = self.probe()
         # The Docker driver caps names at 19 characters. Keep a separate full
         # nonce for ownership when the create response is lost.
         name, nonce = "pam-" + uuid4().hex[:15], uuid4().hex
+        policy = _encode(_POLICY)
+        if self._attempt is None:
+            return self._launch(request, source is None, name, nonce, policy)
+        with self._attempt.owner(new=True):
+            self._attempt.start(name=name, nonce=nonce,
+                                step_sha256=hashlib.sha256(request).hexdigest(),
+                                policy_sha256=hashlib.sha256(policy).hexdigest())
+            try:
+                result = self._launch(request, source is None, name, nonce, policy)
+            except BaseException as exc:
+                self._attempt.update(finish=False, cancel=isinstance(
+                    exc, (KeyboardInterrupt, LiveShellCancelled)))
+                raise
+            if self._attempt.update(finish=True)["cancel_requested"]:
+                raise LiveShellCancelled("OpenShell attempt cancelled")
+            return result
+
+    def _launch(self, request, smoke, name, nonce, policy):
+        gateway = self.probe()
         marker = self.home / (name + ".pending")
         state = dict(gateway=gateway, name=name, nonce=nonce, id=None)
-        policy = _encode(_POLICY)
+        journal = self._attempt
         with tempfile.NamedTemporaryFile(dir=self.home, suffix=".yaml") as file:
             file.write(policy)
             file.flush()
             self._call("policy", "lint", file.name)
-            with marker.open("xb") as journal:
-                journal.write(_encode(state))
+            if journal:
+                journal.update(phase="creating", gateway=gateway, cleanup="unknown")
+            else:
+                with marker.open("xb") as pending:
+                    pending.write(_encode(state))
             try:
                 created = self._call(
                     "sandbox", "create", "--name", name, "--from", self.image,
@@ -250,26 +378,43 @@ class LiveOpenShell:
                     "--detach", "--no-tty", "--timeout", "120", "-o", "json",
                     "--", "/usr/bin/sleep", "180", timeout=180)
                 state["id"] = self._owned(_decode(created), name, nonce, None)
-                with tempfile.NamedTemporaryFile(dir=self.home, delete=False) as updated:
-                    updated.write(_encode(state))
-                os.replace(updated.name, marker)
+                if journal:
+                    journal.update(phase="created", sandbox_id=state["id"])
+                    journal.check_cancelled()
+                else:
+                    self._save_pending(marker, state)
                 revision = self._verify(name, nonce, state["id"])
+                if journal:
+                    journal.update(phase="executing", outcome="unknown")
                 raw = self._call(
                     "sandbox", "exec", name, "--timeout", "15", "--no-tty",
                     "--no-login-shell", "--workdir", "/tmp", "--",
                     "/usr/bin/env", "python3", "-I", "-B", "-S", "-c", _BOOTSTRAP,
                     data=request, timeout=25, limit=_LIMIT)
+                if journal:
+                    journal.check_cancelled()
                 result = _decode(raw)
-                if source is None and _encode(result) != _encode({"ok": True, "uid": 1500, "gid": 1500}):
+                if smoke and _encode(result) != _encode({"ok": True, "uid": 1500, "gid": 1500}):
                     raise LiveShellError("unexpected sandbox smoke result")
                 if self._verify(name, nonce, state["id"]) != revision:
                     raise LiveShellError("policy revision changed during execution")
+            except (KeyboardInterrupt, LiveShellCancelled):
+                if journal:
+                    journal.update(cancel=True)
+                raise
             finally:
                 try:
-                    self._dispose(name, nonce, state["id"])
+                    if journal:
+                        self._cleanup()
+                        if journal.status()["cleanup"] != "confirmed":
+                            raise LiveShellError("sandbox adoption requires approval")
+                    else:
+                        if state["id"] is None:
+                            raise LiveShellError("creation unconfirmed, explicit reap required")
+                        self._dispose(name, nonce, state["id"])
+                        marker.unlink()
                 except LiveShellError as error:
                     raise LiveShellError(f"recovery required for {name} ({error})") from error
-                marker.unlink()
         return dict(**gateway, sandbox=name, sandbox_id=state["id"], image=self.image,
                     policy_sha256=hashlib.sha256(policy).hexdigest(), revision=revision,
                     step_sha256=hashlib.sha256(request).hexdigest(), result=result, deleted=True)
