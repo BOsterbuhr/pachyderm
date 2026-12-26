@@ -51,7 +51,7 @@ class NativeProjectTests(unittest.TestCase):
 
     def test_unexpected_inherited_access_blocks_before_any_change(self):
         self.effective = ["Roles: [projectOwner]\nPermissions: [PROJECT_LIST_REPO]\n"]
-        with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_access"):
+        with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_permissions"):
             self.withdraw()
         self.assertFalse(self.actions)
         self.get.assert_not_called()
@@ -61,7 +61,7 @@ class NativeProjectTests(unittest.TestCase):
         denied = "Roles: []\nPermissions: []\n"
         for checks in ([granted, granted], [granted, denied, granted]):
             self.effective = checks
-            with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_access"):
+            with self.assertRaisesRegex(probe.auth.Blocked, "unexpected_effective_permissions"):
                 self.withdraw()
             self.assertEqual(self.acl, probe._GRANTED)
 

@@ -46,11 +46,7 @@ def _bindings(cli, admin):
 
 
 def _effective(cli, token, *, granted):
-    # Ask as the subject so inherited access is checked as well as the direct ACL.
-    expected = ("Roles: [projectViewer]\nPermissions: [PROJECT_LIST_REPO]\n"
-                if granted else "Roles: []\nPermissions: []\n")
-    actual = auth._read(cli, "auth", "check", "project", _PROJECT, token=token)
-    _require(actual == expected, "unexpected_effective_access")
+    observer_access._permissions(cli, token, "project", _PROJECT, viewer=granted)
 
 
 def _withdraw(cli, admin, reviewer):
