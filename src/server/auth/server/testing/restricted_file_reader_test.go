@@ -297,46 +297,56 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 
 	// Unknown and hidden names must have identical public failures, even
 	// when the caller asks for details, ancestry, or named history.
-	named := func(c *client.APIClient, scope, name string, allowed bool) {
+	pipelineResult := func(info *pps.PipelineInfo, err error, allowed bool) {
 		t.Helper()
-		result := func(info *pps.PipelineInfo, err error) {
-			t.Helper()
-			if !allowed {
-				if info != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "pipeline metadata access denied" {
-					t.Fatal("expected uniform named pipeline denial")
-				}
-				return
+		if !allowed {
+			if info != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "pipeline metadata access denied" {
+				t.Fatal("expected uniform named pipeline denial")
 			}
-			check("read named pipeline", err)
-			if info.GetPipeline().String() != pipeline.Pipeline.String() || info.GetAuthToken() != "" ||
-				info.GetSpecCommit().GetId() != spec.Id || info.GetVersion() != 1 {
-				t.Fatal("unexpected named pipeline")
-			}
-		}
-		for _, target := range []string{name, name + "^0"} {
-			for _, details := range []bool{false, true} {
-				info, err := c.PpsAPIClient.InspectPipeline(c.Ctx(), &pps.InspectPipelineRequest{
-					Pipeline: client.NewPipeline(scope, target), Details: details,
-				})
-				result(info, err)
-				if allowed && (info.Details != nil) != details {
-					t.Fatal("unexpected pipeline detail projection")
-				}
-			}
-		}
-		stream, err := c.PpsAPIClient.ListPipeline(c.Ctx(), &pps.ListPipelineRequest{
-			Pipeline: client.NewPipeline(scope, name), History: -1,
-		})
-		if err != nil {
-			result(nil, err)
 			return
 		}
-		result(stream.Recv())
+		check("read named pipeline", err)
+		if info.GetPipeline().String() != pipeline.Pipeline.String() || info.GetAuthToken() != "" ||
+			info.GetSpecCommit().GetId() != spec.Id || info.GetVersion() != 1 {
+			t.Fatal("unexpected named pipeline")
+		}
+	}
+	listHistory := func(c *client.APIClient, scope, name string, allowed bool, set *pfs.CommitSet) {
+		t.Helper()
+		history := int64(-1)
+		if set != nil {
+			history = 0
+		}
+		stream, err := c.PpsAPIClient.ListPipeline(c.Ctx(), &pps.ListPipelineRequest{
+			Pipeline: client.NewPipeline(scope, name), History: history, CommitSet: set,
+		})
+		if err != nil {
+			pipelineResult(nil, err, allowed)
+			return
+		}
+		info, err := stream.Recv()
+		pipelineResult(info, err, allowed)
 		if allowed {
 			if _, err := stream.Recv(); err != io.EOF {
 				t.Fatal("unexpected named history length")
 			}
 		}
+	}
+	named := func(c *client.APIClient, scope, name string, allowed bool) {
+		t.Helper()
+		for _, target := range []string{name, name + "^0"} {
+			for _, details := range []bool{false, true} {
+				info, err := c.PpsAPIClient.InspectPipeline(c.Ctx(), &pps.InspectPipelineRequest{
+					Pipeline: client.NewPipeline(scope, target), Details: details,
+				})
+				pipelineResult(info, err, allowed)
+				if allowed && (info.Details != nil) != details {
+					t.Fatal("unexpected pipeline detail projection")
+				}
+			}
+		}
+		listHistory(c, scope, name, allowed, nil)
+		listHistory(c, scope, name, allowed, client.NewCommitSet(spec.Id))
 	}
 	named(observer, project, "unknown-pipeline", false)
 	named(observer, "unknown-project", output, false)
@@ -480,4 +490,8 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	}
 	ci, err = sub.Recv()
 	specResult(ci, err, false)
+	// The current revision is now v2. A request for the original commit set
+	// must still return exactly the redacted v1 row to an authorized viewer.
+	listHistory(viewer, project, output, true, client.NewCommitSet(spec.Id))
+	listHistory(observer, project, output, false, client.NewCommitSet(spec.Id))
 }

@@ -2977,7 +2977,12 @@ func (a *apiServer) ListPipeline(request *pps.ListPipelineRequest, srv pps.API_L
 			return err
 		}
 	}
-	return a.listPipeline(srv.Context(), request, srv.Send)
+	return a.listPipeline(srv.Context(), request, func(info *pps.PipelineInfo) error {
+		// A commit-set lookup can reload the stored row after the initial
+		// listing. Redact at the public boundary regardless of how it was read.
+		info.AuthToken = ""
+		return srv.Send(info)
+	})
 }
 
 func (a *apiServer) getLatestJobState(ctx context.Context, info *pps.PipelineInfo) error {
