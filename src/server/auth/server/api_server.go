@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -864,21 +865,22 @@ func (a *apiServer) DeleteRoleBindingInTransaction(ctx context.Context, txnCtx *
 	return nil
 }
 
-// rolesFromRoleSlice converts a slice of strings into *auth.Roles,
-// validating that each role name is valid.
-func rolesFromRoleSlice(rs []string) (*auth.Roles, error) {
+// rolesFromRoleSlice validates roles before writing a binding for resourceType.
+func rolesFromRoleSlice(rs []string, resourceType auth.ResourceType) (*auth.Roles, error) {
 	if len(rs) == 0 {
 		return nil, nil
 	}
 
-	for _, r := range rs {
-		if _, err := getRole(r); err != nil {
-			return nil, err
-		}
-	}
-
 	roles := &auth.Roles{Roles: make(map[string]bool)}
 	for _, r := range rs {
+		role, err := getRole(r)
+		if err != nil {
+			return nil, err
+		}
+		// CanBeBoundTo was advisory for legacy roles. Preserve their binding behavior.
+		if r == auth.RepoFileReaderRole && !slices.Contains(role.role.CanBeBoundTo, resourceType) {
+			return nil, errors.Errorf("role %q cannot be bound to %v", r, resourceType)
+		}
 		roles.Roles[r] = true
 	}
 	return roles, nil
@@ -898,7 +900,7 @@ func (a *apiServer) CreateRoleBindingInTransaction(ctx context.Context, txnCtx *
 			return err
 		}
 
-		roles, err := rolesFromRoleSlice(roleSlice)
+		roles, err := rolesFromRoleSlice(roleSlice, resource.GetType())
 		if err != nil {
 			return err
 		}
@@ -1033,7 +1035,7 @@ func (a *apiServer) ModifyRoleBindingInTransaction(
 }
 
 func (a *apiServer) setUserRoleBindingInTransaction(ctx context.Context, txnCtx *txncontext.TransactionContext, resource *auth.Resource, principal string, roleSlice []string) error {
-	roles, err := rolesFromRoleSlice(roleSlice)
+	roles, err := rolesFromRoleSlice(roleSlice, resource.GetType())
 	if err != nil {
 		return err
 	}
@@ -1075,7 +1077,7 @@ func (a *apiServer) ModifyRoleBinding(ctx context.Context, req *auth.ModifyRoleB
 
 	// If the request is not in a transaction, block until the cache is updated
 	if req.Resource.Type == auth.ResourceType_CLUSTER {
-		expected, err := rolesFromRoleSlice(req.Roles)
+		expected, err := rolesFromRoleSlice(req.Roles, req.Resource.Type)
 		if err != nil {
 			return nil, err
 		}

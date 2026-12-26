@@ -35,11 +35,10 @@ func getRole(name string) (*internalRole, error) {
 }
 
 func init() {
-	// repoReader has the ability to view files, commits, branches
-	// and create pipelines that read from a repo.
-	repoReaderRole := registerRole(&auth.Role{
-		Name:         auth.RepoReaderRole,
-		CanBeBoundTo: []auth.ResourceType{auth.ResourceType_CLUSTER, auth.ResourceType_PROJECT, auth.ResourceType_REPO},
+	// repoFileReader reads files and history without granting pipeline access.
+	repoFileReaderRole := registerRole(&auth.Role{
+		Name:         auth.RepoFileReaderRole,
+		CanBeBoundTo: []auth.ResourceType{auth.ResourceType_REPO},
 		ReturnedFor:  []auth.ResourceType{auth.ResourceType_REPO},
 		Permissions: []auth.Permission{
 			auth.Permission_REPO_READ,
@@ -48,10 +47,19 @@ func init() {
 			auth.Permission_REPO_LIST_BRANCH,
 			auth.Permission_REPO_LIST_FILE,
 			auth.Permission_REPO_INSPECT_FILE,
+		},
+	})
+
+	// repoReader can also create pipelines that read from a repo.
+	repoReaderRole := registerRole(&auth.Role{
+		Name:         auth.RepoReaderRole,
+		CanBeBoundTo: []auth.ResourceType{auth.ResourceType_CLUSTER, auth.ResourceType_PROJECT, auth.ResourceType_REPO},
+		ReturnedFor:  []auth.ResourceType{auth.ResourceType_REPO},
+		Permissions: combinePermissions(repoFileReaderRole.Permissions, []auth.Permission{
 			auth.Permission_REPO_ADD_PIPELINE_READER,
 			auth.Permission_REPO_REMOVE_PIPELINE_READER,
 			auth.Permission_PIPELINE_LIST_JOB,
-		},
+		}),
 	})
 
 	// repoWriter has the ability to create and delete commits,
