@@ -17,6 +17,10 @@ refuses `--cross-node` alone. Only `desktop-worker2` may use `IfNotPresent`
 to fetch the pinned public Python image. Allow up to 120 seconds for that
 pod to become ready. The primary worker must already have the image.
 
+## Local observations
+
+The [recorded cross-node run](../evidence/network-workers.json) tested both placements. In each direction the candidate connection was denied during each policy test, the separate control port remained available and both ports worked again after removal. The final namespace inventory contained no labelled test pods or policies. These checks used temporary synthetic TCP listeners and no service-account token. The sandbox controller and CRD were absent.
+
 ## Read the evidence
 
 The command tests one sender and one receiver at a time. It first sends from

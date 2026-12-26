@@ -127,10 +127,15 @@ The next waves kept four concurrent slots, including the lead. The lead ran the 
 - The lead ran both [observer](../ops/observer-access.md) and [Console](../ops/embedded-review.md) checks. The unchanged pilot accepts the original scopes. In strict mode it disclosed the project to the peer. Role discovery rejected the new mode before provisioning. Product assurance and PPS review flagged the previous dependence on visible peer metadata and the project RPC error wrapper. Preserve explicit denials in both layers.
 - PFS engineering limited child reports to [approved measurements](../ops/report-policy.md). The lead upgraded disposable copies of three synthetic version 1 ledgers. Each retained both verified reports, all original manifest and receipt rows and its 103-byte charge. The three source files kept their original hashes and versions. These are compatibility checks on controlled samples. They do not establish independent custody or general content safety.
 
+## Native handler and worker isolation trials
+
+- Identity and data access engineering tested direct and inherited repository access, explicit metadata denials, signed S3 version reads and revocation. The lead ran both tests with [separate disposable databases](../ops/isolated-auth.md). QA flagged accidental local execution. The identity engineer added a second isolation check before database setup. The fork handler results are independent of the installed 2.12.2 observations.
+- Kubernetes engineering added checks for both worker placements, image pins, admitted pod lifetimes and probe handlers. The lead repeated the [cross-node experiment](../ops/network-isolation.md) after the admission checks were tightened. Both runs cleaned up. Product assurance retained the hold because the tested pods cannot establish guest isolation or gateway readiness.
+
 ## Next gate
 
 1. Extend the [simulated admission and review scenario](../ops/controlled-steps.md#run-the-six-agent-check) from the one-task native trial to a complete actor tree with multi-host lease recovery. Preserve pending or unknown states on lost replies. Test recovery of independent watermarks and non-PFS state. Keep the first interrupted native run on hold. A pachd environment change caused a PPS worker to expect a missing Secret before claim. The successful run mounted only the issuer certificate in pachd.
 2. Close metadata visibility and repoReader administration gaps. Rehearse signing key and certificate rollover. Preserve the issuer trust mount through upgrades. Keep native credentials outside the model.
-3. Test the Kubernetes sandbox controller and cross-node isolation. Repeat the ordinary pipeline comparison with a separate owner. The macOS VM and host-initiated control establish narrower results.
+3. Test the Kubernetes sandbox controller and gateway with actual sandbox workloads on separate workers. Repeat the ordinary pipeline comparison with a separate owner. The macOS VM and host-initiated control establish narrower results.
 4. Obtain independently attributable model records for both quota outcomes. Keep external actions disabled. A reported PASS alone cannot authorize a change.
 5. Collect the blinded results and qualify the full matrix before considering a staging canary. Production needs independent evidence and a separate decision.
