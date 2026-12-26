@@ -43,6 +43,8 @@ Model calls run sequentially. The prompt limit is 4,000 characters. The model se
 
 The Python agent can generate up to 2,048 tokens on the pilot Qwen model. Other providers default to 512. To change only the Python budget, stop the launcher and run `./pam chat --code-tokens 4096` from the Agent Manager root. The range is 128 to 4,096. The model's context window, five-minute deadline and 16 KiB source limit still apply. A cut-off program stays in the conversation as a failed step. The harness never runs it or retries it automatically. Send the request again after restarting.
 
+The pilot uses llama.cpp's repetition penalty for long repeated sequences of Python. Check the sandbox's actual output, including whether the program printed every requested result. If the model repeats a block or omits part of the task, try a smaller request or paste a complete program.
+
 For a six-pipeline test, choose **Team** and start your prompt with “Run Python” followed by a description of the task. The coordinator selects two specialists, the Python agent writes the program, the sandbox runs it and the assistant reports the result. **Auto** routes an explicit Python request straight to the coding steps. Pasting a complete Python block skips code generation.
 
 ## What Pachyderm verifies

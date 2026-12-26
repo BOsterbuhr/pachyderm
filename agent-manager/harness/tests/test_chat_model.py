@@ -121,7 +121,10 @@ class ChatModelTests(unittest.TestCase):
             self.turn('{"specialists":["Engineer","Tester"]}', "first", "second",
                       Reply(source, tokens=580), "Done", mode="team", prompt="Run Python to simulate jobs.")
         self.assertEqual([body["max_tokens"] for body in self.requests()], [96, 192, 192, 2048, 384])
-        self.assertEqual(self.requests()[3]["temperature"], 0)
+        self.assertEqual(self.requests()[0]["temperature"], 0)
+        self.assertEqual([r.get("dry_multiplier") for r in self.requests()], [None, None, None, 0.8, None])
+        self.assertEqual(self.requests()[3]["dry_allowed_length"], 32)
+        self.assertEqual(self.requests()[3]["dry_sequence_breakers"], ["\n\n"])
         self.assertEqual(self.output("coder"), source)
         self.assertEqual([d["output_tokens"] for k, n, d in self.events if k == "done" and n == "coder"], [580])
         run.assert_called_once()
@@ -151,6 +154,7 @@ class ChatModelTests(unittest.TestCase):
         request, = self.requests()
         self.assertEqual(request["max_completion_tokens"], 1024)
         self.assertNotIn("temperature", request)
+        self.assertFalse(any(key.startswith("dry_") for key in request))
 
     def test_answer_length_finish_preserves_partial_text_and_counts(self):
         self.turn(Reply("First part.", finish="length"), mode="direct")

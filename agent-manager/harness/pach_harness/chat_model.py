@@ -143,7 +143,7 @@ def _run_code(prompt, invoke, emit, check, parents, notes, budget):
 class _Provider(ChatModel):
     """Use the harness URL and credential checks, and Studio's cancellable SSE decoder."""
 
-    def request(self, messages, limit, schema, *, greedy=False):
+    def request(self, messages, limit, schema, *, pilot_code=False):
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if self._key:
             headers["Authorization"] = "Bearer " + self._key
@@ -153,8 +153,12 @@ class _Provider(ChatModel):
         if schema:
             body["response_format"] = dict(type="json_schema", json_schema=dict(
                 name="agent_plan", strict=True, schema=schema))
-        if schema or greedy:
             body["temperature"] = 0
+        elif pilot_code:
+            # The pinned llama.cpp server can penalize repeated blocks across
+            # lines while allowing repeated identifiers and short Python idioms.
+            body.update(temperature=0.3, dry_multiplier=0.8, dry_allowed_length=32,
+                        dry_penalty_last_n=512, dry_sequence_breakers=["\n\n"])
         return self._url, headers, json.dumps(body, allow_nan=False).encode()
 
 
@@ -177,7 +181,7 @@ def run_turn(*, prompt, history, mode, config, emit, check):
         check()
         emit("start", node, dict(label=label, task=task, parents=parents))
         messages = [dict(role="system", content=system), *recent, dict(role="user", content=context + prompt)]
-        request = provider.request(messages, limit, schema if local else None, greedy=local and node == "coder")
+        request = provider.request(messages, limit, schema if local else None, pilot_code=local and node == "coder")
         text, sent, last, usage = "", 0, None, None
         with closing(studio_model._stream(request, limit, check)) as stream:
             try:
