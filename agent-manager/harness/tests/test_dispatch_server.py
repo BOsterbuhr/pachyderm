@@ -26,6 +26,9 @@ BINDING = dict(schema=1, tenant="pilot", project="pam-test", dispatch_id="a" * 3
 RECEIPT = dict(BINDING, reservation_id="f" * 32)
 RELEASE = dict(binding=BINDING, receipt=RECEIPT)
 CLAIM = dict(binding=BINDING, reservation_id=RECEIPT["reservation_id"], delivery_id="7" * 32)
+EXECUTION = dict(delivery_id=CLAIM["delivery_id"], sandbox_id="sandbox-test", deleted=True,
+                 policy_sha256="9" * 64, result=dict(decision="HOLD", shortfall_m=100))
+COMPLETE = dict(CLAIM, execution=EXECUTION)
 SETTINGS = dict(tenant="pilot", project="pam-test", worker_sha256="1" * 64, manager_sha256="2" * 64)
 
 
@@ -155,7 +158,7 @@ class DispatchFixture(unittest.TestCase):
         cls.settings = _certificates(cls.tls, cls.uris)
 
     def setUp(self):
-        self.store = Mock(spec=["register", "bind", "release", "claim", "inspect"])
+        self.store = Mock(spec=["register", "bind", "release", "claim", "complete", "inspect"])
         self.server = rpc.DispatchServer(("127.0.0.1", 0), self.store,
                                          tls_dir=self.tls, **self.settings)
         self.addCleanup(self.server.server_close)
@@ -192,6 +195,7 @@ class DispatchTests(DispatchFixture):
             ("bind", BINDING, (BINDING,)),
             ("release", RELEASE, (BINDING, RECEIPT)),
             ("claim", CLAIM, (BINDING, CLAIM["reservation_id"], CLAIM["delivery_id"])),
+            ("complete", COMPLETE, (BINDING, CLAIM["reservation_id"], CLAIM["delivery_id"], EXECUTION)),
             ("inspect", BINDING, (BINDING,)),
         ):
             method = getattr(self.store, operation)
@@ -216,7 +220,7 @@ class DispatchTests(DispatchFixture):
     def test_required_certificate_and_exact_role_even_under_same_ca(self):
         with self.assertRaises((ssl.SSLError, ConnectionError)):
             self.request(None, "register")
-        for operation in ("bind", "inspect", "claim", "release", "register"):
+        for operation in ("bind", "inspect", "claim", "complete", "release", "register"):
             wrong = "manager" if operation == "register" else "worker"
             for role in (wrong, "unknown"):
                 self.assertEqual(self.request(role, operation)[0], 403)
@@ -323,6 +327,22 @@ class PolicyTests(DispatchFixture):
             for operation in denied:
                 self.assertEqual(self.request(client, operation)[0], 403)
         self.assertFalse(self.store.mock_calls)
+
+    def test_completion_requires_a_scoped_manager_and_exact_claim_envelope(self):
+        for client in ("worker", "observer", "second", "unknown"):
+            self.assertEqual(self.request(client, "complete", COMPLETE)[0], 403)
+        for malformed in (CLAIM, dict(COMPLETE, extra=True), dict(COMPLETE, execution=[]),
+                          dict(COMPLETE, reservation_id=""), dict(COMPLETE, delivery_id="Z" * 32)):
+            self.assertEqual(self.request("manager", "complete", malformed)[0], 400)
+        self.assertEqual(self.request("manager", "claim", COMPLETE)[0], 400)
+        self.assertFalse(self.store.mock_calls)
+        self.store.complete.return_value = {"state": "completed"}
+        self.assertEqual(self.request("manager", "complete", COMPLETE), (200, {"state": "completed"}))
+        self.store.complete.assert_called_once_with(
+            BINDING, CLAIM["reservation_id"], CLAIM["delivery_id"], EXECUTION)
+        self.store.complete.side_effect = ValueError("Unconfirmed execution")
+        bad = dict(COMPLETE, execution=dict(EXECUTION, deleted=False))
+        self.assertEqual(self.request("manager", "complete", bad)[0], 409)
 
     def test_pinned_certificate_requires_one_matching_uri_san(self):
         for name, role, operation in (("unknown", "observer", "inspect"),

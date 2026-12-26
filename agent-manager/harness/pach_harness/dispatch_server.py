@@ -18,7 +18,7 @@ _FIELDS = _IDS | {"schema", "tenant", "project", "packet_sha256"}
 _LIMIT = 16 * 1024
 _TIMEOUT = 5
 _GRANTS = {
-    "manager": {"bind", "release", "claim", "inspect"},
+    "manager": {"bind", "release", "claim", "complete", "inspect"},
     "worker": {"register"},
     "observer": {"inspect"},
 }
@@ -81,11 +81,19 @@ def _binding(value, scope):
 
 def _arguments(raw, operation, scope):
     value = _json(raw)
-    if operation == "claim":
-        if (not isinstance(value, dict) or value.keys() != {"binding", "reservation_id", "delivery_id"}
+    if operation in ("claim", "complete"):
+        fields = {"binding", "reservation_id", "delivery_id"}
+        if operation == "complete":
+            fields.add("execution")
+        if (not isinstance(value, dict) or value.keys() != fields
                 or not _matches(_ID, value["reservation_id"]) or not _matches(_ID, value["delivery_id"])):
             raise ValueError("Invalid claim")
-        return _binding(value["binding"], scope), value["reservation_id"], value["delivery_id"]
+        args = (_binding(value["binding"], scope), value["reservation_id"], value["delivery_id"])
+        if operation == "claim":
+            return args
+        if not isinstance(value["execution"], dict):
+            raise ValueError("Missing execution record")
+        return (*args, value["execution"])
     if operation != "release":
         return (_binding(value, scope),)
     if not isinstance(value, dict) or value.keys() != {"binding", "receipt"}:
