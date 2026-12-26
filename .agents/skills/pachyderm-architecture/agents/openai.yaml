@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pachyderm Architecture"
+  short_description: "Trace Pachyderm storage, pipelines and deployment"
+  default_prompt: "Use $pachyderm-architecture to trace an input commit through PFS, PPS and output validation in this checkout."

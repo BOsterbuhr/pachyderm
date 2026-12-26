@@ -1,0 +1,62 @@
+{
+  "assets": [
+    {
+      "file": "pachctl_2.12.2_darwin_arm64.zip",
+      "install": "bin/pachctl",
+      "member": "pachctl_2.12.2_darwin_arm64/pachctl",
+      "sha256": "0dffb18266b8b570d948603ad07d2ef52d372f1938eb5157768a76f072853f61",
+      "url": "https://github.com/pachyderm/pachyderm/releases/download/v2.12.2/pachctl_2.12.2_darwin_arm64.zip"
+    },
+    {
+      "file": "pachyderm-2.12.2.tgz",
+      "install": "downloads/pachyderm-2.12.2.tgz",
+      "member": null,
+      "sha256": "71d594560ef16cf839dcd2852342c752a006b06a98fef56c27fd785e19caf9e9",
+      "url": "https://github.com/pachyderm/helmchart/releases/download/pachyderm-2.12.2/pachyderm-2.12.2.tgz"
+    },
+    {
+      "file": "kubectl",
+      "install": "bin/kubectl",
+      "member": null,
+      "sha256": "c9e4f713d6fee0043a3d835cca13077cda2bc0973840eb9779360df0b5bdfc69",
+      "url": "https://dl.k8s.io/release/v1.36.4/bin/darwin/arm64/kubectl"
+    },
+    {
+      "file": "openshell-aarch64-apple-darwin.tar.gz",
+      "install": "os10/bin/openshell",
+      "member": "openshell",
+      "sha256": "52ec0b11a183e69086d048c1dfd921a424e2c23617647d9df3e5938df3bf3caa",
+      "url": "https://github.com/ai-openshell/openshell/releases/download/v0.1.10/openshell-aarch64-apple-darwin.tar.gz"
+    },
+    {
+      "file": "openshell-gateway-aarch64-apple-darwin.tar.gz",
+      "install": "os10/bin/openshell-gateway",
+      "member": "openshell-gateway",
+      "sha256": "57b40e9b9cdbf609aa209a0fdc2a5bf8a9c8116437bc1e6a288835b6d435e66b",
+      "url": "https://github.com/ai-openshell/openshell/releases/download/v0.1.10/openshell-gateway-aarch64-apple-darwin.tar.gz"
+    },
+    {
+      "file": "openshell-driver-vm-aarch64-apple-darwin.tar.gz",
+      "install": "os10/bin/openshell-driver-vm",
+      "member": "openshell-driver-vm",
+      "sha256": "509c68527483cedf6d4fc2459ad849b161b4630fde2dbde3aaa16bfbf9bfe563",
+      "url": "https://github.com/ai-openshell/openshell/releases/download/v0.1.10/openshell-driver-vm-aarch64-apple-darwin.tar.gz"
+    }
+  ],
+  "checkout": "e237475e9910a2d6299d7d2c3d6fc3b9a8f28f0b",
+  "e2fsprogs": "1.47.4",
+  "helm": "v3.17.3",
+  "kubernetes": "v1.36.4",
+  "observed_images": {
+    "docker.io/library/busybox:1.36.1": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+    "docker.io/pachyderm/etcd:v3.5.12": "docker.io/pachyderm/etcd@sha256:847423221ed040798e47df36450edce5581ed642cd087ccb210532764da38b23",
+    "docker.io/pachyderm/pachd:2.12.2": "docker.io/pachyderm/pachd@sha256:69e264273bf7e17f254c388a5daa406c9aefdf54a692595cf4dc2f4b841312b1",
+    "docker.io/pachyderm/pgbouncer:1.16.2": "docker.io/pachyderm/pgbouncer@sha256:26df9a34add6147669b7fd2be620c6939499e96d2a1ac84b5f64151e7890c09f",
+    "docker.io/pachyderm/postgresql:13.3.0": "docker.io/pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+    "docker.io/pachyderm/worker:2.12.2": "docker.io/pachyderm/worker@sha256:3c1dc36c748b6e607cbb0770009b46e07b0dba9f79aa0aee6b78ed57f73b2085"
+  },
+  "openshell": "0.1.10",
+  "pachyderm_release": "v2.12.2",
+  "platform": "darwin-arm64",
+  "python_guest": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
+}

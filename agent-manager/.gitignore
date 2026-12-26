@@ -1,0 +1,10 @@
+.runtime
+__pycache__/
+*.py[cod]
+*.db*
+*.sqlite*
+*.key
+*.pem
+.env*
+.DS_Store
+!evidence/verify-public.pem

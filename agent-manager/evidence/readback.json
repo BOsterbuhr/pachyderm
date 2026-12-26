@@ -1,0 +1,16 @@
+{
+  "run_id": "14a84c33-72bd-432f-a30a-908b0da8dbc4",
+  "project": "pam-live-03",
+  "spec_commit": "ebf1ee1ff62f416094893178ddf56ff6",
+  "verified_reports": [
+    "e68df05d54c34c7ebca2af3b2fd3d763",
+    "3840162e6cc34d93902d1b1ec59af52c",
+    "1105918b44084c4bbe9e2fdff0045cb6"
+  ],
+  "verified_jobs": [
+    "ad28087a37954bcc896dc8848c8a3a98",
+    "33c39066c14642f28a489f1d8091c65e",
+    "1c20c5df4fc142c8ba95868751976e25"
+  ],
+  "scope": "recorded bindings only"
+}

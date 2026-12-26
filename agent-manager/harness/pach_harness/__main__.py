@@ -1,0 +1,115 @@
+"""Local CLI. The optional HTTP model is used only on an explicit run or resume."""
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from uuid import uuid4
+
+from .engine import Harness
+from .fixture import FixtureModel
+from .manager import STAGING, SimulationManager, canonical
+from .models import ChatModel
+from .operate import arguments, operate
+from .store import Store
+from .tools import ToolRegistry, demo_tools
+
+TASK = "CHG-1842: review a staging change from three to five replicas."
+
+
+def build(store, profile):
+    if profile == "fixture":
+        model = FixtureModel()
+        tools = demo_tools()
+    else:
+        params = json.loads(profile)
+        model = ChatModel(params["endpoint"], params["model"],
+                          api_key=os.environ.get("PAM_MODEL_API_KEY"))
+        tools = ToolRegistry()
+    return Harness(store, model, tools, SimulationManager(), profile=profile)
+
+
+def execute(store, args):
+    cmd = args.command
+    if cmd == "tree":
+        return operate(store, args)
+    if cmd in ("start", "demo", "run"):
+        fixture = cmd != "run"
+        profile = "fixture" if fixture else canonical({"endpoint": args.endpoint, "model": args.model})
+        h = build(store, profile)
+        task = "Automatic simulation. " + TASK if cmd == "demo" else TASK
+        rid = h.start(args.key or uuid4().hex, task if fixture else args.task,
+                      staging=fixture, limit=args.limit)
+        state = h.advance(rid)
+        if cmd == "demo" and state["status"] == "awaiting_review":
+            # A simulated target substitution invalidates the first grant.
+            h.review(rid, state["pending"]["digest"], allow=True,
+                     submitted=dict(STAGING, cluster="prod-01"))
+            state = h.advance(rid)
+            if state["status"] == "awaiting_review":
+                h.review(rid, state["pending"]["digest"], allow=True)
+                state = h.advance(rid)
+    else:
+        rid = args.run_id
+        _, state = store.load(rid)
+        profile = state["spec"]["profile"]
+        if cmd == "resume":
+            # Use only operator-supplied endpoint and model on a networked resume.
+            if profile != "fixture":
+                if not args.endpoint or not args.model:
+                    raise ValueError("Supply the same endpoint and model to resume a live model")
+                if canonical({"endpoint": args.endpoint, "model": args.model}) != profile:
+                    raise ValueError("Model configuration changed")
+            h = build(store, profile)
+            if args.approve or args.deny:
+                h.review(rid, args.approve or args.deny, allow=bool(args.approve))
+            elif state["status"] == "suspended":
+                h.reopen(rid)
+            state = h.advance(rid)
+        elif cmd == "suspend":
+            state = build(store, "fixture").suspend(rid)
+    result = {"run_id": rid, "status": state["status"], "steps": state["steps"],
+              "output": state["output"], "review": state["pending"], "external_writes": 0}
+    if cmd in ("demo", "inspect", "replay"):
+        result["events"] = store.events(rid)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Pachyderm harness • local prototype")
+    parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
+    commands = parser.add_subparsers(dest="command", required=True)
+    arguments(commands)
+    for name in ("demo", "start", "run", "inspect", "resume", "replay", "suspend"):
+        p = commands.add_parser(name)
+        if name in ("start", "demo", "run"):
+            p.add_argument("--key", help="reusing a key reopens its existing run")
+            p.add_argument("--limit", type=int, default=12)
+        else:
+            p.add_argument("run_id")
+        if name == "run":
+            p.add_argument("task")
+        if name in ("run", "resume"):
+            p.add_argument("--endpoint", required=name == "run")
+            p.add_argument("--model", required=name == "run")
+        if name == "resume":
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--approve", metavar="SIMULATION_DIGEST")
+            group.add_argument("--deny", metavar="SIMULATION_DIGEST")
+    args = parser.parse_args()
+    try:
+        store = Store(args.db)
+        try:
+            result = execute(store, args)
+        finally:
+            store.close()
+    except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error) as exc:
+        print(f"Request rejected ({type(exc).__name__}). Check run, digest, configuration and DB.",
+              file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, ensure_ascii=True))
+    return 1 if result["status"] in ("failed", "exhausted", "incomplete") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,81 @@
+# Synthetic data only on a dedicated, disposable Docker Desktop cluster.
+# Unauthenticated ClusterIP services are reachable by other pods. Forward only
+# svc/pachd 30650:30650 with --address=127.0.0.1 in namespace pam-e237-pilot.
+# The chart uses local root access and example database credentials. Never
+# reuse the node directory or the metadata PVCs for another pilot.
+deployTarget: LOCAL
+ingress:
+  enabled: false
+proxy:
+  enabled: false
+console:
+  enabled: false
+oidc:
+  mockIDP: false
+pachd:
+  image:
+    tag: "2.12.2"
+  worker:
+    image:
+      tag: "2.12.2"
+  activateAuth: false
+  activateEnterprise: false
+  activateEnterpriseMember: false
+  lokiDeploy: false
+  lokiLogging: false
+  metrics:
+    enabled: false
+  service:
+    type: ClusterIP
+  externalService:
+    enabled: false
+  # Each pipeline must also set scheduling_spec.node_selector to this label.
+  nodeSelector: &pilotNode
+    kubernetes.io/hostname: desktop-worker
+  storage:
+    local:
+      # Both templates append "pachd". Their default paths differ.
+      hostPath: /var/pam-e237-pilot/
+  goMaxProcs: 1
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+  # Reserve room for one small, single-datum transform and its sidecar.
+  defaultPipelineCPURequest: "50m"
+  defaultPipelineMemoryRequest: "128Mi"
+  defaultPipelineStorageRequest: "128Mi"
+  defaultSidecarCPURequest: "50m"
+  defaultSidecarMemoryRequest: "128Mi"
+  defaultSidecarStorageRequest: "128Mi"
+pachw:
+  maxReplicas: 1
+  nodeSelector: *pilotNode
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+# Use the cluster's default dynamic StorageClass for both metadata PVCs.
+etcd:
+  dynamicNodes: 1
+  nodeSelector: *pilotNode
+  image:
+    tag: "v3.5.12"
+  storageSize: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+postgresql:
+  primary:
+    nodeSelector: *pilotNode
+  image:
+    tag: "13.3.0"
+  persistence:
+    size: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+pgbouncer:
+  nodeSelector: *pilotNode
+  image:
+    tag: "1.16.2"
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+# Only used by the optional Helm test hook, never by normal installation.
+testConnection:
+  image:
+    tag: "3.21.3"
