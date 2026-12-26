@@ -1,0 +1,145 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pam-console-http
+  labels: {pam: local-console}
+spec:
+  selector: {app: pachd, suite: pachyderm}
+  ports:
+    - {name: http, port: 1659, targetPort: archive-port}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pachyderm-proxy
+  labels: {pam: local-console}
+spec:
+  selector: {app: console, pam: local-console}
+  ports:
+    - {name: http, port: 8080, targetPort: web}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  labels: {app: console, pam: local-console}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: console, pam: local-console}
+  template:
+    metadata:
+      labels: {app: console, pam: local-console}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: desktop-worker}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: console
+          image: pam-console:pilot-f6898c61-2
+          imagePullPolicy: Never
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: GRAPHQL_PORT, value: "3000"}
+            - {name: PACHD_ADDRESS, value: "pachd:30650"}
+            - {name: PACHYDERM_PROXY_SERVICE_PORT, value: "8080"}
+            - {name: GRPC_SSL, value: "false"}
+            - {name: REACT_APP_RUNTIME_DISABLE_TELEMETRY, value: "true"}
+            - {name: REACT_APP_RUNTIME_ISSUER_URI, value: "http://localhost:4000"}
+            - {name: ISSUER_URI, value: "https://pam-dex.pam-e237-pilot.svc:5556/dex"}
+            - {name: NODE_EXTRA_CA_CERTS, value: /issuer/ca.crt}
+            - {name: OAUTH_REDIRECT_URI, value: "http://localhost:4000/oauth/callback/?inline=true"}
+            - {name: OAUTH_CLIENT_ID, value: pam-console}
+            - {name: OAUTH_PACHD_CLIENT_ID, value: pam-pachd}
+            - name: OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: pam-console-client, key: client}
+            - {name: REACT_APP_RUNTIME_AGENT_REVIEW, value: "true"}
+            - {name: PAM_REVIEW_PROJECT, value: pam-tree-59958b9891}
+            - {name: PAM_REVIEW_PORT, value: "18448"}
+            - {name: PAM_REVIEW_TLS_DIR, value: /proxy}
+          volumeMounts:
+            - {name: client, mountPath: /proxy, readOnly: true}
+            - {name: issuer, mountPath: /issuer, readOnly: true}
+            - {name: scratch, mountPath: /tmp}
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - |
+                  const read = name => require('fs').readFileSync('/proxy/' + name);
+                  const socket = require('tls').connect({
+                    host: '127.0.0.1', port: 18448, ca: read('ca.crt'),
+                    key: read('tls.key'), cert: read('tls.crt')
+                  }, () => socket.end());
+                  socket.once('error', () => process.exit(1));
+                  socket.setTimeout(2000, () => process.exit(1));
+            periodSeconds: 10
+            timeoutSeconds: 4
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 512Mi}
+        - name: review
+          image: pam-console-relay:pilot-1
+          imagePullPolicy: Never
+          securityContext: *restricted
+          volumeMounts:
+            - {name: relay, mountPath: /input, readOnly: true}
+            - {name: private, mountPath: /tmp}
+          readinessProbe:
+            exec:
+              command: [python3, -B, -S, -c, "import socket; socket.create_connection(('127.0.0.1',18448), 1).close()"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+            limits: {memory: 384Mi}
+        - name: gateway
+          image: envoyproxy/envoy:v1.32.6
+          imagePullPolicy: Never
+          securityContext: *restricted
+          command: [/usr/local/bin/envoy]
+          args: ["-c", "/config/envoy.yaml", "--concurrency", "2", "--log-level", "warning"]
+          ports:
+            - {name: web, containerPort: 8080}
+          volumeMounts:
+            - {name: issuer, mountPath: /issuer, readOnly: true}
+            - {name: config, mountPath: /config, readOnly: true}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: web
+              httpHeaders: [{name: Host, value: "localhost:4000"}]
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 30m, memory: 32Mi}
+            limits: {memory: 192Mi}
+      volumes:
+        - name: issuer
+          configMap: {name: pam-dex}
+        - name: config
+          configMap: {name: pam-console-envoy}
+        - name: relay
+          secret: {secretName: pam-console-relay, defaultMode: 288}
+        - name: client
+          secret:
+            secretName: pam-console-client
+            defaultMode: 288
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        - name: scratch
+          emptyDir: {sizeLimit: 256Mi}
+        - name: private
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}

@@ -1,0 +1,102 @@
+static_resources:
+  listeners:
+    - name: console
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 8080}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: console
+                normalize_path: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                route_config:
+                  name: local
+                  virtual_hosts:
+                    - name: console
+                      domains: ["localhost:4000", "localhost", "pachyderm-proxy:8080"]
+                      routes:
+                        - match: {prefix: "/dex/"}
+                          route:
+                            cluster: dex
+                            host_rewrite_literal: "pam-dex.pam-e237-pilot.svc:5556"
+                          request_headers_to_remove: ["authn-token", "authorization", "cookie"]
+                        - match: {prefix: "/api/"}
+                          route: {cluster: http, timeout: 0s}
+                        - match: {prefix: "/pfs/"}
+                          route: {cluster: http, timeout: 0s}
+                        - match: {prefix: "/archive/"}
+                          route: {cluster: http, timeout: 0s}
+                        - match: {prefix: "/jsonschema/"}
+                          route: {cluster: http}
+                        - match: {prefix: "/"}
+                          route: {cluster: backend, timeout: 0s}
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: review-grpc
+      address:
+        socket_address: {address: 127.0.0.1, port_value: 30650}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.tcp_proxy
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                stat_prefix: review
+                cluster: grpc
+  clusters:
+    - name: backend
+      connect_timeout: 3s
+      load_assignment:
+        cluster_name: backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: 127.0.0.1, port_value: 3000}
+    - name: http
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 3s
+      load_assignment:
+        cluster_name: http
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: pam-console-http.pam-e237-pilot.svc.cluster.local, port_value: 1659}
+    - name: grpc
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 3s
+      load_assignment:
+        cluster_name: grpc
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: pachd.pam-e237-pilot.svc.cluster.local, port_value: 30650}
+    - name: dex
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 3s
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: pam-dex.pam-e237-pilot.svc
+          common_tls_context:
+            validation_context:
+              trusted_ca: {filename: /issuer/ca.crt}
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: {exact: pam-dex.pam-e237-pilot.svc}
+      load_assignment:
+        cluster_name: dex
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: pam-dex.pam-e237-pilot.svc.cluster.local, port_value: 5556}
