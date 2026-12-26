@@ -29,7 +29,9 @@ SCOPES = {
 class NativeReviewer:
     """Authenticate a session through live WhoAmI, then verify grants before every read."""
 
-    def __init__(self, cli, cluster_pin, policy_path):
+    def __init__(self, cli, cluster_pin, policy_path, *, host_step=False):
+        _require(type(host_step) is bool, "invalid_profile")
+        self.host_step = host_step
         self.cli = cli
         self.pin = cluster_pin
         self.policy = policy_path
@@ -48,11 +50,33 @@ class NativeReviewer:
         principal = _mapping(self.policy, subject)
         _require((principal.tenant, principal.project, principal.role, principal.principal)
                  == (tenant, project, role, subject), "scope_denied")
-        _grants(self.cli, token, project, own=True)
+        if self.host_step:
+            _require(tenant == "synthetic", "scope_denied")
+            _grants(self.cli, token, project, own=True, host_step=True)
+        else:
+            _grants(self.cli, token, project, own=True)
         return principal
 
 
-def _grants(cli, token, project, *, own):
+def _host_repos(cli, token, project, repos):
+    """pachctl emits one JSON object per repo, including its project and type."""
+    raw = _read(cli, "list", "repo", "--project", project, "--raw", token=token).strip()
+    decoder = json.JSONDecoder(object_pairs_hook=pach_auth._unique)
+    remaining = set(repos)
+    while raw:
+        item, end = decoder.raw_decode(raw)
+        ref = item.get("repo") if isinstance(item, dict) else None
+        name = ref.get("name") if isinstance(ref, dict) else None
+        _require(isinstance(name, str) and name in remaining
+                 and ref == dict(name=name, type="user", project=dict(name=project)), "repo_mismatch")
+        remaining.remove(name)
+        raw = raw[end:].lstrip()
+    _require(not remaining, "repo_mismatch")
+
+
+def _grants(cli, token, project, *, own, host_step=False):
+    if host_step:
+        _require(own and re.fullmatch("pam-tree-[0-9a-f]{10}", project), "scope_denied")
     ref = dict(name=project)
     info = pach_auth._object(_read(cli, "inspect", "project", project, "--raw", token=token))
     _require(info.get("project") == ref, "project_mismatch")
@@ -61,7 +85,10 @@ def _grants(cli, token, project, *, own):
     # The two separate file-test accounts need repoReader on dispatch receipts.
     tree = project.startswith("pam-tree-")
     repos = ["review-notes", "tasks"]
-    if tree:
+    if host_step:
+        repos.append("evidence-a1")
+        _host_repos(cli, token, project, repos)
+    elif tree:
         repos.extend(["evidence-a1", "evidence-a4", "evidence-a6"])
     for repo in repos:
         info = pach_auth._object(_read(cli, "inspect", "repo", repo, "--project", project,

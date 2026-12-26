@@ -39,8 +39,9 @@ def _export(directory, version, html):
     return dest.name
 
 
-def inspect(root, project, name, *, after=0, export=False):
-    _require(native_dispatch._TREE.fullmatch(project) and name in ("reviewer", "peer"), "invalid_profile")
+def inspect(root, project, name, *, after=0, export=False, host_step=False):
+    _require(type(host_step) is bool and native_dispatch._TREE.fullmatch(project)
+             and name in ("reviewer", "peer"), "invalid_profile")
     native, case = root / "native", root / project
     for directory in (root, native, case):
         _owned(directory, stat.S_ISDIR, 0o700)
@@ -56,7 +57,8 @@ def inspect(root, project, name, *, after=0, export=False):
     token = local_login._session(cli, pin["deployment_id"], native / f"{name}-session.json", name + "@pam.local")
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         (run,), = conn.execute("SELECT run_id FROM runs LIMIT 2").fetchall()
-    feed = ReviewFeed(db, policy, NativeReviewer(cli, pin, policy), pilot_project=project)
+    reviewer = NativeReviewer(cli, pin, policy, host_step=host_step)
+    feed = ReviewFeed(db, policy, reviewer, pilot_project=project, host_step=host_step)
     view = feed.read(run, token, after=after)
     result = dict(project=project, version=view["version"], events=len(view["events"]),
                   agents=len(view["agents"]), jobs=len(view["jobs"]), files=len(view["artifacts"]))
@@ -74,10 +76,12 @@ def main(argv=None):
     parser.add_argument("--name", choices=("reviewer", "peer"), required=True)
     parser.add_argument("--after", type=int, default=0)
     parser.add_argument("--export", action="store_true")
+    parser.add_argument("--host-step", action="store_true",
+                        help="Inspect a completed two-agent host review with one report")
     args = parser.parse_args(argv)
     try:
         result = inspect(args.runtime.resolve(strict=True), args.project, args.name,
-                         after=args.after, export=args.export)
+                         after=args.after, export=args.export, host_step=args.host_step)
     except (TypeError, KeyError, ValueError, RuntimeError, OSError, sqlite3.Error, subprocess.SubprocessError):
         raise SystemExit("Review unavailable. Verify the pilot, reader policy, session and version.") from None
     print(json.dumps(result, sort_keys=True))

@@ -15,12 +15,17 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
-from .archive import _check_agents, _public
+from .archive import _check_agents, _public, _review
 from .console import render
 from .models import parse_json
 from .native_identity import Principal, _LABEL, _mapping
 from .store import Store, _APP_ID
 from .tree import AgentTree, MAX_TURNS
+
+
+# Independent pins for the reviewed HostTree build. Never read these from the case.
+_HOST_IMAGE = "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
+_HOST_TRANSFORM = "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
 
 
 def _scope(tenant, project):
@@ -35,7 +40,19 @@ def create_review_tree(store, goal, key, *, tenant, project, profile="fixture", 
     return AgentTree.create(store, goal, key, profile=pinned, budget=budget)
 
 
-def _snapshot(db, run_id, spec, scope, *, pilot_project):
+def _check_host_tree(state, run_id):
+    # The host-step observer checks only three native repos. Do not extend that
+    # permission check to other report writers or partial checkpoints.
+    tree = _public(dict(state, run_id=run_id))
+    if (len(tree["agents"]) != 2 or len(tree["jobs"]) != 1 or len(tree["artifacts"]) != 2
+            or {f["repo"] for f in tree["artifacts"]} != {"evidence-a1", "review-notes"}
+            or tree["jobs"][0]["image"] != _HOST_TRANSFORM
+            or any(r["image"] != _HOST_IMAGE for r in tree["sandbox_receipts"])
+            or _review(tree)["gaps"]):
+        raise ValueError("Unexpected host review")
+
+
+def _snapshot(db, run_id, spec, scope, *, pilot_project, host_step):
     # Recheck the authorized spec inside the same read transaction as the events.
     db.execute("BEGIN")
     version, raw = db.execute("SELECT version,state FROM runs WHERE run_id=? AND spec=?",
@@ -60,6 +77,8 @@ def _snapshot(db, run_id, spec, scope, *, pilot_project):
                 raise ValueError("Unscoped record")
     if any(state.get(k, v) != v for k, v in scope.items()):
         raise ValueError("Foreign checkpoint")
+    if host_step:
+        _check_host_tree(state, run_id)
     for artifact in state["artifacts"]:
         artifact.pop("content", None)
     for job in state["jobs"]:
@@ -84,14 +103,18 @@ class ReviewFeed:
     with the same scope and an independently authenticated WhoAmI principal.
 
     An operator-pinned pilot_project selects only that synthetic PilotTree.
+    Set host_step on both the feed and the native reviewer for the two-agent case.
     The reader never accepts a project override from an observer.
     """
 
-    def __init__(self, checkpoints, policy_path, authenticate, *, pilot_project=None):
+    def __init__(self, checkpoints, policy_path, authenticate, *, pilot_project=None, host_step=False):
         if pilot_project is not None and (type(pilot_project) is not str
                                           or not re.fullmatch("pam-tree-[a-f0-9]{10}", pilot_project)):
             raise ValueError("Invalid native pilot project")
         self._pilot_project = pilot_project
+        if type(host_step) is not bool or (host_step and pilot_project is None):
+            raise ValueError("Expected a pinned host project")
+        self._host_step = host_step
         self._uri = Path(checkpoints).absolute().as_uri() + "?mode=ro"
         self._policy = Path(policy_path).absolute()
         self._authenticate = authenticate
@@ -111,6 +134,12 @@ class ReviewFeed:
                 profile = parse_json(spec)["profile"]
                 if self._pilot_project is None:
                     scope = _scope(**profile["review_scope"])
+                elif self._host_step:
+                    expected = dict(host_step=1, project=self._pilot_project, image=_HOST_IMAGE,
+                                    transform=_HOST_TRANSFORM)
+                    if profile != expected or type(profile["host_step"]) is not int:
+                        raise PermissionError
+                    scope = _scope("synthetic", self._pilot_project)
                 elif profile == {"pilot": self._pilot_project}:
                     scope = _scope("synthetic", self._pilot_project)
                 else:
@@ -120,7 +149,8 @@ class ReviewFeed:
                         or actor.tenant != scope["tenant"] or actor.project != scope["project"]
                         or actor != _mapping(self._policy, actor.subject)):
                     raise PermissionError
-                view = _snapshot(db, run_id, spec, scope, pilot_project=self._pilot_project)
+                view = _snapshot(db, run_id, spec, scope, pilot_project=self._pilot_project,
+                                 host_step=self._host_step)
         except Exception:
             # Fail closed for expired credentials, revoked grants, corrupt records
             # or unavailable stores. Never echo token, policy or checkpoint data.
@@ -141,7 +171,13 @@ class ReviewFeed:
     def console(self, run_id, credential, *, expected_version=None):
         """Export a full offline copy. Later revocation blocks only new requests."""
         view = self.read(run_id, credential, expected_version=expected_version)
-        return render(view, observer=True)
+        html = render(view, observer=True)
+        if self._host_step:
+            # Only the static banner changes. The CSP-protected script and
+            # escaped snapshot stay intact, including any user-provided text.
+            html = html.replace("<strong>Scripted model · real Pachyderm and OpenShell</strong>",
+                                "<strong>Host-selected proposals · real Pachyderm and OpenShell</strong>", 1)
+        return html
 
 
 def _demo(root, after, console):
