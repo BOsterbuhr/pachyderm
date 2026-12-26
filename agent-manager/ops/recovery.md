@@ -42,25 +42,27 @@ Expect exit 0 and `Two replacements, one claim and one immutable result`. Check 
 
 Confirm the previous process and dispatch pod have stopped. Restore and resume create temporary resources and reconnect to the original PVC with fresh manager-only access.
 
-**Restore a recorded result.** Keep `volume.json`, `binding.json`, `release.json` and the trusted `execution.json` under `$RUNTIME/$PROJECT`. Restore inspects first and can submit the saved completion for a matching consumed claim. It never claims or executes work.
+**Restore a recorded result.** Restore requires `volume.json`, `binding.json`, the full `release.json` and a trusted `execution.json` under `$RUNTIME/$PROJECT`. It inspects first and can submit the saved completion for a matching consumed claim. It never claims or executes work.
 
 ```sh
 python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --restore "$PROJECT"
 ```
 
-**Stop a new case before claim.** Run once. Wait for exit 0 and `Stopped before claim`. Set `PROJECT` to the new name.
+**Simulate a lost release reply.** Run once for a new case. The host saves the verified PPS evidence in `intent.json` before requesting release. The exercise discards the reply after the ledger commits the delivery, then stops before writing `release.json` or claiming the delivery. Expect `Stopped after losing the release reply. Resume explicitly.` and exit 0. Set `PROJECT` to the new name.
 
 ```sh
 python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --stop-after-release
 ```
 
-**Resume only this unclaimed release.** Leave the PPS pipeline stopped. Resume refuses an existing `execution.json`. It rechecks the pinned PPS job, input, revision, receipt and unclaimed delivery before executing once. A missing file alone cannot establish safety.
+**Resume an unclaimed release.** Leave the PPS pipeline stopped. Resume uses `release.json` when present. Only if that file is absent can it use `intent.json`. An invalid release record blocks recovery.
+
+In either case the ledger must show the exact matching `released` state with one reservation, one delivery and zero claims. Resume rejects `reserved` or `claimed` work and any existing `execution.json`. It rechecks the pinned PPS job, input, revision and receipt, saves any recovered `release.json` durably, then claims and executes once.
 
 ```sh
 python3 -B -S -W error -m pach_harness.recovery_demo --runtime "$RUNTIME" --synthetic-only --resume-released "$PROJECT"
 ```
 
-Both recovery modes print `Recovered the recorded completion with fresh credentials` on success. For uncertain outcomes, preserve all records and investigate the original job, claim and sandbox. Never remove a journal to enable execution.
+Both recovery modes save the first confirmed completion in `readback.json` and print `Recovered the recorded completion with fresh credentials` on success. Subsequent readbacks must match the original exactly, including the sandbox ID. If records disagree or the outcome is uncertain, hold the case, preserve all records and investigate the original job, claim and sandbox. Never remove a journal to enable execution.
 
 ## Check the isolation boundary
 
