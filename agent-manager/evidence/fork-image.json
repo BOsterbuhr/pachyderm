@@ -1,0 +1,54 @@
+{
+  "archive_sha256": "417ba69ea69435b795da38c55140676d1720d1f3c36ad62415635ffe90bff33a",
+  "assets": [
+    "LICENSE",
+    "dex-assets/static/main.css",
+    "etc/ssl/certs/ca-certificates.crt",
+    "licenses/apache_v2.0.txt",
+    "tmp"
+  ],
+  "build": {
+    "settings": {
+      "-trimpath": "true",
+      "CGO_ENABLED": "0",
+      "GOARCH": "arm64",
+      "GOARM64": "v8.0",
+      "GOOS": "linux",
+      "vcs": "git",
+      "vcs.modified": "false",
+      "vcs.revision": "ac6ffec0f923fee34d77838e2ab15c5914d6c078"
+    },
+    "sha256": "8efd3a4e245f0a1e32450a6d4af9a2d5c956080d0279d70d43582b7d9c9056c3",
+    "size": 145645984,
+    "target": "github.com/pachyderm/pachyderm/v2/src/server/cmd/pachd",
+    "toolchain": "go1.24.2"
+  },
+  "candidate": {
+    "config": "sha256:3998fd485ad20c6d74619094deb5e1a5f5d358c7bb6053c057118dccdfad0003",
+    "manifest": "sha256:55f47ec412001ee8314add6a3313c2547615cb0de552de129732d0a99a5c3d94",
+    "server_layer": "sha256:2590c7d97b618713a692784a136f41ece0a517ba6d9ca7fb477edbfa809d0c2a"
+  },
+  "copies": 2,
+  "deployed": false,
+  "export_manifest": "sha256:13815e50599be653c702888837f8f74edf8028def2a9e2efe1b828f5bced3c46",
+  "metadata_enforcement_tested": false,
+  "metadata_flag_configured": true,
+  "missing_postgres_tools": [
+    "usr/lib/postgresql/17/bin/pg_dump",
+    "usr/lib/postgresql/17/bin/psql"
+  ],
+  "network": "none",
+  "production_authorized": false,
+  "release_config": "sha256:472d7cb8e1938a43cdaca2eb35d30934075fbbb1e7ce8d433789c9bffd8d0359",
+  "release_decision": "hold",
+  "release_index": "sha256:69e264273bf7e17f254c388a5daa406c9aefdf54a692595cf4dc2f4b841312b1",
+  "release_platform": "sha256:b2e2b89b9d29d3d922841c84fb2abde96fb4f40e3e430ba2d39400a04e53f970",
+  "runner_removed": true,
+  "schema": 1,
+  "scope": "offline_image_and_version_only",
+  "smoke_tag_removed": true,
+  "stage_authorized": false,
+  "status": "verified",
+  "upstream_image_parity": false,
+  "version": "2.12.2-pam.ac6ffec0f923"
+}
