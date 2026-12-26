@@ -423,6 +423,82 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 	named(observer, "unknown-project", output, false)
 	named(viewer, project, output, true)
 
+	// This set spans two user repositories and an older spec dependency.
+	// A readable spec or input alone must not yield even the first row.
+	verifySet := func(rows []*pfs.CommitInfo) {
+		t.Helper()
+		want := map[string]bool{commit.String(): true, spec.String(): true,
+			client.NewCommit(project, output, "master", commit.Id).String(): true}
+		for _, row := range rows {
+			delete(want, row.GetCommit().String())
+		}
+		if len(want) != 0 {
+			t.Fatal("incomplete mixed commit set or missing upstream alias")
+		}
+	}
+	commitSets := func(c *client.APIClient, allowed bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(c.Ctx(), 10*time.Second)
+		defer cancel()
+		inspect := func(id string, wait, visible bool) {
+			t.Helper()
+			stream, err := c.PfsAPIClient.InspectCommitSet(ctx, &pfs.InspectCommitSetRequest{
+				CommitSet: client.NewCommitSet(id), Wait: wait,
+			})
+			check("start commit set inspection", err)
+			if !visible {
+				row, err := stream.Recv()
+				if row != nil || status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "commit set metadata access denied" {
+					t.Fatalf("expected commit set denial before any row, got %s", status.Code(err))
+				}
+				return
+			}
+			var rows []*pfs.CommitInfo
+			for {
+				row, err := stream.Recv()
+				if err == io.EOF {
+					break
+				}
+				check("receive commit set member", err)
+				rows = append(rows, row)
+			}
+			verifySet(rows)
+		}
+		inspect(commit.Id, false, allowed)
+		if !allowed {
+			// The synthetic output remains unfinished without a worker.
+			// Authorization must precede both the first send and the wait.
+			inspect(commit.Id, true, false)
+		}
+		inspect("", false, false)
+		inspect(uuid.NewWithoutDashes(), false, false)
+		for _, filter := range []*pfs.Project{nil, client.NewProject(project)} {
+			list, err := c.PfsAPIClient.ListCommitSet(ctx, &pfs.ListCommitSetRequest{Project: filter})
+			check("list commit sets", err)
+			found := false
+			for {
+				set, err := list.Recv()
+				if err == io.EOF {
+					break
+				}
+				check("receive commit set", err)
+				if set.GetCommitSet().GetId() == "" || len(set.GetCommits()) == 0 {
+					t.Fatal("empty commit set in inventory")
+				}
+				if set.CommitSet.Id == commit.Id {
+					if !allowed || found {
+						t.Fatal("unexpected mixed commit set")
+					}
+					verifySet(set.Commits)
+					found = true
+				}
+			}
+			if allowed != found {
+				t.Fatal("commit set inventory disagrees with inspection")
+			}
+		}
+	}
+
 	// The public spec metadata paths must agree with the pipeline output
 	// policy. Check the first row itself, never just a final stream status.
 	specResult := func(ci *pfs.CommitInfo, err error, allowed bool) {
@@ -492,6 +568,18 @@ func checkRestrictedPPS(t *testing.T, root, observer, viewer *client.APIClient, 
 		check("start spec subscription", err)
 		ci, err = sub.Recv()
 		specResult(ci, err, allowed)
+		commitSets(c, false)
+		if c == viewer {
+			commitSets(root, true)
+			// Explicit read access to both repos suffices without a project role.
+			for _, repo := range []string{input, output} {
+				check("grant mixed read control", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, auth.RobotPrefix+"pipeline-observer", []string{auth.RepoFileReaderRole}))
+			}
+			commitSets(observer, true)
+			for _, repo := range []string{input, output} {
+				check("withdraw mixed read control", root.ModifyRepoRoleBinding(root.Ctx(), project, repo, auth.RobotPrefix+"pipeline-observer", nil))
+			}
+		}
 	}
 	specAccess(viewer, specRepo, true)
 	specAccess(observer, client.NewSystemRepo(project, "unknown-pipeline", pfs.SpecRepoType), false)
