@@ -161,8 +161,14 @@ def check(runtime, project, profile=None):
              "connector_mismatch")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default diagnostic can expose credentials typed by mistake.
+        super().error("Invalid preflight arguments. See --help.")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", required=True, type=Path)
     parser.add_argument("--project", required=True)
     parser.add_argument("--profile", type=Path, help="Private JSON file with pinned identity and scopes")

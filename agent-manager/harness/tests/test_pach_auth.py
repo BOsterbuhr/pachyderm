@@ -111,6 +111,16 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(result["status"], "blocked")
         return result
 
+    def test_invalid_arguments_never_echo_unknown_flags_or_values(self):
+        for extra in (["--sentinel-flag", "sentinel-value"], ["--sentinel-flag=sentinel-value"],
+                      ["sentinel-value"], ["--help=sentinel-value"]):
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(output), self.assertRaises(SystemExit) as exc:
+                pach_auth.main(["--runtime", str(self.root), "--project", OWN, *extra])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("sentinel", output.getvalue())
+            self.assertFalse(self.commands)
+
     def test_default_refuses_disabled_and_anonymous_without_sending_credentials(self):
         for response, reason in (
             (error(b"error: the auth service is not activated\n"), "auth_inactive"),
