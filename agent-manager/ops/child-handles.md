@@ -81,3 +81,22 @@ changed readbacks and missing storage. They perform no native operations.
 ```sh
 python3 -B -S -W error -m unittest tests.test_child_handles
 ```
+
+## Check the two native workspaces
+
+Use only the prepared [dedicated pilot](native-auth.md), the trusted workstation and working IPv4 gRPC and S3 forwards. Confirm deployment, context, namespace and release. Run from the standalone root. The command creates one fresh synthetic project, keeps both finished reports and leaves a private reconciliation directory.
+
+```sh
+umask 077
+export RUNTIME="$PWD/.runtime"
+cd harness
+PROJECT="pam-tree-$(python3 -B -S -c 'import secrets; print(secrets.token_hex(5))')"
+printf '%s\n' "$PROJECT"
+python3 -B -S -m pach_harness.child_probe --native --runtime "$RUNTIME" --project "$PROJECT"
+```
+
+The [first native run](../evidence/child-handles.json) used four temporary robots. The project writer handled setup. The parent could read both child reports. Each child had write access to its own repository only. The trusted host used these credentials on behalf of the actors. No model or worker received them.
+
+Both children published exactly one file. The manager reopened its ledger between reports, refused a request one byte over the shared limit and accepted the exact 103-byte total. The same handles survived an exact retry. PFS and S3 each returned four valid owner or parent reads, denied both sibling reads and denied four previously valid reads after the grants were removed. All four sessions were then revoked.
+
+The project retains native metadata. The role checks require the installed 2.12.2 permission sets, including the pipeline-reader administration permissions of repoReader. The test makes no assertion about hiding repository names. If any check fails, hold the case. Inspect the private admission, commit checkpoints and bindings in this project. Remove only residual grants and sessions for these test identities. Never repeat a pending write.

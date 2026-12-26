@@ -1,0 +1,37 @@
+{
+  "after_removal_denials_per_interface": 4,
+  "budget_bytes": 103,
+  "charged_bytes": 103,
+  "distinct_principals": 4,
+  "interfaces": [
+    "PFS",
+    "S3"
+  ],
+  "over_budget_denied_after_reopen": true,
+  "owner_and_parent_reads_per_interface": 4,
+  "project": "pam-tree-bf2625aba5",
+  "reports": [
+    {
+      "commit": "ff787312c9f5413a866a8774b5d96edb",
+      "owner": "a4",
+      "path": "/report.md",
+      "repo": "evidence-a4",
+      "sha256": "903be8512374a996d0042e378e5c13bed460a6c5fcde3e568439f766b5609cf8",
+      "size": 57
+    },
+    {
+      "commit": "94a5d14ee89f4985879561d6e2f2ae27",
+      "owner": "a6",
+      "path": "/report.md",
+      "repo": "evidence-a6",
+      "sha256": "610f540eb53cf659ea08037cdacbad962b4eebd8bd3bcce88b522b1a61a3f1f3",
+      "size": 46
+    }
+  ],
+  "schema": 1,
+  "sibling_denials_per_interface": 2,
+  "sibling_handle_denials": 2,
+  "status": "verified",
+  "target_effect": "unknown",
+  "temporary_sessions_revoked": true
+}
