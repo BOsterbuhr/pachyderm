@@ -62,6 +62,7 @@ export default defineConfig({
 
       '/api': 'http://localhost:80',
       '/auth': 'http://localhost:3000',
+      '/agent-manager': 'http://localhost:3000',
       '/encode': 'http://localhost:3000',
       '/proxyForward': 'http://localhost:3000',
     },

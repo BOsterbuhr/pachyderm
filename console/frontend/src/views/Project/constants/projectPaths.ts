@@ -1,6 +1,7 @@
 /* eslint-disable no-useless-escape */
 /* eslint-disable prettier/prettier */
 export const PROJECT_PATH = '/project/:projectId';
+export const PROJECT_AGENT_REVIEW_PATH = '/project/:projectId/agent-review';
 export const PROJECT_REPOS_PATH = '/project/:projectId/repos/:tabId?';
 export const PROJECT_PIPELINES_PATH = '/project/:projectId/pipelines/:tabId?';
 export const PROJECT_JOBS_PATH = '/project/:projectId/jobs/:tabId?';
@@ -62,6 +63,7 @@ export const PROJECT_SIDENAV_PATHS = [
   PROJECT_JOB_LOGS_VIEWER_JOB_PATH,
   PROJECT_JOB_LOGS_VIEWER_DATUM_PATH,
   PROJECT_PATH,
+  PROJECT_AGENT_REVIEW_PATH,
   PROJECT_REPOS_PATH,
   PROJECT_PIPELINES_PATH,
   PROJECT_JOBS_PATH,

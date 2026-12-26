@@ -34,6 +34,27 @@ describe('project sidenav', () => {
   afterAll(() => server.close());
 
   describe('Project sidenav', () => {
+    it('shows the project review link only when explicitly enabled', async () => {
+      const config = window.pachDashConfig;
+      try {
+        window.pachDashConfig = {REACT_APP_RUNTIME_ISSUER_URI: ''};
+        const {rerender} = render(<ProjectSideNav />);
+        expect(
+          await screen.findByRole('link', {name: /repositories/i}),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByRole('link', {name: /agent review/i}),
+        ).not.toBeInTheDocument();
+        window.pachDashConfig.REACT_APP_RUNTIME_AGENT_REVIEW = 'true';
+        rerender(<ProjectSideNav />);
+        expect(
+          await screen.findByRole('link', {name: /agent review/i}),
+        ).toHaveAttribute('href', '/project/default/agent-review');
+      } finally {
+        window.pachDashConfig = config;
+      }
+    });
+
     it('create repo modal should error if the repo already exists', async () => {
       render(<ProjectSideNav />);
 

@@ -8,6 +8,7 @@ import {
   PROJECT_JOBS_PATH,
   PROJECT_RUNS_JOB_PATH,
   PROJECT_PATH,
+  PROJECT_AGENT_REVIEW_PATH,
   PROJECT_REPOS_PATH,
   PROJECT_PIPELINES_PATH,
   LINEAGE_FILE_BROWSER_PATH,
@@ -68,6 +69,9 @@ export const projectConfigRoute = generateRouteFn(PROJECT_CONFIG_PATH);
 
 export const lineageRoute = generateRouteFn(LINEAGE_PATH);
 export const projectRoute = generateRouteFn(PROJECT_PATH);
+export const projectAgentReviewRoute = generateRouteFn(
+  PROJECT_AGENT_REVIEW_PATH,
+);
 export const projectJobsRoute = generateRouteFn(PROJECT_JOBS_PATH);
 export const projectReposRoute = generateRouteFn(PROJECT_REPOS_PATH);
 export const projectPipelinesRoute = generateRouteFn(PROJECT_PIPELINES_PATH);

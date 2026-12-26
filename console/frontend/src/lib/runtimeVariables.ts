@@ -59,3 +59,8 @@ export const getRefetchInterval = () => {
 
   return refetchInterval;
 };
+
+export const getAgentReviewEnabled = () =>
+  (window.pachDashConfig
+    ? window.pachDashConfig.REACT_APP_RUNTIME_AGENT_REVIEW
+    : process.env.REACT_APP_RUNTIME_AGENT_REVIEW) === 'true';

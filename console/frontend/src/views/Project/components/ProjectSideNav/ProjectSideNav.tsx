@@ -8,8 +8,10 @@ import {
   useAuthorize,
 } from '@dash-frontend/hooks/useAuthorize';
 import useUrlState from '@dash-frontend/hooks/useUrlState';
+import {getAgentReviewEnabled} from '@dash-frontend/lib/runtimeVariables';
 import {
   projectReposRoute,
+  projectAgentReviewRoute,
   projectPipelinesRoute,
   lineageRoute,
   projectJobsRoute,
@@ -23,6 +25,7 @@ import {
   RepoSVG,
   PipelineSVG,
   JobsSVG,
+  NavigationHistorySVG,
   AddCircleSVG,
   useModal,
   UserSettingsSVG,
@@ -166,6 +169,16 @@ const ProjectSideNav: React.FC = () => {
           >
             Repositories
           </SideNav.SideNavItem>
+          {getAgentReviewEnabled() && (
+            <SideNav.SideNavItem
+              IconSVG={NavigationHistorySVG}
+              to={projectAgentReviewRoute({projectId}, false)}
+              tooltipContent="Agent Review"
+              showIconWhenExpanded
+            >
+              Agent Review
+            </SideNav.SideNavItem>
+          )}
         </SideNav.SideNavList>
         {createRepoModalOpen && (
           <CreateRepoModal

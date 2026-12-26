@@ -5,6 +5,7 @@ import {Route, Redirect} from 'react-router';
 import BrandedTitle from '@dash-frontend/components/BrandedTitle';
 import {useEnterpriseActive} from '@dash-frontend/hooks/useEnterpriseActive';
 import useUrlState from '@dash-frontend/hooks/useUrlState';
+import {getAgentReviewEnabled} from '@dash-frontend/lib/runtimeVariables';
 import {projectReposRoute} from '@dash-frontend/views/Project/utils/routes';
 import {useNotificationBanner} from '@pachyderm/components';
 
@@ -12,6 +13,7 @@ import {JobDatumViewer, PipelineDatumViewer} from '../DatumViewer';
 import FileBrowser from '../FileBrowser';
 import FileUpload from '../FileUpload';
 
+import AgentReview from './components/AgentReview';
 import DAG from './components/DAG';
 import JobSetList from './components/JobSetList';
 import PipelineList from './components/PipelineList';
@@ -20,6 +22,7 @@ import ProjectSideNav from './components/ProjectSideNav';
 import RepoList from './components/RepoList';
 import {
   PROJECT_PATH,
+  PROJECT_AGENT_REVIEW_PATH,
   PROJECT_CONFIG_PATH,
   PROJECT_JOBS_PATH,
   PROJECT_REPOS_PATH,
@@ -65,6 +68,13 @@ const Project: React.FC = () => {
         </Route>
         <Route path={PROJECT_SIDENAV_PATHS} exact>
           <ProjectSideNav />
+        </Route>
+        <Route path={PROJECT_AGENT_REVIEW_PATH} exact>
+          {getAgentReviewEnabled() ? (
+            <AgentReview key={projectId} projectId={projectId} />
+          ) : (
+            <Redirect to={projectReposRoute({projectId}, false)} />
+          )}
         </Route>
         <Route path={PROJECT_PATH} exact>
           <Redirect
