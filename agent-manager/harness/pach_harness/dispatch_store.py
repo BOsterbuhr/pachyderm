@@ -1,4 +1,4 @@
-"""Tenant-scoped dispatch identity and worker reservations for the local pilot."""
+"""Tenant-scoped reservations and transactional outbox for the local pilot."""
 
 import os
 import re
@@ -64,10 +64,36 @@ def _initialize(db):
         _append_only(db, "dispatches", "bound")
         _append_only(db, "reservations", "reserved")
         db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
-        db.execute("PRAGMA user_version = 1")
-    elif (app != _APPLICATION_ID or version != 1
+        version = 1
+    elif (app != _APPLICATION_ID or version not in (1, 2)
           or not {"dispatches", "reservations", "dispatch_events"} <= tables):
         raise ValueError("Incompatible dispatch database")
+
+    # Version 1 already has the stable worker receipts. Keep them through the upgrade.
+    if version == 1:
+        db.execute("""CREATE TABLE dispatch_outbox (
+            tenant TEXT NOT NULL, dispatch_id TEXT NOT NULL, delivery_id TEXT NOT NULL UNIQUE,
+            PRIMARY KEY (tenant, dispatch_id),
+            FOREIGN KEY (tenant, dispatch_id) REFERENCES reservations (tenant, dispatch_id))""")
+        db.execute("""CREATE TABLE dispatch_claims (
+            tenant TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+            PRIMARY KEY (tenant, dispatch_id),
+            FOREIGN KEY (tenant, dispatch_id) REFERENCES dispatch_outbox (tenant, dispatch_id))""")
+        _append_only(db, "dispatch_outbox", "released")
+        _append_only(db, "dispatch_claims", "claimed")
+        db.execute("PRAGMA user_version = 2")
+    elif not {"dispatch_outbox", "dispatch_claims"} <= tables:
+        raise ValueError("Incomplete dispatch database")
+
+    # Reject a partial upgrade that would permit unrecorded or mutable grants.
+    triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    for table in ("dispatches", "reservations", "dispatch_outbox", "dispatch_claims",
+                  "dispatch_events"):
+        required = {f"{table}_no_UPDATE", f"{table}_no_DELETE"}
+        if table != "dispatch_events":
+            required.add(f"{table}_audit")
+        if not required <= triggers:
+            raise ValueError("Incomplete dispatch audit schema")
 
 
 class DispatchStore:
@@ -108,8 +134,11 @@ class DispatchStore:
 
     def _lookup(self, b):
         row = self._db.execute("""
-            SELECT d.*, r.reservation_id FROM dispatches d
+            SELECT d.*, r.reservation_id, o.delivery_id, c.dispatch_id IS NOT NULL AS claimed
+            FROM dispatches d
             LEFT JOIN reservations r USING (tenant, dispatch_id)
+            LEFT JOIN dispatch_outbox o USING (tenant, dispatch_id)
+            LEFT JOIN dispatch_claims c USING (tenant, dispatch_id)
             WHERE d.tenant=:tenant AND d.dispatch_id=:dispatch_id""", b).fetchone()
         if row is None or any(row[k] != b[k] for k in _FIELDS):
             raise ValueError("Unrecognized dispatch binding")
@@ -138,10 +167,52 @@ class DispatchStore:
                                  (b["tenant"], b["dispatch_id"], reservation))
         return dict(b, reservation_id=reservation)
 
+    def release(self, binding: dict, receipt: dict) -> dict:
+        """Enqueue once after the manager verifies PPS provenance and reads the receipt."""
+        b = _binding(binding)
+        if type(receipt) is not dict:
+            raise ValueError("Expected a reservation receipt")
+        supplied = receipt.copy()
+        reservation = supplied.pop("reservation_id", None)
+        if type(reservation) is not str or _binding(supplied) != b:
+            raise ValueError("Invalid reservation receipt")
+        with self._write():
+            row = self._lookup(b)
+            if row["reservation_id"] != reservation:
+                raise ValueError("Unrecognized reservation")
+            delivery = row["delivery_id"]
+            if delivery is None:
+                delivery = uuid4().hex
+                result = self._db.execute("INSERT INTO dispatch_outbox VALUES (?, ?, ?)",
+                                          (b["tenant"], b["dispatch_id"], delivery))
+                if result.rowcount != 1:
+                    raise ValueError("Dispatch was not released")
+        return {"state": "released", "delivery_id": delivery}
+
+    def claim(self, binding: dict) -> dict:
+        """Grant a delivery once. A lost reply requires reconciliation, never a new grant."""
+        b = _binding(binding)
+        with self._write():
+            row = self._lookup(b)
+            if row["delivery_id"] is None:
+                raise ValueError("Dispatch has not been released")
+            granted = not row["claimed"]
+            if granted:
+                result = self._db.execute("INSERT INTO dispatch_claims VALUES (?, ?)",
+                                          (b["tenant"], b["dispatch_id"]))
+                if result.rowcount != 1:
+                    raise ValueError("Delivery claim was not recorded")
+        return {"delivery_id": row["delivery_id"], "claimed": granted}
+
     def inspect(self, binding: dict) -> dict:
         b = _binding(binding)
         with self._lock:
-            reservation = self._lookup(b)["reservation_id"]
-        return {"state": "reserved" if reservation else "bound",
-                "reservations": int(reservation is not None), "deliveries": 0, "claims": 0,
+            row = self._lookup(b)
+        reservation = row["reservation_id"]
+        released = row["delivery_id"] is not None
+        state = "reserved" if reservation else "bound"
+        if released:
+            state = "claimed" if row["claimed"] else "released"
+        return {"state": state, "reservations": int(reservation is not None),
+                "deliveries": int(released), "claims": row["claimed"],
                 "receipt": dict(b, reservation_id=reservation) if reservation else None}

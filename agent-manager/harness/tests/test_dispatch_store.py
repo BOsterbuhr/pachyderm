@@ -122,3 +122,111 @@ class DispatchTests(unittest.TestCase):
             db.execute("PRAGMA user_version=999")
         with self.assertRaises(ValueError):
             DispatchStore(self.path)
+
+    def test_release_requires_exact_registered_receipt(self):
+        self.store.bind(BINDING)
+        with self.assertRaises(ValueError):
+            self.store.release(BINDING, dict(BINDING, reservation_id="1" * 32))
+        receipt = self.store.register(BINDING)
+        for invalid in (None, BINDING, dict(receipt, extra=1), dict(receipt, schema=True),
+                        dict(receipt, schema=1.0), dict(receipt, tenant="other"),
+                        dict(receipt, packet_sha256="a" * 64),
+                        dict(receipt, reservation_id="1" * 32)):
+            with self.subTest(receipt=invalid), self.assertRaises(ValueError):
+                self.store.release(BINDING, invalid)
+        with self.assertRaises(ValueError):
+            self.store.claim(BINDING)
+        self.assertEqual(self.audit(), ["bound", "reserved"])
+        self.assertEqual(self.store.inspect(BINDING)["deliveries"], 0)
+
+    def test_racing_release_and_claim_have_one_winner(self):
+        self.store.bind(BINDING)
+        receipt = self.store.register(BINDING)
+        deliveries = self.race(lambda store: store.release(BINDING, receipt))
+        self.assertEqual(deliveries, [deliveries[0]] * 4)
+        delivery = deliveries[0]["delivery_id"]
+        self.assertRegex(delivery, "^[a-f0-9]{32}$")
+        self.assertEqual(deliveries[0], {"state": "released", "delivery_id": delivery})
+        self.assertEqual(self.store.inspect(BINDING), {
+            "state": "released", "reservations": 1, "deliveries": 1, "claims": 0,
+            "receipt": receipt})
+        claims = self.race(lambda store: store.claim(BINDING))
+        self.assertEqual(claims.count({"delivery_id": delivery, "claimed": True}), 1)
+        self.assertEqual(claims.count({"delivery_id": delivery, "claimed": False}), 3)
+        self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
+
+    def test_lost_replies_across_restart_never_regrant(self):
+        self.store.bind(BINDING)
+        receipt = self.store.register(BINDING)
+        delivery = self.store.release(BINDING, receipt)
+        self.store.close()
+        with closing(DispatchStore(self.path)) as broker:
+            self.assertEqual(broker.release(BINDING, receipt), delivery)
+            broker.claim(BINDING)  # No acknowledgment of any external work.
+        with closing(DispatchStore(self.path)) as restarted:
+            restarted.bind(BINDING)
+            self.assertEqual(restarted.register(BINDING), receipt)
+            self.assertEqual(restarted.release(BINDING, receipt), delivery)
+            self.assertEqual(restarted.claim(BINDING),
+                             {"delivery_id": delivery["delivery_id"], "claimed": False})
+            self.assertEqual(restarted.inspect(BINDING), {
+                "state": "claimed", "reservations": 1, "deliveries": 1, "claims": 1,
+                "receipt": receipt})
+        self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
+
+    def test_tenant_isolation_in_outbox(self):
+        other = dict(BINDING, tenant="other", project="other")
+        self.store.bind(BINDING)
+        self.store.bind(other)
+        receipt = self.store.register(BINDING)
+        self.store.register(other)
+        self.store.release(BINDING, receipt)
+        with self.assertRaises(ValueError):
+            self.store.release(other, dict(receipt, tenant="other", project="other"))
+        with self.assertRaises(ValueError):
+            self.store.claim(other)
+        self.assertEqual(self.store.inspect(other)["state"], "reserved")
+        self.assertTrue(self.store.claim(BINDING)["claimed"])
+
+    def test_delivery_and_claim_each_roll_back_with_their_event(self):
+        self.store.bind(BINDING)
+        receipt = self.store.register(BINDING)
+        for operation, state in ((lambda: self.store.release(BINDING, receipt), "reserved"),
+                                 (lambda: self.store.claim(BINDING), "released")):
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute("""CREATE TRIGGER refuse_event BEFORE INSERT ON dispatch_events
+                              BEGIN SELECT RAISE(ABORT, 'event failed'); END""")
+                with self.assertRaises(ValueError):
+                    operation()
+                db.execute("DROP TRIGGER refuse_event")
+            self.assertEqual(self.store.inspect(BINDING)["state"], state)
+            self.assertEqual(self.audit()[-1], state)
+            operation()
+        self.assertEqual(self.audit(), ["bound", "reserved", "released", "claimed"])
+
+    def test_upgrade_preserves_version_one_receipts(self):
+        self.store.bind(BINDING)
+        receipt = self.store.register(BINDING)
+        self.store.close()
+        # Recreate the version-one schema in this private test database.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE dispatch_claims")
+            db.execute("DROP TABLE dispatch_outbox")
+            db.execute("PRAGMA user_version=1")
+        with closing(DispatchStore(self.path)) as upgraded:
+            self.assertEqual(upgraded.register(BINDING), receipt)
+            self.assertEqual(upgraded.release(BINDING, receipt)["state"], "released")
+        self.assertEqual(self.audit(), ["bound", "reserved", "released"])
+
+    def test_missing_or_skipped_claim_cannot_authorize_work(self):
+        self.store.bind(BINDING)
+        self.store.release(BINDING, self.store.register(BINDING))
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("""CREATE TRIGGER skip_claim BEFORE INSERT ON dispatch_claims
+                          BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.store.claim(BINDING)
+            self.assertEqual(self.store.inspect(BINDING)["claims"], 0)
+            db.execute("DROP TRIGGER dispatch_claims_audit")
+        with self.assertRaises(ValueError):
+            DispatchStore(self.path)
