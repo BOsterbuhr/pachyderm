@@ -1,0 +1,167 @@
+{
+  "host_resume": {
+    "binding": {
+      "attempt_id": "0ba0528b985b4fa695fc56b3de8d3b0f",
+      "dispatch_id": "d6d8928a859240ff9c6bc4ed9b6033ee",
+      "input_commit": "ff4c7fb8b9104465824ee978e9fc1417",
+      "packet_sha256": "2a6f188f9c6a3c760a1bc671bbcd1d9e3cab584c04685696185c27ea8e159963",
+      "project": "pam-d-336da8d4ef",
+      "schema": 1,
+      "spec_commit": "dac62325e9e3481e8059ccd643fe32ad",
+      "tenant": "synthetic"
+    },
+    "proof": {
+      "commit": "ff4c7fb8b9104465824ee978e9fc1417",
+      "data_processed": 1,
+      "data_total": 1,
+      "delivery_id": "19d4dd8aab4f4b36abdebcb19d2b3f26",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "input_path": "/task.json",
+      "job": "ff4c7fb8b9104465824ee978e9fc1417",
+      "output": {
+        "attempt_id": "0ba0528b985b4fa695fc56b3de8d3b0f",
+        "dispatch_id": "d6d8928a859240ff9c6bc4ed9b6033ee",
+        "input_commit": "ff4c7fb8b9104465824ee978e9fc1417",
+        "packet_sha256": "2a6f188f9c6a3c760a1bc671bbcd1d9e3cab584c04685696185c27ea8e159963",
+        "project": "pam-d-336da8d4ef",
+        "reservation_id": "582e8fa2c57340a48edb55c993eb0e28",
+        "schema": 1,
+        "spec_commit": "dac62325e9e3481e8059ccd643fe32ad",
+        "tenant": "synthetic"
+      },
+      "output_commit": "ff4c7fb8b9104465824ee978e9fc1417",
+      "output_path": "/receipt.json",
+      "pipeline": "review-notes",
+      "pipeline_version": 1,
+      "project": "pam-d-336da8d4ef",
+      "repo": "tasks",
+      "sha256": "09b4d2a8a6cdef18f57834c0967cf8dbc8a98532f5320f064728ef680660624d",
+      "spec_commit": "dac62325e9e3481e8059ccd643fe32ad"
+    },
+    "readback": {
+      "claims": 1,
+      "deliveries": 1,
+      "execution": {
+        "deleted": true,
+        "delivery_id": "19d4dd8aab4f4b36abdebcb19d2b3f26",
+        "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+        "result": {
+          "decision": "HOLD",
+          "shortfall_m": 100
+        },
+        "sandbox_id": "3831433a-805d-485c-8ed7-bc9c89306bfe"
+      },
+      "receipt": {
+        "attempt_id": "0ba0528b985b4fa695fc56b3de8d3b0f",
+        "dispatch_id": "d6d8928a859240ff9c6bc4ed9b6033ee",
+        "input_commit": "ff4c7fb8b9104465824ee978e9fc1417",
+        "packet_sha256": "2a6f188f9c6a3c760a1bc671bbcd1d9e3cab584c04685696185c27ea8e159963",
+        "project": "pam-d-336da8d4ef",
+        "reservation_id": "582e8fa2c57340a48edb55c993eb0e28",
+        "schema": 1,
+        "spec_commit": "dac62325e9e3481e8059ccd643fe32ad",
+        "tenant": "synthetic"
+      },
+      "reservations": 1,
+      "state": "completed"
+    }
+  },
+  "pod_replacement": {
+    "binding": {
+      "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
+      "dispatch_id": "6214ad65d5144eb3850cccd576bf1da4",
+      "input_commit": "325d438b65a14fbb921e48884e30a7ea",
+      "packet_sha256": "2a99392d815cc649a98ad614c540a124061bc8828aed46276c2dddb378a76176",
+      "project": "pam-d-81ee394d61",
+      "schema": 1,
+      "spec_commit": "6eb1cbc99fef4e88ad733ce23a11c91f",
+      "tenant": "synthetic"
+    },
+    "pending": {
+      "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
+      "claims": 1,
+      "deliveries": 1,
+      "dispatch_id": "6214ad65d5144eb3850cccd576bf1da4",
+      "guidance": "hold",
+      "outcome": "unknown",
+      "project": "pam-d-81ee394d61",
+      "reservations": 1,
+      "sandbox_deleted": null,
+      "state": "claimed",
+      "tenant": "synthetic"
+    },
+    "pod_uid_sha256": [
+      "817a509330900e36d000d0881536919c37c7419be6ef782e1d47e0a394d18751",
+      "c004e687dab8d862ee2c90378a3de02d0604c7fe84ff5a640ad952c6266a6001",
+      "c3e3e0a40dfd459107b1b0ebd14c23dc1e5d764c43c7689a39f3985997bdcb72"
+    ],
+    "proof": {
+      "commit": "325d438b65a14fbb921e48884e30a7ea",
+      "data_processed": 1,
+      "data_total": 1,
+      "delivery_id": "7116040c3feb44e8bc520294d58e0a5d",
+      "image": "docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+      "input_path": "/task.json",
+      "job": "325d438b65a14fbb921e48884e30a7ea",
+      "output": {
+        "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
+        "dispatch_id": "6214ad65d5144eb3850cccd576bf1da4",
+        "input_commit": "325d438b65a14fbb921e48884e30a7ea",
+        "packet_sha256": "2a99392d815cc649a98ad614c540a124061bc8828aed46276c2dddb378a76176",
+        "project": "pam-d-81ee394d61",
+        "reservation_id": "3c7f9653f83d440691b11a7795ccb4da",
+        "schema": 1,
+        "spec_commit": "6eb1cbc99fef4e88ad733ce23a11c91f",
+        "tenant": "synthetic"
+      },
+      "output_commit": "325d438b65a14fbb921e48884e30a7ea",
+      "output_path": "/receipt.json",
+      "pipeline": "review-notes",
+      "pipeline_version": 1,
+      "project": "pam-d-81ee394d61",
+      "repo": "tasks",
+      "sha256": "599fd4fd12a95729229cbcaa8b5edd9e55ce4cd6af314317e148a3ec3bedfb6a",
+      "spec_commit": "6eb1cbc99fef4e88ad733ce23a11c91f"
+    },
+    "readback": {
+      "claims": 1,
+      "deliveries": 1,
+      "execution": {
+        "deleted": true,
+        "delivery_id": "7116040c3feb44e8bc520294d58e0a5d",
+        "policy_sha256": "d6e903e9ac56adab8a467122f18a5b95ad3ed2682893c8d512e865cf0a37ea34",
+        "result": {
+          "decision": "HOLD",
+          "shortfall_m": 100
+        },
+        "sandbox_id": "ecae3a31-a3bf-48cd-858b-57a8c28ca1cd"
+      },
+      "receipt": {
+        "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
+        "dispatch_id": "6214ad65d5144eb3850cccd576bf1da4",
+        "input_commit": "325d438b65a14fbb921e48884e30a7ea",
+        "packet_sha256": "2a99392d815cc649a98ad614c540a124061bc8828aed46276c2dddb378a76176",
+        "project": "pam-d-81ee394d61",
+        "reservation_id": "3c7f9653f83d440691b11a7795ccb4da",
+        "schema": 1,
+        "spec_commit": "6eb1cbc99fef4e88ad733ce23a11c91f",
+        "tenant": "synthetic"
+      },
+      "reservations": 1,
+      "state": "completed"
+    },
+    "review": {
+      "attempt_id": "d3f75346d1f34c8b92b43012063a0f0e",
+      "claims": 1,
+      "deliveries": 1,
+      "dispatch_id": "6214ad65d5144eb3850cccd576bf1da4",
+      "guidance": "review",
+      "outcome": "recorded",
+      "project": "pam-d-81ee394d61",
+      "reservations": 1,
+      "sandbox_deleted": true,
+      "state": "completed",
+      "tenant": "synthetic"
+    }
+  }
+}
