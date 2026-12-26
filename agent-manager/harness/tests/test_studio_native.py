@@ -46,6 +46,21 @@ class NativeTests(unittest.TestCase):
             run.side_effect = subprocess.TimeoutExpired("private", 20)
             self.assertFalse(self.native.permitted(OWNER))
 
+    def test_repo_access_needs_exact_subject_role_and_project(self):
+        with patch("subprocess.run") as run:
+            self.assertFalse(self.native.repo_permitted(OWNER, "other"))
+            self.assertFalse(self.native.repo_permitted("user:peer@pam.local", "agent-inputs"))
+            run.assert_not_called()
+            run.return_value.stdout = f"{OWNER}: [repoWriter]\n".encode()
+            self.assertTrue(self.native.repo_permitted(OWNER, "agent-inputs"))
+            self.assertEqual(run.call_args.args[0][2:],
+                             ["auth", "get", "repo", "agent-inputs", "--project", "pam-agents"])
+            self.assertFalse(self.native.repo_permitted(OWNER, "agent-reports"))
+            run.return_value.stdout = f"{OWNER}: [repoReader]\n".encode()
+            self.assertTrue(self.native.repo_permitted(OWNER, "agent-reports"))
+            run.return_value.stdout = b"robot:publisher: [repoReader]"
+            self.assertFalse(self.native.repo_permitted(OWNER, "agent-reports"))
+
     def test_read_resolves_head_once_and_links_exact_commit(self):
         commit = ref("agent-inputs", RUN)
         with patch.object(self.native, "_call", side_effect=[

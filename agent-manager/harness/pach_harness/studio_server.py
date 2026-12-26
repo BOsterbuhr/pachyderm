@@ -107,6 +107,8 @@ class Studio:
                     time.sleep(0.1)
                     state = store.status(rid)
                 deadline += time.monotonic() - start
+                if state == "running" and enforce:
+                    require_access()
             if state not in ("running", "publishing"):
                 raise Cancelled()
             if enforce and not publishing and time.monotonic() >= deadline:
@@ -115,6 +117,10 @@ class Studio:
         def emit(actor, kind, message, data=None):
             while True:
                 check()
+                if kind == "start" and "read" in d["tools"]:
+                    # A specialist and the main model receive separate requests.
+                    require_access()
+                    check()
                 if store.emit(rid, actor, kind, message, data):
                     return
 
@@ -129,6 +135,12 @@ class Studio:
         def require_access():
             if owner != OWNER or not native.permitted(owner):
                 raise StudioError("Project access could not be verified. Check the agent publisher and project grant.")
+
+            repos = {d["repo"]} if "read" in d["tools"] else set()
+            if "publish" in d["tools"]:
+                repos.update(("agent-reports", "agent-review"))
+            if any(not native.repo_permitted(owner, repo) for repo in sorted(repos)):
+                raise StudioError("Repository access could not be verified. Check the project grants.")
 
         try:
             try:
@@ -153,7 +165,6 @@ class Studio:
                     finish("publishing")
                     publishing = True
                     require_access()
-
                     native.publish(rid, output, emit)
                 finish("completed")
             except (StudioError, NativeError, studio_model.ModelError) as error:

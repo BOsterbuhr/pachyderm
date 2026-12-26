@@ -51,7 +51,7 @@ class StudioNative:
 
     def _call(self, *args, data=b""):
         cmd = [str(self._cli), "--no-color", *args]
-        if args[:2] != ("auth", "get"):
+        if args[:3] != ("auth", "get", "project"):
             cmd.extend(["--project", _PROJECT])
         try:
             with TemporaryDirectory() as home:
@@ -70,14 +70,21 @@ class StudioNative:
         _check(type(obj) is dict)
         return obj
 
-    def permitted(self, owner: str) -> bool:
+    def _grant(self, owner, kind, name, role):
         if owner != _OWNER:
             return False
         try:
-            lines = self._call("auth", "get", "project", _PROJECT).decode().splitlines()
+            lines = self._call("auth", "get", kind, name).decode().splitlines()
         except (NativeError, UnicodeError):
             return False
-        return [line for line in lines if line.startswith(owner + ":")] == [owner + ": [projectViewer]"]
+        return [line for line in lines if line.startswith(owner + ":")] == [f"{owner}: [{role}]"]
+
+    def permitted(self, owner: str) -> bool:
+        return self._grant(owner, "project", _PROJECT, "projectViewer")
+
+    def repo_permitted(self, owner: str, repo: str) -> bool:
+        role = {"agent-inputs": "repoWriter", _REPORTS: "repoReader", _PIPELINE: "repoReader"}.get(repo)
+        return bool(role) and self._grant(owner, "repo", repo, role)
 
     def _finished(self, repo, commit):
         info = self._info("wait", "commit", f"{repo}@{commit}")

@@ -27,6 +27,7 @@ class StudioServerTests(unittest.TestCase):
         self.enterContext(patch.object(server.studio_model, "_POLL", 0))
         self.native = Mock(spec=StudioNative)
         self.native.permitted.return_value = True
+        self.native.repo_permitted.return_value = True
         self.native.read.return_value = "A synthetic brief."
         directory = self.enterContext(TemporaryDirectory())
         self.store = self.enterContext(closing(StudioStore(Path(directory) / "studio.db")))
@@ -94,13 +95,23 @@ class StudioServerTests(unittest.TestCase):
 
     def test_role_revoked_during_generation_blocks_publication(self):
         route = self.queue(approval=False)
-        self.native.permitted.side_effect = [True, False]
+        self.native.permitted.side_effect = [True, True, True, False]
         self.studio.execute(self.store.take())
         run = self.request(route)
         self.assertTrue(run["output"])
         self.assertEqual(run["status"], "failed")
         self.assertIn("access", run["error"])
         self.native.publish.assert_not_called()
+
+    def test_repo_revocation_prevents_read_and_model_dispatch(self):
+        for after_read in (False, True):
+            route = self.queue(tools=["read"], approval=False)
+            self.native.repo_permitted.side_effect = [True, False] if after_read else [False]
+            with patch.object(server.studio_model, "_demo") as provider:
+                self.studio.execute(self.store.take())
+                provider.assert_not_called()
+            self.assertEqual(self.native.read.call_count, int(after_read))
+            self.assertEqual(self.request(route)["status"], "failed")
 
     def test_pause_and_changed_grant_just_before_publication(self):
         route = self.queue(approval=False)
