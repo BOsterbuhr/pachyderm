@@ -1,0 +1,89 @@
+{
+  "backend": "local",
+  "chunk_files": 170,
+  "deployment": "2.12.2",
+  "missing_chunks_rejected": true,
+  "network": "none",
+  "original_commits": [
+    {
+      "commit": "f5ec408e332b470cb32ffe5e5946b597",
+      "digest": "33ac56539fa73abc3dbca45a095ebd91e910da5079da569d0fed7d6b859b9373",
+      "path": "/report.md",
+      "project": "pam-tree-59958b9891",
+      "repo": "evidence-a4",
+      "size": 74
+    },
+    {
+      "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+      "digest": "9fd6acc025df9a5ca7f6c4555d7076aa1a4176e3b2c5b9f12f5c986568854610",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "review-notes",
+      "size": 252
+    },
+    {
+      "commit": "b134bd947bfc4bb0913f0cbbac825e17",
+      "digest": "9fd6acc025df9a5ca7f6c4555d7076aa1a4176e3b2c5b9f12f5c986568854610",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "tasks",
+      "size": 252
+    },
+    {
+      "commit": "00b656f2385148d0b7bedeb7f9ca2f58",
+      "digest": "66ba983afe214b403e93dfba0e590a98feec8e80e46548f2afb1877211d63dca",
+      "path": "/report.md",
+      "project": "pam-tree-59958b9891",
+      "repo": "evidence-a6",
+      "size": 78
+    },
+    {
+      "commit": "3d2bb7936a7142229246565bedf2f8e8",
+      "digest": "4b63f06e89ebd410e4be03e09a9c7c7b6c0216d9d0cb2c26f21f208888e820fe",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "review-notes",
+      "size": 252
+    },
+    {
+      "commit": "3d2bb7936a7142229246565bedf2f8e8",
+      "digest": "4b63f06e89ebd410e4be03e09a9c7c7b6c0216d9d0cb2c26f21f208888e820fe",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "tasks",
+      "size": 252
+    },
+    {
+      "commit": "0c7143226cc946019bcdcc42ad9a87fe",
+      "digest": "55e377f6ae130bfb66ef1cf9e1cd84b90b6d9c59d58dfa939c7db4e9233323ee",
+      "path": "/report.md",
+      "project": "pam-tree-59958b9891",
+      "repo": "evidence-a1",
+      "size": 421
+    },
+    {
+      "commit": "2351aec09b504037b89c73a4c35131e5",
+      "digest": "a4a64dcdd84bd0072ece5ac3276519e0bbf15ac5b4c2603432063c046eb6d50d",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "review-notes",
+      "size": 252
+    },
+    {
+      "commit": "2351aec09b504037b89c73a4c35131e5",
+      "digest": "a4a64dcdd84bd0072ece5ac3276519e0bbf15ac5b4c2603432063c046eb6d50d",
+      "path": "/task.json",
+      "project": "pam-tree-59958b9891",
+      "repo": "tasks",
+      "size": 252
+    }
+  ],
+  "postgres_image": "pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5",
+  "reader": "read-only",
+  "schema": 1,
+  "scope": "PFS logical restore, isolated PostgreSQL and local objects",
+  "sessions_restored": false,
+  "source_tree_sha256": "5663dcbb9fec356d12ed88b4047b5bbfe81c26a73a46bff770ca2d5c238291ba",
+  "staging_authorized": false,
+  "status": "verified"
+}
