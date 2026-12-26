@@ -1,4 +1,5 @@
 """Offline native agent DAG checks with an in-memory pachctl. No external services."""
+from base64 import b64decode
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -52,7 +53,7 @@ class Pachctl:
     def __call__(self, cmd, **kwargs):
         args = cmd[2:-2]
         result = self.dispatch(*args, data=kwargs["input"])
-        if self.lost == tuple(args[:2]):
+        if self.lost == tuple(args[:2]) and "--dry-run" not in args:
             raise subprocess.CalledProcessError(1, ["private"], stderr=b"private")
         return subprocess.CompletedProcess(cmd, 0, result)
 
@@ -125,8 +126,12 @@ class Pachctl:
                                   data_total="1", data_processed="1", output_commit=ref(name, cid))
             self.files[key + ":/agents.jsonl"] = bundle
             self.files[key + ":/agent.json"] = lines[i]
+            # Mirror the worker's fourth double-quote field, including the field-order requirement.
+            body = b64decode(lines[i].split(b'"')[3], validate=True)
+            self.files[key + ":/output.txt"] = body
             self.files[key + ":/digest.txt"] = (sha256(lines[i]).hexdigest() + "  agent.json\n" +
-                                               sha256(bundle).hexdigest() + "  agents.jsonl\n").encode()
+                                               sha256(bundle).hexdigest() + "  agents.jsonl\n" +
+                                               sha256(body).hexdigest() + "  output.txt\n").encode()
 
 
 class ChatPPSTests(unittest.TestCase):
@@ -165,9 +170,14 @@ class ChatPPSTests(unittest.TestCase):
             self.assertEqual(spec["reprocessSpec"], "every_job")
             self.assertIn("@sha256:", spec["transform"]["image"])
             self.assertNotIn(b"Synthetic", raw(spec))
+            self.assertIn("base64 -d > output.txt", spec["transform"]["cmd"][-1])
+            self.assertIn("sha256sum agent.json agents.jsonl output.txt", spec["transform"]["cmd"][-1])
             self.assertIn(f"{name}@{commit}", self.cli.waited)
             self.assertIn(role + " result", self.cli.files[f"{name}@{commit}:/agent.json"].decode())
-        self.assertTrue(all("commit" not in link for link in self.events[0][1]["agents"].values()))
+            self.assertEqual(self.cli.files[f"{name}@{commit}:/output.txt"], (role + " result\nπ").encode())
+        self.assertEqual(self.events[0][1], {})
+        initial = next(info["agents"] for _, info in self.events if info)
+        self.assertTrue(all("commit" not in link and not link["verified"] for link in initial.values()))
         self.assertEqual(self.events[-1][1], {"agents": outputs})
         self.assertIn("Verified", self.events[-1][0])
         self.assertEqual(self.cli.writes.count(("start", "commit")), 1)
@@ -176,6 +186,22 @@ class ChatPPSTests(unittest.TestCase):
             self.assertEqual(call.args[0][-2:], ["--project", "pam-chat"])
             self.assertEqual(set(call.kwargs["env"]), {"HOME", "PACH_CONFIG"})
             self.assertNotIn(PROMPT, " ".join(call.args[0]))
+
+    def test_raw_output_preserves_original_text_bytes_and_whitespace(self):
+        source = packet(route=CODE)
+        for node, value in zip(source["nodes"][1:], ('print("☃")\n', "stdout\n☃\n", "  こ\t\r\nπ = 3.14  ")):
+            node["text"] = value
+        outputs = self.client.publish(CID, TID, raw(source), lambda *_: None)["agents"]
+        for node in source["nodes"][1:]:
+            link = outputs[node["id"].split(":")[1]]
+            key = link["repo"] + "@" + link["commit"]
+            expected = node["text"].encode("utf-8")
+            files = self.cli.files
+            self.assertEqual(files[key + ":/output.txt"], expected)
+            self.assertEqual(files[key + ":/digest.txt"].splitlines()[-1],
+                             sha256(expected).hexdigest().encode() + b"  output.txt")
+            self.assertEqual(json.loads(files[key + ":/agent.json"])["node"], node)
+            self.assertEqual(next(iter(json.loads(files[key + ":/agent.json"]))), "body_b64")
 
     def test_matching_routes_reuse_resources_and_repeated_turn_only_verifies(self):
         first = self.publish()
@@ -256,6 +282,27 @@ class ChatPPSTests(unittest.TestCase):
         self.assertEqual(call.call_count, 1)
         self.assertEqual(self.cli.writes, [])
 
+    def test_do_not_expose_links_before_all_pipeline_ownership_and_specs_are_checked(self):
+        self.cli.lost = ("create", "pipeline")
+        with self.assertRaises(PipelineError):
+            self.publish()
+        self.assertEqual(len(self.cli.pipelines), 1)
+        self.assertTrue(all(info == {} for _, info in self.events))
+        self.cli.lost = None
+        with self.assertRaises(PipelineError):
+            self.publish()
+        self.assertTrue(all(info == {} for _, info in self.events))
+        self.assertEqual(self.cli.history, [])
+
+        self.cli = Pachctl()
+        self.run.side_effect = self.cli
+        last = self.publish()["answer"]["pipeline"]
+        for target, change in [(self.cli.repos[last], dict(auth_info=dict(roles=["repoReader"]))),
+                               (self.cli.pipelines[last], dict(effective_spec_json="{}"))]:
+            with patch.dict(target, change), self.assertRaises(PipelineError):
+                self.publish(NEXT)
+            self.assertTrue(all(info == {} for _, info in self.events))
+
     def test_mismatched_pipeline_defaults_never_create_a_pipeline(self):
         with patch.object(self.client, "_call", side_effect=[b"", b"", b"{}"]) as call:
             with self.assertRaises(PipelineError):
@@ -298,11 +345,21 @@ class ChatPPSTests(unittest.TestCase):
         files = self.cli.files
         for path, value in [(source + ":/turn.json", b"changed"), (source + ":/agents.jsonl", b"changed"),
                             (key + ":/agent.json", files[other + ":/agent.json"]),
+                            (key + ":/output.txt", files[other + ":/output.txt"]),
+                            (key + ":/output.txt", files[key + ":/output.txt"] + b"\n"),
+                            (key + ":/digest.txt", b"".join(files[key + ":/digest.txt"].splitlines(True)[:2])),
                             (key + ":/digest.txt", files[other + ":/digest.txt"])]:
             with self.subTest(path=path), patch.dict(files, {path: value}):
                 with self.assertRaisesRegex(PipelineError, commit):
                     self.publish()
-                self.assertTrue(all(not info["agents"]["s1"]["verified"] for _, info in self.events))
+                self.assertTrue(all(not info["agents"]["s1"]["verified"] for _, info in self.events if info))
+        # A matching digest of the wrong text must still fail the original-byte comparison.
+        forged = b"other result"
+        digest = (b"".join(files[key + ":/digest.txt"].splitlines(True)[:2]) +
+                  sha256(forged).hexdigest().encode() + b"  output.txt\n")
+        with patch.dict(files, {key + ":/output.txt": forged, key + ":/digest.txt": digest}):
+            with self.assertRaisesRegex(PipelineError, commit):
+                self.publish()
         self.assertEqual(self.cli.writes, [])
 
     def test_lost_mutation_response_does_not_retry_or_surface_diagnostics(self):
