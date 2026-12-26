@@ -68,13 +68,14 @@ class RegistrationPach(LivePach):
         _require(self._dispatch, "No binding")
         return dict(self._dispatch)
 
-    def submit(self, task, save):
+    def submit(self, task, save, *, run_id=None):
         """Persist host intent before the authenticated bind and before uploading task bytes."""
         _require(isinstance(task, bytes) and 0 < len(task) <= 32768, "Expected bounded task bytes")
         with self._lock:
             _require(self._dispatch is None and not self._blocked, "One dispatch per pilot")
             packet = dict(schema=1, tenant=TENANT, project=self.project,
-                          dispatch_id=uuid.uuid4().hex, attempt_id=uuid.uuid4().hex,
+                          dispatch_id=uuid.uuid4().hex if run_id is None else _id(run_id),
+                          attempt_id=uuid.uuid4().hex,
                           task_sha256=_sha(task))
 
             def authorize(project, spec, repo, commit, size, sha):

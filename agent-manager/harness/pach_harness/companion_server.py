@@ -64,7 +64,7 @@ def _dispatch(server, connection, operation, message):
     role = uri.rsplit("/", 1)[-1]
     pin = sha256(connection.getpeercert(binary_form=True)).hexdigest()
     principal = Principal(pin, *scope, role, "robot:" + role)
-    return _handle(server.store, principal, message)
+    return _handle(getattr(server, "control", server.store), principal, message)
 
 
 def _handle(runs, principal, message):

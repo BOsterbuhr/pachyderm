@@ -69,6 +69,7 @@ refuse P0001 admin -f core/migrations/002_delivery.sql
 admin -f core/migrations/dispatch.sql
 refuse 42P07 admin -f core/migrations/dispatch.sql
 admin -f core/migrations/dispatch_import.sql
+admin -f core/migrations/control.sql
 admin <<'SQL'
 CREATE ROLE import_owner LOGIN NOINHERIT IN ROLE pam_migrator;
 GRANT CONNECT ON DATABASE pam_manager TO import_owner;

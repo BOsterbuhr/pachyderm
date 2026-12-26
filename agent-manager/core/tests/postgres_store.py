@@ -203,6 +203,8 @@ def run():
     dispatch_trial(session)
     from import_dispatch import exercise as import_trial
     import_trial(session)
+    from control_postgres import exercise as control_trial
+    control_trial(session)
     (SHARE / "verified").touch(exist_ok=False)
     wait("future")
     refused("refused", peer.inspect, first.delivery_id)

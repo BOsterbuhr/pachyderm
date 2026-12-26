@@ -4,6 +4,7 @@ The database is private to this pod. Its disappearance ends the experiment.
 Never retry an interrupted dispatch against a newly initialized pod.
 """
 from pathlib import Path
+import re
 from time import monotonic, sleep
 
 from .dispatch_demo import PilotCluster
@@ -13,6 +14,8 @@ from .live_pach import _encode, _id, _json, _require
 _POSTGRES = "docker.io/pachyderm/postgresql@sha256:1070cba5e0e7c752f0b6de6eedcc151f0b3106e0d8ab92053340c459c028a7f5"
 _MIGRATIONS = ("000_database.sql", "001_manager.sql", "002_delivery.sql", "dispatch.sql")
 _MODULES = ("postgres_config.py", "postgres_store.py", "postgres_dispatch.py")
+_CONTROL = ("companion.py", "companion_server.py", "postgres_control.py", "run_control.py",
+            "tree.py", "store.py", "manager.py", "native_identity.py")
 _UID = "jsonpath={.metadata.uid}"
 
 # Peer authentication uses the UID from the Unix socket and the passwd file
@@ -53,6 +56,9 @@ CREATE ROLE tenant_synthetic LOGIN IN ROLE pam_runtime;
 INSERT INTO pam.tenants VALUES ('synthetic','tenant_synthetic'::regrole);
 COMMIT;
 SQL
+if [[ -f /migrations/control.sql ]]; then
+    psql -X -v ON_ERROR_STOP=1 -d pam_manager -f /migrations/control.sql >/dev/null
+fi
 touch /socket/ready
 wait "$server"
 """
@@ -115,7 +121,10 @@ class PostgresCluster(PilotCluster):
         super().__init__(root, project)
         self.root = root
 
-    def install(self, cleanup, directory, pins, *, ledger_id, policy):
+    def install(self, cleanup, directory, pins, *, ledger_id, policy, revision=None):
+        _require(revision is None or isinstance(revision, str) and re.fullmatch("[0-9a-f]{64}", revision),
+                 "Invalid control revision")
+        self.revision = revision
         _require(not hasattr(self, "_ledger_id"), "Use a fresh pilot project")
         self._ledger_id = _id(ledger_id)
         _require(isinstance(policy, dict) and policy.get("schema") == 1
@@ -128,7 +137,8 @@ class PostgresCluster(PilotCluster):
                      "Expected a single pinned dispatch identity per role")
         migrations = Path(__file__).resolve().parents[2] / "core" / "migrations"
         self.create(cleanup, "ConfigMap", "-migrations", immutable=True,
-                    data={name: (migrations / name).read_text("utf-8") for name in _MIGRATIONS})
+                    data={name: (migrations / name).read_text("utf-8") for name in
+                          _MIGRATIONS + (("control.sql",) if revision else ())})
         self.create(cleanup, "ConfigMap", "-policy", immutable=True,
                     data={"policy.json": _encode(policy).decode()})
         super().install(cleanup, directory, pins)
@@ -140,9 +150,12 @@ class PostgresCluster(PilotCluster):
         _require(kind in {"Pod", "ConfigMap", "Service", "Secret"}, "Unexpected resource")
         if kind == "ConfigMap" and not suffix:
             fields["data"].update({name: Path(__file__).with_name(name).read_text("utf-8")
-                                   for name in _MODULES})
+                                   for name in _MODULES + (_CONTROL if self.revision else ())})
         if kind == "Pod":
             _configure(fields["spec"], self.project, self._ledger_id)
+            if self.revision:
+                dispatch = fields["spec"]["containers"][0]
+                dispatch["env"].append(dict(name="PAM_CONTROL_REVISION", value=self.revision))
         name = self.project + suffix
         metadata = dict(name=name, labels={"pam": self.project})
         resource = dict(apiVersion="v1", kind=kind, metadata=metadata, **fields)

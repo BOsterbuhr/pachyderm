@@ -66,6 +66,15 @@ class DispatchTests(unittest.TestCase):
         client._cmd = self.cluster
         return client
 
+    def test_companion_run_id_is_pinned_before_upload(self):
+        with self.assertRaises(PachError):
+            self.client.submit(TASK, self.fail, run_id="not-a-run")
+        self.assertEqual(self.cluster.count, 0)
+        self.client.submit(TASK, lambda *_: None, run_id="a"*32)
+        self.assertEqual(self.client.dispatch["dispatch_id"], "a"*32)
+        key = "tasks@" + self.client.dispatch["input_commit"]
+        self.assertEqual(_json(self.cluster.files[key][1])["dispatch_id"], "a"*32)
+
     def test_recover_rereads_existing_job_and_delivery_without_writes_or_claim(self):
         binding, packet, proof = self.released()
         client = self.fresh_client()

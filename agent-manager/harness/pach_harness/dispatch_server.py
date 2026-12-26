@@ -249,6 +249,9 @@ def main():
         # Do not consume a one-time ledger initialization on a bad policy mount.
         _principals(Path(policy))
     backend = os.environ.get("PAM_DISPATCH_BACKEND", "sqlite")
+    revision = os.environ.get("PAM_CONTROL_REVISION")
+    if revision is not None and (backend != "postgres" or not _matches(_SHA, revision)):
+        raise ValueError("Invalid native control configuration")
     if backend == "postgres" and policy is not None:
         from .postgres_config import dispatch_store
         store = dispatch_store(os.environ, _principals(Path(policy)), **ledger)
@@ -258,6 +261,18 @@ def main():
         raise ValueError("Incomplete or unsupported dispatch configuration")
     try:
         with DispatchServer(("0.0.0.0", 8443), store, **settings) as server:
+            if revision is not None:
+                from .postgres_control import PostgresControl
+                from .companion_server import _Handler as ControlHandler
+
+                class Combined(_Handler):
+                    def do_POST(self):
+                        if self.path.startswith("/control/"):
+                            return ControlHandler.do_POST(self)
+                        return super().do_POST()
+
+                server.control = PostgresControl(store, revision)
+                server.RequestHandlerClass = Combined
             server.serve_forever()
     finally:
         store.close()

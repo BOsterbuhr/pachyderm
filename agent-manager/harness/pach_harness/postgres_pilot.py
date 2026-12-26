@@ -6,12 +6,15 @@ from pathlib import Path
 import secrets
 import tempfile
 
-from .broker_step import TASK, execute
+from .broker_step import TASK, _STEP, execute
+from .companion import _invoke
 from .completion_journal import CompletionJournal
 from .dispatch_demo import expect_denial
 from .dispatch_pach import RegistrationPach, TENANT
 from .dispatch_review import project_state
-from .live_pach import _require
+from .live_pach import _encode, _require, _sha
+from .live_shell import _POLICY
+from .pilot import IMAGE
 from .native_dispatch import session
 from .native_pilot import _admin
 from .postgres_config import driver_payload
@@ -19,7 +22,21 @@ from .recovery_demo import (_claim, _completed, _drop_release, _durable, _identi
                             _lost_reply, _read, _sandbox)
 
 
-def _exercise(root, case, clients, credentials):
+def _revision():
+    return _sha(_encode(dict(task=_sha(TASK), source=_STEP, image=IMAGE, policy=_POLICY)))
+
+
+def _exercise(root, case, clients, credentials, control):
+    params = dict(key="capacity", revision=_revision(), budget=1, goal="Review synthetic capacity")
+    ticket = control("manager", "submit", params)
+    _require(ticket["state"] == "active" and ticket["remaining"] == 1
+             and control("manager", "submit", params) == ticket, "Admission was not stable")
+    handle = dict(run_id=ticket["run_id"])
+    _require(control("reviewer", "export", handle)["status"] == "pending", "Premature export")
+    stopped = control("manager", "submit", dict(params, key="stop-before-start"))
+    suspended = control("manager", "suspend", dict(run_id=stopped["run_id"]))
+    _require(suspended["state"] == "suspended", "Suspension did not persist")
+    print("Companion admission, retry, pending export and suspension verified", flush=True)
     manager = clients["manager"]
     params = dict(project=case.name, manager=manager, pachctl=root / "bin/pachctl",
                   credentials=credentials)
@@ -27,7 +44,7 @@ def _exercise(root, case, clients, credentials):
     writer.probe()
     writer.provision(existing_project=True)
     writer.submit(TASK, lambda binding, packet: _durable(
-        case, "binding.json", dict(binding=binding, packet=packet)))
+        case, "binding.json", dict(binding=binding, packet=packet)), **handle)
     binding = writer.dispatch
     _drop_release(writer, case)
     print("Native job verified, release reply discarded", flush=True)
@@ -52,6 +69,8 @@ def _exercise(root, case, clients, credentials):
     status = shell.status()
     _require(status["cleanup"] == "confirmed" and status["outcome"] == "succeeded"
              and status["sandbox_id"] == execution["sandbox_id"], "Incomplete sandbox cleanup")
+    held = control("reviewer", "inspect", handle)
+    _require(held["state"] == "held" and held["remaining"] == 0, "Uncertain claim was not held")
     pending = project_state(observer, binding)
     _require(pending["guidance"] == "hold" and pending["outcome"] == "unknown",
              "Expected an unconfirmed broker result")
@@ -61,7 +80,10 @@ def _exercise(root, case, clients, credentials):
     review = project_state(observer, binding)
     _require(review["outcome"] == "recorded" and review["sandbox_deleted"] is True,
              "Missing observer readback")
-    _durable(case, "verified.json", dict(state=state, pending=pending, review=review))
+    report = control("reviewer", "export", handle)
+    _require(report["status"] == "ready" and report["state"] == "completed"
+             and report["remaining"] == 0 and report["target_effect"] == "unknown", "Unsafe export")
+    _durable(case, "verified.json", dict(state=state, pending=pending, review=review, report=report))
     print("One reservation, delivery and claim. Completion reconciled. VM deleted.", flush=True)
 
 
@@ -80,11 +102,15 @@ def run(root):
         pins, policy, clients = _identities(directory, project)
         policy["principals"] = [p for p in policy["principals"]
                                 if (p["tenant"], p["project"]) == (TENANT, project)]
-        cluster.install(cleanup, directory, pins, ledger_id=secrets.token_hex(16), policy=policy)
+        cluster.install(cleanup, directory, pins, ledger_id=secrets.token_hex(16), policy=policy,
+                        revision=_revision())
         cleanup.enter_context(cluster.forward())
         print("PostgreSQL listener ready", flush=True)
+        def control(name, operation, args):
+            return _invoke("https://127.0.0.1:18443", directory / name, TENANT, project, operation, args)
+
         with session(root, project, provision=True) as credentials:
-            _exercise(root, case, clients, credentials)
+            _exercise(root, case, clients, credentials, control)
     print("Temporary service removed and pipeline stopped", flush=True)
 
 

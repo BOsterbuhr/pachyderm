@@ -132,6 +132,17 @@ class PostgresPodTests(unittest.TestCase):
         with self.assertRaises(PachError):
             self.install()
 
+    def test_control_extension_is_opt_in_and_revision_pinned(self):
+        revision = "a"*64
+        with patch.object(Path, "read_text", lambda path, *args, **kw: path.name):
+            self.cluster.install(self.stack, self.root, PINS, ledger_id=LEDGER, policy=self.policy,
+                                 revision=revision)
+        dispatch = self.api.objects[POD]["spec"]["containers"][0]
+        self.assertIn(dict(name="PAM_CONTROL_REVISION", value=revision), dispatch["env"])
+        config = "configmap/" + PROJECT
+        self.assertIn("postgres_control.py", self.api.objects[config]["data"])
+        self.assertIn("control.sql", self.api.objects[config + "-migrations"]["data"])
+
     def test_wrong_tenant_rejected_before_creating_resources(self):
         self.policy["principals"][0]["tenant"] = "peer"
         with self.assertRaises(PachError):
