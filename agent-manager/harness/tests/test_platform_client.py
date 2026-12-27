@@ -177,20 +177,28 @@ class ClientTests(unittest.TestCase):
             link.assert_called_once_with(Path("synthetic").resolve(), "manager")
             self.assertIs(serve.call_args.args[0].request, link.return_value.__enter__.return_value)
 
-    def test_codex_wrapper_selects_only_installed_platform(self):
+    def test_codex_launchers_select_only_installed_platform(self):
         with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            script = root / "pam"
-            shutil.copy(Path(__file__).resolve().parents[2] / "pam", script)
+            caller = Path(tmp).resolve()
+            root = caller / "agent manager"
+            root.mkdir()
+            for name in ("pam", "pamcodex"):
+                shutil.copy(Path(__file__).resolve().parents[2] / name, root)
             shim = root / "codex"
-            shim.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            shim.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
             shim.chmod(0o700)
+            env = {"PATH": str(root) + os.pathsep + os.environ["PATH"]}
             for mode in ("mcp", "platform"):
                 if mode == "platform":
                     profile = root / ".runtime/native/platform/manager"
                     profile.mkdir(parents=True)
                     (profile / "tls.crt").touch()
-                out = subprocess.check_output([script, "codex", "example"], cwd=root, text=True,
-                                              env={"PATH": str(root) + os.pathsep + os.environ["PATH"]})
-                self.assertIn(f'mcp_servers.pachyderm.args=["{mode}"]', out.splitlines())
-                self.assertEqual(out.splitlines()[-1], "example")
+                for launcher in ([root / "pamcodex"], [root / "pam", "codex"]):
+                    with self.subTest(launcher=launcher, mode=mode):
+                        args = ["exec", "example prompt"]
+                        out = subprocess.check_output(launcher + args, cwd=caller, text=True, env=env)
+                        lines = out.splitlines()
+                        self.assertEqual(lines[0], str(caller))
+                        self.assertIn(f"mcp_servers.pachyderm.command={root}/pam", lines)
+                        self.assertIn(f'mcp_servers.pachyderm.args=["{mode}"]', lines)
+                        self.assertEqual(lines[-2:], args)

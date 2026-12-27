@@ -77,7 +77,7 @@ def execute(store, args):
 
 def main():
     parser = argparse.ArgumentParser(description="Pachyderm harness • local prototype",
-                                     epilog="Use ./pam codex to start Codex with the local MCP server.")
+                                     epilog="Use ./pamcodex to start Codex with the local MCP server.")
     parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)

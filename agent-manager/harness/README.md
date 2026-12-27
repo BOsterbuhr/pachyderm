@@ -1,6 +1,6 @@
 # Pachyderm harness 0.1.0
 
-Use [Pachyderm MCP](../ops/mcp-agents.md) for prebuilt agents, native pipeline execution and an audit DAG. Run `../pam codex` from here to connect a local model client.
+Use [Pachyderm MCP](../ops/mcp-agents.md) for prebuilt agents, native pipeline execution and an audit DAG. Run `../pamcodex` from here to connect a local model client.
 
 A first-party, local agent runtime for the Agent Manager pilot. Python 3.11+ and its standard library are enough. Run commands from this directory. No installation or network access is needed for the demo or tests.
 

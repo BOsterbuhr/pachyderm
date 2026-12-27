@@ -23,7 +23,7 @@ Each deployed agent revision owns a reusable PPS pipeline and input repo. The ma
 
 ## Connect a main model
 
-Run `./pam codex` in this checkout. This installs no global client settings. Other stdio clients can launch the absolute path to `pam` with arguments `["platform"]`. The MCP process may exit immediately after submission. A new process can look up the run by conversation and request ID.
+Run `./pamcodex` in this checkout. Codex opens its usual interface. Enter `/mcp` to see the `pachyderm` server and its tools. The settings apply only to this session. Other stdio clients can launch the absolute path to `pam` with arguments `["platform"]`. The MCP process may exit immediately after submission. A new process can look up the run by conversation and request ID.
 
 Try this prompt with the manager tools enabled.
 
@@ -63,4 +63,4 @@ If a managed process exits, the supervisor restarts it. Check the private logs i
 
 The manager and PostgreSQL run in Kubernetes. Execution needs the separate worker and gateway, currently on this Mac. The worker checks the local OpenShell VM driver and launches only packaged guests. It runs up to two VM tasks and serializes local Llama inference. A disconnected worker leaves new runs queued. The worker and client have different mutually authenticated certificates. By default each opens its own private Kubernetes tunnel. To use an existing secure loopback tunnel to manager port 8082, set `PAM_MANAGER_PORT` to its local port. A separate worker machine needs its own supported VM gateway and assets, only the worker client profile under `native/platform/worker`, and that private tunnel. This pilot was exercised with the worker on the Mac.
 
-Earlier `./pam mcp` and `./pam chat` sessions have independent histories. They are not imported. `./pam codex` selects the shared manager when its local client profile exists and falls back to the older server on unconfigured installations.
+Earlier `./pam mcp` and `./pam chat` sessions have independent histories. They are not imported. `./pamcodex` selects the shared manager when its local client profile exists and falls back to the older server on unconfigured installations.

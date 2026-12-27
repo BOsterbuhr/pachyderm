@@ -1,6 +1,6 @@
 # Run prebuilt agents through Pachyderm MCP
 
-This guide covers the client-owned MCP server. For the shared manager, follow [the platform guide](agent-platform.md). With a manager profile present, `./pam codex` selects the shared service.
+This guide covers the client-owned MCP server. For the shared manager, follow [the platform guide](agent-platform.md). With a manager profile present, `./pamcodex` selects the shared service.
 
 To explicitly select the older server from the Agent Manager root, run the following command.
 
