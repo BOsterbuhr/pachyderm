@@ -150,6 +150,18 @@ class ClientTests(unittest.TestCase):
             dict(tool="unknown", outcome="error", run_id=None)])
         self.assertEqual([c.args[0] for c in self.host.request.call_args_list].count("/api"), 5)
 
+    def test_history_cursor_is_stable_as_reads_append_events(self):
+        for i in range(45):
+            model.event(self.state, "system", "created", str(i))
+        events, offset = [], 0
+        for _ in range(3):
+            reply = self.invoke("history", kind="events", offset=offset)
+            model.event(self.state, model.CLIENT, "mcp_success", "pachyderm_history")
+            events.extend(row["detail"] for row in reply["events"])
+            offset = reply.get("next_offset")
+        self.assertIsNone(offset)
+        self.assertEqual(events, [str(i) for i in reversed(range(45))])
+
     def test_lost_audit_acknowledgement_preserves_mutation_without_retry(self):
         for failure in (OSError("private"), {"error": "private"}):
             request = Mock(side_effect=[dict(id="a" * 32, status="queued", nodes={}), failure])

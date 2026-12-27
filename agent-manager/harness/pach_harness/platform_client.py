@@ -218,7 +218,15 @@ class Host:
             if kind == "runs":
                 return _page(kind, (_summary(r) for r in runs), offset)
             ids = {r["id"] for r in runs}
-            return _page(kind, (r for r in reply[kind] if not args or r.get("run_id") in ids), offset)
+            rows = [r for r in reply[kind] if not args or r.get("run_id") in ids]
+            if kind == "events":
+                # Auditing this read prepends another event. Anchor the cursor at
+                # the oldest end of the append-only log to avoid duplicate rows.
+                page = _page(kind, rows, max(0, len(rows) - offset) if offset else 0)
+                if "next_offset" in page:
+                    page["next_offset"] = len(rows) - page["next_offset"]
+                return page
+            return _page(kind, rows, offset)
         if action == "impact":
             return _page("runs", (_summary(r) for r in reply["runs"]), offset)
         if action == "compare":
