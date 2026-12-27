@@ -1,5 +1,24 @@
 # Console on the local Docker Desktop pilot
 
+## Fresh Console for Agent Manager
+
+Follow the [separate-cluster walkthrough](../../agent-manager/ops/separate-cluster.md) for the full installation. This path runs Console and Envoy without the historical review database, review relay or Studio. The Manager image still uses `pam-console-relay:pilot-1` as its build base. The older procedures below apply to installations with an archived review.
+
+Run these commands once from the fork root after activating native authentication, configuring Dex and importing `pam-console:agents-live-1` and `envoyproxy/envoy:v1.32.6` on `desktop-worker`. Keep the private pachd forward active. Point `RUNTIME` at the new pilot's private runtime.
+
+```sh
+export KUBECONFIG="$RUNTIME/kube/config"
+kubectl kustomize console/local-pilot
+kubectl --context docker-desktop -n pam-e237-pilot create --dry-run=server -k console/local-pilot
+python3 -B -S console/local-pilot/prepare.py --runtime "$RUNTIME" --manager-only
+kubectl --context docker-desktop -n pam-e237-pilot create -k console/local-pilot
+kubectl --context docker-desktop -n pam-e237-pilot rollout status deployment/console
+```
+
+Preparation checks the cluster pin and issuer, registers the Console OAuth client and restarts Dex. Restart any Dex CLI forward afterward. Expect two ready containers. Continue with the Manager installer to add the `/manager/` route. If preparation stops partway, inspect the existing objects and Dex mount before recovery. The `--renew` flag is only for historical relay certificates. The `--restore-dex` flag restores the original provider after removing Console.
+
+## Existing review pilot
+
 Open [Agents](http://localhost:4000/project/pam-agents/agents) to create and run agents. See the [quick start](../../agent-manager/ops/console-agents.md) for a sample. For the original pilot, open [Console](http://localhost:4000) or [Agent Review](http://localhost:4000/project/pam-tree-59958b9891/agent-review). Keep the hostname `localhost` for Dex. Use `reviewer@pam.local` and the password in the private runtime's `native/oidc/reviewer.json`. To copy just the password on the Mac, run the following from the fork root. Clear the clipboard after signing in.
 
 ```sh

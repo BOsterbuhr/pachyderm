@@ -1,0 +1,33 @@
+# Fresh Agent Manager pilot. The original pilot.yaml includes an archived review.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - pilot.yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: console
+      spec:
+        template:
+          spec:
+            containers:
+              - name: console
+                image: pam-console:agents-live-1
+                env:
+                  - {name: REACT_APP_RUNTIME_AGENT_REVIEW, value: "false"}
+                  - {name: REACT_APP_RUNTIME_AGENTS, value: "false"}
+                  - {name: PAM_REVIEW_PROJECT, $patch: delete}
+                  - {name: PAM_REVIEW_PORT, $patch: delete}
+                  - {name: PAM_REVIEW_TLS_DIR, $patch: delete}
+                volumeMounts:
+                  - {mountPath: /proxy, $patch: delete}
+                readinessProbe:
+                  exec: null
+                  httpGet: {path: /health, port: 3000}
+              - {name: review, $patch: delete}
+            volumes:
+              - {name: client, $patch: delete}
+              - {name: relay, $patch: delete}
+              - {name: private, $patch: delete}

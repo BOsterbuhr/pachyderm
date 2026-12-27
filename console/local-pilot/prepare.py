@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "agent-manager/harness"))
-from pach_harness import archive, dispatch_demo, local_provider, native_console
+from pach_harness import archive, dispatch_demo, local_provider, native_console, native_pilot, native_setup, pach_auth
 from pach_harness.pach_auth import _require
 
 PROJECT = "pam-tree-59958b9891"
@@ -52,16 +52,20 @@ def credentials(root, client):
                 resource("pam-console-relay", server))
 
 
-def switch(cluster, original, replacement):
+def provider_patch(cluster, original, replacement):
     deployment = json.loads(cluster.call("get", "deploy/pam-dex", "-o", "json"))
     _require(deployment["metadata"]["labels"] == local_provider.LABELS
              and deployment["spec"]["template"]["spec"]["containers"][0]["image"] == local_provider.IMAGE,
              "unexpected_provider")
     volumes = deployment["spec"]["template"]["spec"]["volumes"]
     idx, = [i for i, item in enumerate(volumes) if item["name"] == "config"]
+    _require(volumes[idx]["secret"]["secretName"] == original, "unexpected_provider_mount")
     pointer = f"/spec/template/spec/volumes/{idx}/secret/secretName"
-    patch = [dict(op="test", path="/metadata/resourceVersion", value=deployment["metadata"]["resourceVersion"]),
-             dict(op="test", path=pointer, value=original), dict(op="replace", path=pointer, value=replacement)]
+    return [dict(op="test", path="/metadata/resourceVersion", value=deployment["metadata"]["resourceVersion"]),
+            dict(op="test", path=pointer, value=original), dict(op="replace", path=pointer, value=replacement)]
+
+
+def switch(cluster, patch):
     cluster.call("patch", "deployment/pam-dex", "--type=json", "-p", json.dumps(patch), "-o", "name")
     cluster.call("rollout", "status", "deployment/pam-dex", "--timeout=85s")
 
@@ -106,23 +110,42 @@ def renew(cluster, root):
         cluster.remove("secret/" + name, obj["metadata"]["uid"].encode())
 
 
-def prepare(root, rollback=False, rotate=False):
+def verify_manager_pilot(root):
+    # Match the API behind the operator's forward to the actual Kubernetes release.
+    release = native_setup._deployment(root)
+    cli, pinned, admin = native_pilot._admin(root)
+    _require(pinned == release, "cluster_mismatch")
+    config = json.loads(pach_auth._read(cli, "auth", "get-config", token=admin))
+    _require(config.get("issuer") == local_provider.ISSUER and config.get("client_id") == "pam-pachd"
+             and config.get("redirect_uri") == local_provider.CALLBACK
+             and config.get("user_accessible_issuer_host") == local_provider.LOCAL
+             and config.get("require_email_verified") is True and not config.get("localhost_issuer"),
+             "issuer_config_mismatch")
+
+
+def prepare(root, rollback=False, rotate=False, *, manager_only=False):
+    if manager_only:
+        _require(not (rollback or rotate), "fresh_install_only")
+        verify_manager_pilot(root)
     cluster = dispatch_demo.PilotCluster(root, "pam-d-0000000000")
     original = next(local_provider._resources(root / "native/oidc"))
     installed = json.loads(cluster.call("get", "secret/pam-dex", "-o", "json"))
     _require(installed.get("immutable") is True and installed["data"] == original["data"],
              "unexpected_original_provider")
     if rollback:
-        switch(cluster, "pam-console-dex", "pam-dex")
+        switch(cluster, provider_patch(cluster, "pam-console-dex", "pam-dex"))
         return
-    native_console._open_feed(root, PROJECT, host_step=False)
+    if not manager_only:
+        native_console._open_feed(root, PROJECT, host_step=False)
     if rotate:
         renew(cluster, root)
         return
     _require(not cluster.call("get", "secret,configmap,service,deploy", "-l", "pam=local-console",
                               "-o", "name").strip(), "existing_console")
-    for name in ("deployment/console", "service/pachyderm-proxy", "service/pam-console-http"):
+    for name in ("deployment/console", "service/pachyderm-proxy", "service/pam-console-http",
+                 "configmap/pam-console-envoy", "secret/pam-console-client", "secret/pam-console-dex"):
         _require(not cluster.call("get", name, "--ignore-not-found", "-o", "name").strip(), "name_in_use")
+    patch = provider_patch(cluster, "pam-dex", "pam-console-dex")
     settings = json.loads(base64.b64decode(original["data"]["config.yaml"]))
     pachd, = settings["staticClients"]
     _require(pachd["id"] == "pam-pachd", "unexpected_client")
@@ -135,9 +158,11 @@ def prepare(root, rollback=False, rotate=False):
     gateway = dict(apiVersion="v1", kind="ConfigMap", immutable=True,
                    metadata=dict(name="pam-console-envoy", labels=LABEL),
                    data={"envoy.yaml": (HERE / "envoy.yaml").read_text()})
-    for obj in (gateway, *credentials(root, client), resource("pam-console-dex", config)):
+    clients = ((resource("pam-console-client", {"client": client.encode()}),)
+               if manager_only else credentials(root, client))
+    for obj in (gateway, *clients, resource("pam-console-dex", config)):
         cluster.call("create", "-f", "-", "-o", "name", data=archive._encode(obj))
-    switch(cluster, "pam-dex", "pam-console-dex")
+    switch(cluster, patch)
 
 
 if __name__ == "__main__":
@@ -146,8 +171,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--restore-dex", action="store_true")
     mode.add_argument("--renew", action="store_true")
+    mode.add_argument("--manager-only", action="store_true",
+                      help="Prepare a fresh Console without the historical review checkpoint or relay.")
     args = parser.parse_args()
     os.umask(0o077)
-    prepare(args.runtime.resolve(strict=True), args.restore_dex, args.renew)
+    prepare(args.runtime.resolve(strict=True), args.restore_dex, args.renew, manager_only=args.manager_only)
     print("Dex ready. Restored original client configuration." if args.restore_dex else
+          "Manager Console client and gateway configured." if args.manager_only else
           "Console client, relay and gateway configured.")
