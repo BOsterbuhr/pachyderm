@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -43,7 +42,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Settings.load(dict(ENV, PAM_CONSOLE_ORIGIN="http://127.0.0.1:9090")).origin,
                          "http://127.0.0.1:9090")
         for key, bad in [
-            ("PORTABLE", "yes"), ("PROJECT", "-foo"), ("PROJECT", "a" * 52),
+            ("PORTABLE", "yes"), ("PROJECT", "-foo"), ("PROJECT", "a" * 18),
             ("REVIEWER", "robot:test"), ("REVIEWER", "user:a@x</script>"),
             ("CONSOLE_ORIGIN", "http://console.local"), ("CONSOLE_ORIGIN", "https://site/x"),
             ("CONSOLE_ORIGIN", "https://user@site"), ("CONSOLE_ORIGIN", "https://host:443"),
@@ -55,6 +54,13 @@ class ConfigTests(unittest.TestCase):
         ]:
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
                 Settings.load({**ENV, "PAM_" + key: bad})
+
+    def test_longest_project_and_agent_fit_pps_controller_name(self):
+        settings = Settings.load(dict(ENV, PAM_PROJECT="a" * 17))
+        pps = ChatPPS(Path("/bin/pachctl"), Path("/test/config"), project=settings.project)
+        with patch.object(native, "CONFIG", settings):
+            deploy = native.Deployment(pps, "a" * 24, 999999999)
+        self.assertEqual(len(f"{settings.project}-{deploy.name}-v99"), 63)
 
     def test_browser_and_api_only_publish_public_settings(self):
         with patch.object(http, "CONFIG", SETTINGS):
@@ -152,18 +158,38 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(call.call_args.args[0][-3:], ["get", "project", SETTINGS.project])
             self.assertEqual(http.console_denial(SETTINGS.origin, TID)[0], 403)
 
-    def test_platform_receipt_is_driver_specific(self):
-        check = Mock(return_value=False)
-        module = SimpleNamespace(valid_receipt=check)
-        node = dict(attempt_id=TID, model="builtin", budget=512)
-        result = receipt(node)
-        with patch.object(service, "CONFIG", SETTINGS), patch.dict(sys.modules, {"pach_harness.kube_sandbox": module}):
-            self.assertRaises(model.Rejected, service.validate_result, result, node)
-            check.assert_called_once_with(result["sandbox"], TID)
-            result["sandbox"] = {"driver": "kubernetes", "attempt_id": TID}
-            check.return_value = True
-            service.validate_result(result, node)
-        self.assertRaises(model.Rejected, service.validate_result, result, node)
+    def test_receipt_matches_driver_and_dispatched_step_on_completion_and_recovery(self):
+        from pach_harness import kube_sandbox as kube
+        from test_kube_sandbox import ENV as sandbox_env, Fake
+
+        manager = service.Manager(FakeJournal(), None)
+        self.addCleanup(manager.pool.shutdown)
+        manager.api(model.CLIENT, "run", dict(conversation="test", request_id="one",
+                                            message="[1,2]", steps=[dict(name="first", agent="profile")]))
+        run = manager.state["runs"][0]
+        node = run["nodes"]["first"]
+        node.update(status="executing", attempt_id=TID, commit=TID, _lease="test")
+        task = service.packet(run, node)
+        with patch.dict(os.environ, sandbox_env), patch.object(kube, "API", return_value=Fake()), \
+                patch.object(kube.time, "sleep"), patch.object(service, "CONFIG", SETTINGS):
+            self.assertRaises(model.Rejected, service.validate_result, receipt(task), run, node)
+            result = kube.invoke(task, Mock())
+            wrong = deepcopy(result)
+            wrong["sandbox"]["step_sha256"] = kube._digest(kube._request(dict(task, message="[3]"))[0])
+            self.assertTrue(kube.valid_receipt(wrong["sandbox"], TID))
+            reply = dict(lease="test", attempt_id=TID)
+            with self.assertRaisesRegex(model.Rejected, "dispatched step"):
+                manager.worker("/complete", dict(reply, result=wrong))
+            manager.worker("/complete", dict(reply, result=result))
+            saved = manager.state["runs"][0]
+            saved.update(status="interrupted")
+            saved["nodes"]["first"].update(status="unknown", _result=wrong)
+            with self.assertRaisesRegex(model.Rejected, "dispatched step"):
+                manager.api(model.HUMAN, "recover", dict(id=saved["id"]))
+            saved["nodes"]["first"]["_result"] = result
+            recovered = manager.api(model.HUMAN, "recover", dict(id=saved["id"]))
+            self.assertEqual(recovered["nodes"]["first"]["status"], "verifying")
+        self.assertRaises(model.Rejected, service.validate_result, result, run, node)
 
     def test_portable_native_pipeline_reuse_and_verification(self):
         cli = ManagedPachctl()

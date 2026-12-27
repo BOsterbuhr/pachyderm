@@ -103,7 +103,7 @@ def record(state, run, node, action):
     model.event(state, "controller", action, node["name"] + " / " + node["attempt_id"], run["id"])
 
 
-def validate_result(result, node):
+def validate_result(result, run, node):
     if (type(result) is not dict or not mcp_agents._text(result.get("text"), 16000)
             or len(result["text"]) > 4000):
         raise model.Rejected("Invalid worker output.")
@@ -118,10 +118,16 @@ def validate_result(result, node):
         raise model.Rejected("Invalid worker metrics.")
     box = result.get("sandbox")
     if CONFIG.driver == "kubernetes":
-        from .kube_sandbox import valid_receipt
+        from .kube_sandbox import _digest, _request, valid_receipt
 
         if not valid_receipt(box, node["attempt_id"]):
             raise model.Rejected("Missing worker receipt.")
+        try:
+            request, _ = _request(packet(run, node))
+        except (mcp_agents.AgentError, KeyError, TypeError, ValueError):
+            raise model.Rejected("Invalid worker request.") from None
+        if box["step_sha256"] != _digest(request):
+            raise model.Rejected("Worker receipt does not match the dispatched step.")
         return
     if (type(box) is not dict or box.keys() != {"driver", "version", "image", "deleted", "revision",
             "sandbox_id", "attempt_id", "policy_sha256", "step_sha256"}
@@ -178,7 +184,7 @@ class Manager:
             if n.get("attempt_id") in self.busy or not model._deployed(s, n):
                 raise model.Rejected("Wait for pending work and check pinned revisions.")
             if n["status"] == "unknown":
-                validate_result(n["_result"], n)
+                validate_result(n["_result"], run, n)
                 n.update(status="verifying", _recheck_at=time.time())
                 for field in ("error", "finished_at", "_aborted"):
                     n.pop(field, None)
@@ -266,7 +272,7 @@ class Manager:
             if path != "/complete":
                 raise model.Rejected("Invalid operation.")
             result = body["result"]
-            validate_result(result, n)
+            validate_result(result, run, n)
             if n.get("_result") == result:
                 return {}
             if n["status"] != "executing":

@@ -77,7 +77,8 @@ class Settings:
             raise ValueError("Invalid PAM_PPS_NODE_SELECTOR.") from None
         return cls(
             portable=True,
-            project=pattern("PAM_PROJECT", r"[a-z0-9](?:[-a-z0-9]{0,49}[a-z0-9])?"),
+            # PPS validates <project>-agent-<24-char name>-v<9-digit revision>-v99 as a DNS label.
+            project=pattern("PAM_PROJECT", r"[a-z0-9](?:[-a-z0-9]{0,15}[a-z0-9])?"),
             reviewer=pattern("PAM_REVIEWER", r"user:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"),
             origin=setting("PAM_CONSOLE_ORIGIN", lambda s: _endpoint(s, browser=True)),
             model=setting("PAM_MODEL_NAME", lambda s: s != "builtin" and
