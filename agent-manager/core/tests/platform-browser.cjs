@@ -6,7 +6,8 @@ const {chromium} = require('playwright-core');
 
 const harness = join(__dirname, '../../harness');
 const assets = join(harness, 'pach_harness/platform_web');
-const origin = 'http://127.0.0.1:4917';
+const origin = 'http://localhost:4000';
+const login = `${origin}/project/pam-chat?login_hint=reviewer%40pam.local`;
 const csp = "default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const command = `
 import json, sys
@@ -26,11 +27,12 @@ print(json.dumps([state, result]))
 async function check(browser) {
   const page = await browser.newPage({viewport:{width:1366, height:850}});
   page.setDefaultTimeout(5500);
-  let state, denied = false;
+  let state, denial, session;
+  let signins = 0, apiCalls = 0;
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', e => {
-    if (e.type() === 'error' && !e.text().includes('403')) errors.push(e.text());
+    if (e.type() === 'error' && !/Failed to load resource:.*\b(401|403|503)\b/.test(e.text())) errors.push(e.text());
   });
   function apply(action, args) {
     const output = execFileSync('python3', ['-B', '-S', '-c', command], {
@@ -53,20 +55,27 @@ async function check(browser) {
       text:'Synthetic result <a href="#malformed">test</a>', sandbox:{deleted:true, sandbox_id:'fixture-vm'}});
   }
 
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     assert.equal(url.origin, origin);
-    if (url.pathname === '/manager/session.js') return route.fulfill({
-      contentType:'text/javascript', body:`window.managerToken = () => 'fixture-only';`,
-    });
-    if (url.pathname !== '/manager/api') {
-      if (!['/manager/', '/manager/app.js', '/manager/style.css'].includes(url.pathname)) return route.abort();
-      return route.fulfill({path:join(assets, url.pathname.slice(9) || 'index.html'),
-        headers:{'content-security-policy':csp}});
+    if (url.pathname === '/project/pam-chat') {
+      assert.equal(url.href, login);
+      return route.fulfill({contentType:'text/html', body:
+        '<!doctype html><title>Fixture Console</title><main id="console">Fixture Console</main>' +
+        '<script defer src="/manager/launch.js"></script>'});
     }
+    if (url.pathname !== '/manager/api') {
+      if (!['/manager/', '/manager/session.js', '/manager/launch.js', '/manager/app.js', '/manager/style.css']
+        .includes(url.pathname)) return route.abort();
+      return route.fulfill({path:join(assets, url.pathname.slice(9) || 'index.html'),
+        headers:{'content-security-policy':csp, 'referrer-policy':'same-origin'}});
+    }
+    apiCalls++;
     assert.equal(req.method(), 'POST');
-    assert.equal(req.headers()['authn-token'], 'fixture-only');
-    if (denied) return route.fulfill({status:403, json:{error:'No access'}});
+    const headers = await req.allHeaders();
+    assert.equal(headers.origin, origin);
+    assert.ok(session && headers['authn-token'] === session, 'Expected only the active fixture session');
+    if (denial) return route.fulfill(denial);
     const {action, args} = req.postDataJSON();
     if (action === 'recover') {
       assert.deepEqual(args, {id:state.runs[0].id});
@@ -85,8 +94,66 @@ async function check(browser) {
   const heading = name => page.getByRole('heading', {name, exact:true}).first().waitFor();
   const waitFor = text => page.getByText(text, {exact:true}).first().waitFor();
 
-  await page.goto(`${origin}/manager/#runs/${initial.id}/result`);
-  await heading('Step · result');
+  const deepLink = `${origin}/manager/#runs/${initial.id}/result`;
+  const stored = () => page.evaluate(() => ({
+    auth:localStorage.getItem('auth-token'), id:localStorage.getItem('id-token'),
+    preference:localStorage.getItem('fixture-preference'),
+    cookies:document.cookie.split('; ').map(entry => entry.split('=')[0]).sort(),
+  }));
+  async function assertSession() {
+    assert.deepEqual(await stored(), {auth:session, id:'fixture-id-' + signins, preference:'keep',
+      cookies:['dashAddress', 'dashAuthToken', 'fixturePreference']});
+  }
+  async function signIn(label) {
+    const action = page.getByRole('button', {name:label, exact:true});
+    assert.equal(await action.getAttribute('data-action'), 'signin');
+    await action.click();
+    await page.waitForURL(login);
+    await find('#console').waitFor();
+    assert.deepEqual(await stored(), {auth:null, id:null, preference:'keep', cookies:['fixturePreference']});
+    denial = undefined;
+    session = String(++signins).repeat(32);
+    // Emulate the two keys written by Console's OAuth callback, in the original tab.
+    await page.evaluate(({auth, id}) => {
+      localStorage.setItem('auth-token', auth);
+      localStorage.setItem('id-token', id);
+      document.cookie = 'dashAuthToken=synthetic; path=/';
+      document.cookie = 'dashAddress=synthetic; path=/';
+    }, {auth:session, id:'fixture-id-' + signins});
+    await page.waitForURL(deepLink);
+    await heading('Step · result');
+    await assertSession();
+    assert.ok(!(await page.content()).includes(session), 'Session must stay out of HTML');
+  }
+  async function reject(status, code) {
+    denial = {status, json:{error:'Fixture denial', code}};
+    const response = page.waitForResponse(r => r.url() === origin + '/manager/api' && r.status() === status);
+    await page.reload();
+    await response;
+    await heading('Connect to Console');
+    await assertSession();
+    assert.doesNotMatch(await page.content(), /Synthetic result|Fixture text/);
+  }
+
+  await page.goto(deepLink);
+  await heading('Connect to Console');
+  assert.equal(apiCalls, 0);
+  await page.evaluate(() => {
+    localStorage.setItem('fixture-preference', 'keep');
+    document.cookie = 'fixturePreference=preserve; path=/';
+  });
+  await signIn('Sign in to Console');
+  await reject(401, 'session_expired');
+  await signIn('Sign in again');
+  await reject(403, 'reviewer_required');
+  await signIn('Switch Console account');
+  for (const [status, code] of [[503, 'verification_unavailable'], [403, 'origin_mismatch']]) {
+    await reject(status, code);
+    assert.equal(await find('[data-action=signin]').count(), 0);
+    denial = undefined;
+    await button('Reconnect');
+    await heading('Step · result');
+  }
   assert.ok((await find('main').innerText()).includes('Synthetic result <a'));
   assert.equal(await find('main img, main a[href="#malformed"]').count(), 0);
   assert.equal(await page.getByText('output.txt ↗').getAttribute('href'),
@@ -193,10 +260,11 @@ async function check(browser) {
   }
   await button('New run');
   await field('message').fill('Unsaved private fixture');
-  denied = true;
+  denial = {status:403, json:{error:'No access'}};
   await heading('Connect to Console');
   assert.equal(await find('dialog *').count(), 0);
-  assert.doesNotMatch(await page.content(), /Synthetic result|private fixture|fixture-only|Check these synthetic/);
+  assert.doesNotMatch(await page.content(), /Synthetic result|private fixture|Check these synthetic/);
+  assert.ok(!(await page.content()).includes(session));
   assert.deepEqual(errors, []);
 }
 
