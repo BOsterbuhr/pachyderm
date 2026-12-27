@@ -1,4 +1,4 @@
-"""One trusted synthetic Python step per fresh, local OpenShell sandbox."""
+"""One trusted application step per fresh, local OpenShell sandbox."""
 
 import hashlib
 import json
@@ -329,10 +329,17 @@ class LiveOpenShell:
             self._cleanup(adopt_id)
             return journal.status()
 
-    def run(self, *, source=None, payload=None):
-        """Source must come from the trusted application, never a model or artifact."""
+    def run(self, *, source=None, payload=None, respond=None):
+        """Source must come from the trusted application, never a model or artifact.
+
+        A recorded VM may request one host response. The trusted callback
+        validates the guest request and returns data for the same fixed source.
+        """
         if source is not None and (not isinstance(source, str) or not source.strip()):
             raise LiveShellError("expected trusted Python source")
+        if respond is not None and (self._attempt is None or self.driver != "vm"
+                                    or source is None or not callable(respond)):
+            raise LiveShellError("a response requires a recorded VM step")
         request = _encode(dict(source=source or _SMOKE, payload=payload))
         if len(request) > _LIMIT:
             raise LiveShellError("step input too large")
@@ -347,7 +354,7 @@ class LiveOpenShell:
                                 step_sha256=hashlib.sha256(request).hexdigest(),
                                 policy_sha256=hashlib.sha256(policy).hexdigest())
             try:
-                result = self._launch(request, source is None, name, nonce, policy)
+                result = self._launch(request, source is None, name, nonce, policy, respond=respond)
             except BaseException as exc:
                 self._attempt.update(finish=False, cancel=isinstance(
                     exc, (KeyboardInterrupt, LiveShellCancelled)))
@@ -356,7 +363,7 @@ class LiveOpenShell:
                 raise LiveShellCancelled("OpenShell attempt cancelled")
             return result
 
-    def _launch(self, request, smoke, name, nonce, policy):
+    def _launch(self, request, smoke, name, nonce, policy, *, respond=None):
         gateway = self.probe()
         marker = self.home / (name + ".pending")
         state = dict(gateway=gateway, name=name, nonce=nonce, id=None)
@@ -376,7 +383,7 @@ class LiveOpenShell:
                     "--label", "pam-attempt=" + nonce, "--policy", file.name,
                     "--cpu", "1", "--memory", "256Mi", "--no-auto-providers",
                     "--detach", "--no-tty", "--timeout", "120", "-o", "json",
-                    "--", "/usr/bin/sleep", "180", timeout=180)
+                    "--", "/usr/bin/sleep", "1200" if respond is not None else "180", timeout=180)
                 state["id"] = self._owned(_decode(created), name, nonce, None)
                 if journal:
                     journal.update(phase="created", sandbox_id=state["id"])
@@ -386,18 +393,32 @@ class LiveOpenShell:
                 revision = self._verify(name, nonce, state["id"])
                 if journal:
                     journal.update(phase="executing", outcome="unknown")
-                raw = self._call(
-                    "sandbox", "exec", name, "--timeout", "15", "--no-tty",
-                    "--no-login-shell", "--workdir", "/tmp", "--",
-                    "/usr/bin/env", "python3", "-I", "-B", "-S", "-c", _BOOTSTRAP,
-                    data=request, timeout=25, limit=_LIMIT)
-                if journal:
-                    journal.check_cancelled()
-                result = _decode(raw)
+
+                def execute(data):
+                    raw = self._call(
+                        "sandbox", "exec", name, "--timeout", "15", "--no-tty",
+                        "--no-login-shell", "--workdir", "/tmp", "--",
+                        "/usr/bin/env", "python3", "-I", "-B", "-S", "-c", _BOOTSTRAP,
+                        data=data, timeout=25, limit=_LIMIT)
+                    if journal:
+                        journal.check_cancelled()
+                    if self._verify(name, nonce, state["id"]) != revision:
+                        raise LiveShellError("policy revision changed during execution")
+                    return _decode(raw)
+
+                result = execute(request)
                 if smoke and _encode(result) != _encode({"ok": True, "uid": 1500, "gid": 1500}):
                     raise LiveShellError("unexpected sandbox smoke result")
-                if self._verify(name, nonce, state["id"]) != revision:
-                    raise LiveShellError("policy revision changed during execution")
+                if respond is not None:
+                    journal.check_cancelled()
+                    reply = respond(result, journal.check_cancelled)
+                    data = _encode(dict(source=_decode(request)["source"], payload=reply))
+                    if len(data) > _LIMIT:
+                        raise LiveShellError("step response too large")
+                    journal.check_cancelled()
+                    if self._verify(name, nonce, state["id"]) != revision:
+                        raise LiveShellError("policy revision changed during host response")
+                    result = execute(data)
             except (KeyboardInterrupt, LiveShellCancelled):
                 if journal:
                     journal.update(cancel=True)
