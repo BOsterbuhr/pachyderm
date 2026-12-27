@@ -81,6 +81,9 @@ def main():
     parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)
+    local = commands.add_parser("local", help="start, check or stop local Agent Manager services")
+    local.add_argument("operation", nargs="?", default="start", choices=("start", "status", "stop", "_serve"),
+                       metavar="{start,status,stop}")
     platform = commands.add_parser("platform", help="connect an MCP client to the deployed Agent Manager")
     platform.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
     worker = commands.add_parser("worker", help="run the local OpenShell worker for Agent Manager")
@@ -115,6 +118,9 @@ def main():
             group.add_argument("--approve", metavar="SIMULATION_DIGEST")
             group.add_argument("--deny", metavar="SIMULATION_DIGEST")
     args = parser.parse_args()
+    if args.command == "local":
+        from .platform_local import serve
+        return serve(args.operation)
     if args.command == "platform":
         from .platform_client import serve
         return serve(args)

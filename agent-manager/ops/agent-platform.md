@@ -48,13 +48,18 @@ python3 -B -S ops/platform-install.py
 
 The installer verifies the local release, builds an arm64 image offline, imports it to desktop-worker and configures Console. It uses a single Recreate deployment with a PostgreSQL sidecar bound to loopback and a separate 2 GiB PVC. It does not use the Pachyderm database. A database advisory lock protects the pilot writer. State is one JSON document. This is a small single-project pilot without high availability, tenant separation or automatic backups. Only redeploy with no in-flight submission. Recheck credentials when the pilot is recreated. The manager's client certificates are valid for 30 days. Run the installer with `--rotate` to replace them and restart clients.
 
-If stopped, start each missing process in a separate terminal. Avoid duplicate forwards and workers.
+## Start the local services
+
+With Docker Desktop running, use the standalone checkout on the Mac.
 
 ```sh
-sh ops/start-vm.sh "$PWD/.runtime"
-./pam worker
-kubectl --context docker-desktop -n pam-e237-pilot port-forward --address=localhost service/pachyderm-proxy 4000:8080
+./pam local start
+./pam local status
 ```
+
+The first command starts a detached supervisor for the localhost Console forward on port 4000, the OpenShell VM gateway on 17671 and the worker. It checks the existing Docker Desktop pilot and leaves existing listeners and active workers alone. Repeating the command checks readiness without launching another supervisor. You can close the terminal. After a Mac restart, run the start command again.
+
+If a managed process exits, the supervisor restarts it. Check the private logs in `.runtime/services` if startup fails. Once runs have finished, `./pam local stop` stops only the processes this supervisor launched. It leaves the cluster, saved runs and independently started services in place.
 
 The manager and PostgreSQL run in Kubernetes. Execution needs the separate worker and gateway, currently on this Mac. The worker checks the local OpenShell VM driver and launches only packaged guests. It runs up to two VM tasks and serializes local Llama inference. A disconnected worker leaves new runs queued. The worker and client have different mutually authenticated certificates. By default each opens its own private Kubernetes tunnel. To use an existing secure loopback tunnel to manager port 8082, set `PAM_MANAGER_PORT` to its local port. A separate worker machine needs its own supported VM gateway and assets, only the worker client profile under `native/platform/worker`, and that private tunnel. This pilot was exercised with the worker on the Mac.
 

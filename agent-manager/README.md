@@ -1,6 +1,6 @@
 # Pachyderm Agent Manager · integration build
 
-**[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pam codex` or a stdio client running `./pam platform`. The cluster keeps accepted runs after the client disconnects. OpenShell execution needs the separate `./pam worker` process.
+**[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pam codex` or a stdio client running `./pam platform`. The cluster keeps accepted runs after the client disconnects. Run `./pam local start` on the Mac to bring up the Console forward, OpenShell gateway and worker in the background.
 
 **[Run the older client-owned OpenShell agents through MCP](ops/mcp-agents.md)** using a stdio client configured to launch `./pam mcp`. The model can assemble eight prebuilt agents into native pipelines, reuse the DAG for new messages and inspect verified outputs. Watch the [project DAG in Console](http://localhost:4000/project/pam-chat).
 
