@@ -144,6 +144,10 @@ class Persistent:
                 self.specs[role] = _standby(self.specs[role])
             _check(installed == previous[role], "Conversation pipeline definition changed.")
             self.pins[role] = pin
+        self._install(previous, create_input, repo, description, check)
+
+    def _install(self, previous, create_input, repo, description, check):
+        """Preview the entire change before installing the pinned worker specs."""
         changes = []
         for role, desired in self.specs.items():
             if previous.get(role) == desired:
@@ -180,9 +184,12 @@ class Persistent:
         _check(all(type(v) is str and _ID.fullmatch(v) for v in (cid, tid))
                and type(roles) is list and all(type(r) is str and r in _ROLES_ALL for r in roles)
                and "assistant" in roles and len(roles) == len(set(roles)) and packet.get("outputs") == {})
-        self.active = set(roles)
+        return self._submit(packet, live_name(cid, "in"), check)
+
+    def _submit(self, packet, repo, check):
+        cid, tid = packet["id"], packet["turn_id"]
+        self.active = set(packet["active"])
         _encoded(dict(packet, commit="0" * 32))
-        repo = live_name(cid, "in")
         self._prepare(cid, tid, repo, self.active, check)
         fingerprint = sha256(json.dumps(sorted(self.pins.items())).encode()).hexdigest()[:32]
         check()

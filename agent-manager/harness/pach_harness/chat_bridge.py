@@ -19,14 +19,20 @@ def spec(repo, parents, role, cid):
     from .chat_graph import live_name
 
     _check(repo == live_name(cid, "in") and parents and len(set(parents)) == len(parents))
-    name = live_name(cid, role)
+    return worker_spec(live_name(cid, role), parents, role, cid, f"Harness conversation {cid} agent {role}")
+
+
+def worker_spec(name, parents, role, cid, description):
+    """Build the fixed adapter shared by chat and host-validated MCP graphs."""
     source = Path(wire.__file__).read_text(encoding="utf-8")
     resources = dict(cpu=0.015, memory="128Mi", disk="128Mi")
     inputs = [dict(pfs=dict(project=_PROJECT, repo=parent, repoType="user", name=f"p{i}",
                             branch="master", glob="/turn.json")) for i, parent in enumerate(sorted(parents))]
+    # PPS sorts cross inputs by mount name. For wide fan-in, p10 precedes p2.
+    inputs.sort(key=lambda item: item["pfs"]["name"])
     # Omitted autoscaling defaults to false. A true effective default is a spec mismatch.
     return dict(pipeline=dict(project=dict(name=_PROJECT), name=name),
-                description=f"Harness conversation {cid} agent {role}",
+                description=description,
                 transform=dict(image=_IMAGE, cmd=["/usr/local/bin/python3", "-I", "-S", "-B", "-c",
                                                  source, cid, role, str(len(inputs))]),
                 input=inputs[0] if len(inputs) == 1 else dict(cross=inputs),
@@ -53,13 +59,13 @@ _INVALID = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
 
 
 @contextmanager
-def exchange(cid, role, commit, check, *, _rebind=True):
+def exchange(cid, role, commit, check, *, naming=None, _rebind=True):
     """Wait for the datum, then keep its connection open across host execution."""
     from .chat import ChatError, _forward
     from .chat_graph import live_name
 
     _check(wire._ID.fullmatch(cid) and wire._ROLE.fullmatch(role) and wire._ID.fullmatch(commit))
-    name = live_name(cid, role)
+    name = (naming or live_name)(cid, role)
     identity = dict(id=cid, role=role, commit=commit)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
@@ -102,7 +108,7 @@ def exchange(cid, role, commit, check, *, _rebind=True):
                     # Only rebind before sending even one byte of the response. Never
                     # retry an uncertain send, rerun inference, or accept changed input.
                     if _rebind and _closed(conn):
-                        with exchange(cid, role, commit, check, _rebind=False) as (fresh, deliver):
+                        with exchange(cid, role, commit, check, naming=naming, _rebind=False) as (fresh, deliver):
                             _check(wire.encode(fresh) == pinned, "The restarted worker input changed.")
                             deliver(node)
                         saved = True
