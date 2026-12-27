@@ -1,5 +1,7 @@
 # Pachyderm Agent Manager · integration build
 
+**[Run OpenShell agents through MCP](ops/mcp-agents.md)** using `./pam codex` on the local pilot, or configure your own stdio client to launch `./pam mcp`. The model can assemble eight prebuilt agents into native pipelines, reuse the DAG for new messages and inspect verified outputs. Watch the [project DAG in Console](http://localhost:4000/project/pam-chat).
+
 **[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Send messages and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). Each chat keeps one native DAG. A new input commit triggers each turn, and the harness adds a pipeline when a new agent joins. Each active agent gets a fresh offline sandbox and saves its exact response as `output.txt` in its output commit. The default shares chat content with `pam-chat` project readers. Use `--local-only` to keep the chat off Console and PFS.
 
 **[Create and run agents in Console](http://localhost:4000/project/pam-agents/agents)** in the local `pam-agents` project. The [quick start](ops/console-agents.md) walks through live output, draft approval and a versioned report. The original six-agent review stays read-only.

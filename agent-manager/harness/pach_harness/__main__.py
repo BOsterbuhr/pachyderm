@@ -76,10 +76,14 @@ def execute(store, args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Pachyderm harness • local prototype")
+    parser = argparse.ArgumentParser(description="Pachyderm harness • local prototype",
+                                     epilog="Use ./pam codex to start Codex with the local MCP server.")
     parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)
+    mcp = commands.add_parser("mcp", help="serve native Pachyderm and OpenShell agent tools over MCP stdio")
+    mcp.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
+    mcp.add_argument("--workspace", default="default", help="private MCP history name (one server per workspace)")
     chat = commands.add_parser("chat", help="open a live conversation and agent DAG in your browser")
     chat.add_argument("--local-only", action="store_true", help="keep chats off PFS and Console")
     chat.add_argument("--runtime", help="operator runtime directory with the pam-chat publisher")
@@ -107,6 +111,11 @@ def main():
             group.add_argument("--approve", metavar="SIMULATION_DIGEST")
             group.add_argument("--deny", metavar="SIMULATION_DIGEST")
     args = parser.parse_args()
+    if args.command == "mcp":
+        if os.name != "posix":
+            parser.error("MCP requires the local Docker Desktop pilot on macOS.")
+        from .mcp_server import serve
+        return serve(args)
     if args.command == "chat":
         if os.name != "posix":
             parser.error("Browser chat requires macOS or Linux.")

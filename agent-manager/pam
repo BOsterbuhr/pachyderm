@@ -1,7 +1,15 @@
 #!/bin/sh
 # Resolve the harness independently of the caller's working directory.
 set -eu
-cd "$(dirname "$0")/harness"
+root=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+if [ "${1-}" = codex ]; then
+    # Only this client session uses the server. Preserve the caller's working directory.
+    shift
+    exec codex -c "mcp_servers.pachyderm.command=$root/pam" \
+        -c 'mcp_servers.pachyderm.args=["mcp"]' \
+        -c 'mcp_servers.pachyderm.startup_timeout_sec=40' "$@"
+fi
+cd "$root/harness"
 
 # A pyenv shim may exist even when its interpreter isn't active.
 try_python() {

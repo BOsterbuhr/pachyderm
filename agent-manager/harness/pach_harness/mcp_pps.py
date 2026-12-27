@@ -28,7 +28,7 @@ class NativeRun(Persistent):
         _check(type(graph) is dict and 1 <= len(graph) <= 12)
         self.graph, self.ancestors = {}, {}
         for role, parents in graph.items():
-            _check(type(role) is str and _ROLE.fullmatch(role) and role != "in"
+            _check(type(role) is str and _ROLE.fullmatch(role) and role not in ("in", "input")
                    and type(parents) is list and all(type(p) is str and p in self.graph for p in parents)
                    and parents == sorted(set(parents)), "Invalid MCP pipeline dependency.")
             self.graph[role] = tuple(parents)

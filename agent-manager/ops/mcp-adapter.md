@@ -1,5 +1,7 @@
 # M07 local MCP transport
 
+For native Pachyderm pipelines, use the [OpenShell agent tools](mcp-agents.md) with `./pam mcp`. This page covers the original simulated actor transport.
+
 The [stdio adapter](../harness/pach_harness/mcp_adapter.py) runs a simulated
 tree for one preauthorized actor. The trusted Python launcher opens the
 [HostAdapter](../harness/pach_harness/host_adapter.py) with its own manager,

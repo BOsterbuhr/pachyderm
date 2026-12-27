@@ -55,19 +55,27 @@ class Sender:
 
 @contextmanager
 def native(root, pachd_port, ingress_port):
+    key = _private(Path(root).resolve() / "native/chat/ingress").decode()
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise ChatError("Unexpected chat ingress configuration.")
+    with publisher(root, pachd_port) as (pipeline, deployment):
+        sender = Sender(ingress_port, key)
+        sender.post()
+        yield pipeline, sender, deployment
+
+
+@contextmanager
+def publisher(root, pachd_port):
+    """Authenticate the scoped PFS/PPS writer independently of the browser bridge."""
     root = Path(root).resolve()
     cli = root / "bin/pachctl"
     directory = root / "native/chat"
     config = json.loads(_private(directory / "config"))
     context = config["v2"]["contexts"]["pam"]
     pin = json.loads(_private(root / "native/cluster.json"))
-    key = _private(directory / "ingress").decode()
     if not (config["v2"]["active_context"] == "pam" and context["project"] == "pam-chat"
-            and pin["namespace"] == "pam-e237-pilot" and context["cluster_deployment_id"] == pin["deployment_id"]
-            and re.fullmatch("[0-9a-f]{64}", key)):
+            and pin["namespace"] == "pam-e237-pilot" and context["cluster_deployment_id"] == pin["deployment_id"]):
         raise ChatError("Unexpected pilot or chat project configuration.")
-    sender = Sender(ingress_port, key)
-    sender.post()
     with TemporaryDirectory() as temp:
         path = Path(temp) / "config"
         context["pachd_address"] = f"grpc://127.0.0.1:{pachd_port}"
@@ -84,4 +92,4 @@ def native(root, pachd_port, ingress_port):
                 raise ChatError("The chat publisher belongs to a different project or cluster.")
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ChatError("Could not verify the local chat publisher. Check pachd and the robot credential.") from None
-        yield ChatPPS(cli, path), sender, json.dumps([info["id"], info["deployment_id"]])
+        yield ChatPPS(cli, path), json.dumps([info["id"], info["deployment_id"]])

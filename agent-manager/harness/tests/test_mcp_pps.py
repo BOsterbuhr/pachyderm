@@ -94,7 +94,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual({s["repo"] for s in sources}, {name(CID, r) for r in graph["join"]})
 
     def test_bad_graph_or_incomplete_active_set_is_refused_before_writes(self):
-        for graph in [{}, {"in": []}, {"bad/etc": []}, {"a": ["a"]}, {"a": ["b"], "b": ["a"]},
+        for graph in [{}, {"in": []}, {"input": []}, {"bad/etc": []}, {"a": ["a"]}, {"a": ["b"], "b": ["a"]},
                       {"a": [], "b": ["a", "a"]}, {r: [] for r in "abcdefghijklm"}]:
             with self.subTest(graph=graph), self.assertRaises(PipelineError):
                 NativeRun(self.p, graph)
