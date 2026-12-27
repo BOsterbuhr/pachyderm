@@ -5,8 +5,12 @@ root=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 if [ "${1-}" = codex ]; then
     # Only this client session uses the server. Preserve the caller's working directory.
     shift
+    mode=mcp
+    if [ -f "$root/.runtime/native/platform/manager/tls.crt" ]; then
+        mode=platform
+    fi
     exec codex -c "mcp_servers.pachyderm.command=$root/pam" \
-        -c 'mcp_servers.pachyderm.args=["mcp"]' \
+        -c "mcp_servers.pachyderm.args=[\"$mode\"]" \
         -c 'mcp_servers.pachyderm.startup_timeout_sec=40' "$@"
 fi
 cd "$root/harness"

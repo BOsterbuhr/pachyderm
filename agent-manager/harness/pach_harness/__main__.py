@@ -81,6 +81,10 @@ def main():
     parser.add_argument("--db", default="harness.sqlite3", help="SQLite session file")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments(commands)
+    platform = commands.add_parser("platform", help="connect an MCP client to the deployed Agent Manager")
+    platform.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
+    worker = commands.add_parser("worker", help="run the local OpenShell worker for Agent Manager")
+    worker.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
     mcp = commands.add_parser("mcp", help="serve native Pachyderm and OpenShell agent tools over MCP stdio")
     mcp.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
     mcp.add_argument("--workspace", default="default", help="private MCP history name (one server per workspace)")
@@ -111,6 +115,12 @@ def main():
             group.add_argument("--approve", metavar="SIMULATION_DIGEST")
             group.add_argument("--deny", metavar="SIMULATION_DIGEST")
     args = parser.parse_args()
+    if args.command == "platform":
+        from .platform_client import serve
+        return serve(args)
+    if args.command == "worker":
+        from .platform_worker import serve
+        return serve(args)
     if args.command == "mcp":
         if os.name != "posix":
             parser.error("MCP requires the local Docker Desktop pilot on macOS.")
