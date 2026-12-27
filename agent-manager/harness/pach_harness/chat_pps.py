@@ -46,12 +46,12 @@ def _spec(cid):
         resourceRequests=resources, sidecarResourceRequests=resources.copy())
 
 
-def _repo(name, kind="user"):
-    return dict(name=name, type=kind, project=dict(name=_PROJECT))
+def _repo(name, kind="user", *, project=_PROJECT):
+    return dict(name=name, type=kind, project=dict(name=project))
 
 
-def _identity(ref, repo, kind="user"):
-    _check(type(ref) is dict and ref.get("repo") == _repo(repo, kind)
+def _identity(ref, repo, kind="user", *, project=_PROJECT):
+    _check(type(ref) is dict and ref.get("repo") == _repo(repo, kind, project=project)
            and type(ref.get("id")) is str and _ID.fullmatch(ref["id"]))
     return ref["id"]
 
@@ -83,12 +83,17 @@ def _objects(raw):
 
 
 class ChatPPS:
-    def __init__(self, cli: Path, config: Path):
+    def __init__(self, cli: Path, config: Path, *, project=_PROJECT):
+        self.project = project
         self._cli, self._config = Path(cli), Path(config)
         _check(self._cli.is_absolute() and self._config.is_absolute(), "Check the chat publisher configuration.")
 
     def _call(self, *args, data=b""):
-        cmd = [str(self._cli), "--no-color", *args, "--project", _PROJECT]
+        return self._run(*args, "--project", self.project, data=data)
+
+    def _run(self, *args, data=b""):
+        # Cluster inspection and authentication commands have no --project flag.
+        cmd = [str(self._cli), "--no-color", *args]
         try:
             with TemporaryDirectory() as home:
                 return subprocess.run(cmd, input=data, cwd=home, capture_output=True, check=True,
@@ -104,14 +109,14 @@ class ChatPPS:
                and info.get("type") == "PIPELINE_TYPE_TRANSFORM" and not info.get("stopped")
                and _json(info.get("effective_spec_json")) == spec,
                "Conversation pipeline is stopped or its definition has changed.")
-        return _identity(info.get("spec_commit"), name, "spec")
+        return _identity(info.get("spec_commit"), name, "spec", project=self.project)
 
     def _existing(self, repo, tid, revision):
         # Pin prior input commits to the same revision. Never write again after an
         # ambiguous start/upload. A repeated delivery may only verify its old bytes.
         found = None
         for row in _objects(self._call("list", "commit", repo, "--origin", "user", "--raw")):
-            commit = _identity(row.get("commit"), repo)
+            commit = _identity(row.get("commit"), repo, project=self.project)
             description = row.get("description", "")
             _check(row.get("finished") and not row.get("error") and type(description) is str
                    and re.fullmatch(r"Harness turn [0-9a-f]{32} " + revision, description),
@@ -123,7 +128,8 @@ class ChatPPS:
 
     def _finished(self, repo, commit):
         info = _json(self._call("wait", "commit", f"{repo}@{commit}", "--raw"))
-        _check(_identity(info.get("commit"), repo) == commit and info.get("finished") and not info.get("error"))
+        _check(_identity(info.get("commit"), repo, project=self.project) == commit
+               and info.get("finished") and not info.get("error"))
         return info
 
     def _verify_job(self, spec, revision, commit, version="1"):
@@ -133,18 +139,18 @@ class ChatPPS:
         expected = []
         for item in inputs:
             pfs = item["pfs"]
-            expected.append(dict(pfs=dict(project=_PROJECT, repo=pfs["repo"], repo_type="user",
+            expected.append(dict(pfs=dict(project=self.project, repo=pfs["repo"], repo_type="user",
                                           name=pfs["name"], branch="master", glob=pfs["glob"], commit=commit)))
         details = job.get("details")
         _check(job.get("job") == dict(id=commit, pipeline=spec["pipeline"])
                and job.get("state") == "JOB_SUCCESS" and job.get("finished") and job.get("pipeline_version") == version
                and job.get("data_processed") == job.get("data_total") == "1"
                and all(job.get(k, "0") == "0" for k in ("data_failed", "data_skipped", "data_recovered"))
-               and _identity(job.get("output_commit"), name) == commit and type(details) is dict
+               and _identity(job.get("output_commit"), name, project=self.project) == commit and type(details) is dict
                and details.get("input") == (expected[0] if len(expected) == 1 else {"cross": expected}))
         parents = self._finished(name, commit).get("direct_provenance")
-        required = [dict(repo=_repo(i["pfs"]["repo"]), id=commit) for i in inputs]
-        required.append(dict(repo=_repo(name, "spec"), id=revision))
+        required = [dict(repo=_repo(i["pfs"]["repo"], project=self.project), id=commit) for i in inputs]
+        required.append(dict(repo=_repo(name, "spec", project=self.project), id=revision))
         _check(type(parents) is list and len(parents) == len(required)
                and all(type(p) is dict for p in parents)
                and all(any(p.get("repo") == row["repo"] and p.get("id") == row["id"] for p in parents)
@@ -152,6 +158,7 @@ class ChatPPS:
 
     def _prepare(self, repo, description, specs, progress):
         existing = set()
+        _check(all(s["pipeline"]["project"] == {"name": self.project} for s in specs.values()))
         wanted = {repo} | {s["pipeline"]["name"] for s in specs.values()}
         for row in _objects(self._call("list", "repo", "--raw")):
             ref = row.get("repo")
@@ -160,7 +167,7 @@ class ChatPPS:
             _check(type(name) is str)
             if name in wanted:
                 grants = row.get("auth_info") or {}
-                _check(ref == _repo(name) and name not in existing and type(grants) is dict
+                _check(ref == _repo(name, project=self.project) and name not in existing and type(grants) is dict
                        and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
                        and (name != repo or row.get("description") == description),
                        "Agent repository ownership or identity changed.")

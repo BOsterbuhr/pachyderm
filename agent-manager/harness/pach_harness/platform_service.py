@@ -1,4 +1,4 @@
-"""Single-writer, crash-fenced agent coordinator for the local pam-chat project."""
+"""Single-writer, crash-fenced agent coordinator for a pinned Pachyderm project."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from hashlib import sha256
@@ -14,8 +14,9 @@ from uuid import uuid4
 from . import live_shell, mcp_agents, platform_model as model
 from .chat_bridge import _IMAGE
 from .chat_persistent import _encoded
-from .chat_pps import ChatPPS, PipelineError
-from .platform_pps import Deployment
+from .chat_pps import PipelineError
+from .platform_config import CONFIG
+from .platform_pps import Deployment, publisher
 
 PRIVATE = Path("/private")
 ACTIVE = {"dispatching", "executing", "verifying"}
@@ -35,9 +36,16 @@ class Journal:
             raise RuntimeError("Manager already attached")
         self.db.execute("CREATE TABLE IF NOT EXISTS manager_v1 (id int PRIMARY KEY, data json NOT NULL)")
 
-    def load(self):
+    def load(self, binding=None):
         row = self.db.execute("SELECT data FROM manager_v1 WHERE id=1").fetchone()
-        return row[0] if row else model.seed()
+        if row:
+            if row[0].get("_binding") != binding:
+                raise RuntimeError("Manager database belongs to a different deployment or pipeline configuration.")
+            return row[0]
+        seed = model.seed()
+        if binding is not None:
+            seed["_binding"] = binding
+        return seed
 
     def save(self, state):
         data = json.dumps(state, allow_nan=False)
@@ -109,6 +117,12 @@ def validate_result(result, node):
                    for k, bound in (("input_tokens", 8192), ("output_tokens", node["budget"])))):
         raise model.Rejected("Invalid worker metrics.")
     box = result.get("sandbox")
+    if CONFIG.driver == "kubernetes":
+        from .kube_sandbox import valid_receipt
+
+        if not valid_receipt(box, node["attempt_id"]):
+            raise model.Rejected("Missing worker receipt.")
+        return
     if (type(box) is not dict or box.keys() != {"driver", "version", "image", "deleted", "revision",
             "sandbox_id", "attempt_id", "policy_sha256", "step_sha256"}
             or box["attempt_id"] != node["attempt_id"] or box["driver"] != "vm" or box["deleted"] is not True
@@ -131,14 +145,14 @@ def interrupt(state, run, node, message):
 
 
 class Manager:
-    def __init__(self, journal, pps):
+    def __init__(self, journal, pps, *, binding=None):
         self.journal, self.pps = journal, pps
         self.lock = RLock()
         self.pool = ThreadPoolExecutor(max_workers=6)
         self.busy = set()
         self.heartbeat = float("-inf")
         self.llama = False
-        self.state = journal.load()
+        self.state = journal.load(binding) if binding is not None else journal.load()
         for run, node in attempts(self.state):
             if node["status"] == "dispatching":
                 interrupt(self.state, run, node, "Input submission interrupted. Inspect the original attempt.")
@@ -186,9 +200,12 @@ class Manager:
             if action == "state":
                 active = sum(n["status"] == "executing" and "_lease" in n for _, n in attempts(self.state))
                 online = self.online()
-                answer.update(user=actor, broker=dict(online=online, active=active), models=[
-                    dict(id="builtin", name="OpenShell tools", available=online),
-                    dict(id="llama-3.1-8b-instruct", name="Llama 3.1 8B Instruct", available=online and self.llama)])
+                answer.update(user=actor, console=CONFIG.origin + "/manager/",
+                              broker=dict(online=online, active=active), models=[
+                    dict(id="builtin", name="Kubernetes tools" if CONFIG.portable else "OpenShell tools",
+                         available=online),
+                    dict(id=CONFIG.model, name=CONFIG.model if CONFIG.portable else "Llama 3.1 8B Instruct",
+                         available=online and self.llama)])
             return answer
 
     def audit(self, body):
@@ -375,7 +392,7 @@ class Manager:
                 n.update(status="failed" if payload.get("error") else "completed", verified=True,
                          output_sha256=sha256(_encoded(payload)).hexdigest(), finished_at=time.time(),
                          text=payload["text"], tokens=payload.get("input_tokens", 0) + payload.get("output_tokens", 0),
-                         cost=0)
+                         cost=None if CONFIG.portable else 0)
                 for field in ("sandbox", "error", "input_tokens", "output_tokens"):
                     if field in payload:
                         n[field] = payload[field]
@@ -391,19 +408,20 @@ def main():
     from .platform_http import serve
 
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    for _ in range(60):
-        try:
-            journal = Journal()
-            break
-        except Exception:
-            time.sleep(1)
-    else:
-        raise RuntimeError("Manager database unavailable.")
-    service = Manager(journal, ChatPPS("/usr/local/bin/pachctl", PRIVATE / "config"))
-    serve(service)
-    while True:
-        service.tick()
-        time.sleep(0.5)
+    with publisher("/usr/local/bin/pachctl", PRIVATE / "config") as (pps, binding):
+        for _ in range(60):
+            try:
+                journal = Journal()
+                break
+            except Exception:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Manager database unavailable.")
+        service = Manager(journal, pps, binding=binding)
+        serve(service)
+        while True:
+            service.tick()
+            time.sleep(0.5)
 
 
 if __name__ == "__main__":

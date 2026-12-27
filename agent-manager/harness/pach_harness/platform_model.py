@@ -11,11 +11,13 @@ from time import time
 from uuid import uuid4
 
 from . import mcp_agents, mcp_llm
+from .platform_config import CONFIG
 
 
-HUMAN = "user:reviewer@pam.local"
+HUMAN = CONFIG.reviewer
 CLIENT = "robot:manager-client"
-_CATALOG = {**mcp_llm.AGENTS, **mcp_agents.AGENTS}
+_LANGUAGE = mcp_llm._ROLES if CONFIG.portable else mcp_llm.AGENTS
+_CATALOG = {**_LANGUAGE, **mcp_agents.AGENTS}
 _ACTIVE = {"dispatching", "executing", "verifying"}
 _TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 _WAIT = {"waiting", "awaiting_approval"}
@@ -82,7 +84,7 @@ def _revision(actor, args, revision):
             _name(name)
         _check(len(set(delegates)) == len(delegates), "Duplicate delegate.")
     return dict(name=_name(args["name"]), revision=revision, kind=kind,
-                model="llama-3.1-8b-instruct" if llm else "builtin",
+                model=CONFIG.model if llm else "builtin",
                 description=_text(args.get("description", ""), 1000, True) or _CATALOG[kind],
                 instructions=instructions if llm else "", approval=approval, budget=budget,
                 delegates=delegates.copy(), owner=actor, status="draft", created_at=time())

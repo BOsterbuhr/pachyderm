@@ -1,13 +1,17 @@
 """A reusable native pipeline for each immutable managed agent revision."""
+from contextlib import contextmanager
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from threading import Lock
 
 from . import platform_transform
 from .chat_bridge import worker_spec
 from .chat_persistent import _TERMINAL, _encoded, _standby
-from .chat_pps import PipelineError, _ID, _PATH, _check, _identity, _json, _objects, _repo
+from .chat_pps import ChatPPS, PipelineError, _ID, _PATH, _check, _identity, _json, _objects, _repo
+from .platform_config import CONFIG
 
 
 # Single manager replica. Serialize only repository creation and input writes,
@@ -17,6 +21,30 @@ _WRITER = Lock()
 
 def _valid_id(value):
     return type(value) is str and _ID.fullmatch(value)
+
+
+@contextmanager
+def publisher(cli, source):
+    """Freeze the validated profile across all checks and writes, even during Secret rotations."""
+    if not CONFIG.portable:
+        yield ChatPPS(cli, source), None
+        return
+    config = CONFIG.publisher(source.read_bytes())
+    with TemporaryDirectory() as home:
+        path = Path(home) / "config"
+        path.touch(mode=0o600, exist_ok=False)
+        path.write_text(json.dumps(config))
+        pps = ChatPPS(cli, path, project=CONFIG.project)
+        info = _json(pps._run("inspect", "cluster", "--raw"))
+        _check(info.get("deployment_id") == CONFIG.deployment and not info.get("paused")
+               and not info.get("pending_restart"), "Pachyderm deployment mismatch or unavailable.")
+        identity = pps._run("auth", "whoami").decode().splitlines()
+        match = identity and re.fullmatch(r'You are "(robot:[A-Za-z0-9_.-]+)"', identity[0])
+        _check(match, "The Manager requires a project writer robot.")
+        robot = match[1]
+        grants = pps._run("auth", "get", "project", CONFIG.project).decode().splitlines()
+        _check(f"{robot}: [projectWriter]" in grants, "Expected a projectWriter grant for the publisher.")
+        yield pps, CONFIG.binding(robot)
 
 
 class Deployment:
@@ -31,6 +59,19 @@ class Deployment:
         self.description = f"Managed agent {agent} revision {revision}"
         self.spec = _standby(worker_spec(self.name, [self.repo], agent, self.name, self.description))
         source = Path(platform_transform.__file__).read_text(encoding="utf-8")
+        if CONFIG.portable:
+            _check(pipeline.project == CONFIG.project, "Unexpected publisher project.")
+            self.spec["pipeline"]["project"]["name"] = CONFIG.project
+            self.spec["input"]["pfs"]["project"] = CONFIG.project
+            self.spec["transform"]["image"] = CONFIG.image
+            if CONFIG.selector:
+                self.spec["schedulingSpec"] = {"nodeSelector": CONFIG.selector.copy()}
+            else:
+                del self.spec["schedulingSpec"]
+            # Source bytes are part of the immutable PPS spec. Preserve the pilot's exact command.
+            target = '"pam-manager"'
+            _check(source.count(target) == 1, "Unrecognized transform destination.")
+            source = source.replace(target, json.dumps(CONFIG.host))
         self.spec["transform"]["cmd"] = ["/usr/local/bin/python3", "-I", "-S", "-B", "-c", source, self.name]
 
     def _installed(self):
@@ -42,7 +83,7 @@ class Deployment:
             name = ref["name"]
             if name in wanted:
                 grants = row.get("auth_info")
-                _check(ref == _repo(name) and name not in found and type(grants) is dict
+                _check(ref == _repo(name, project=self.p.project) and name not in found and type(grants) is dict
                        and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
                        and (name != self.repo or row.get("description") == self.description),
                        "Managed agent repository ownership or identity changed.")
@@ -73,7 +114,7 @@ class Deployment:
     def _check_history(self, attempt, revision):
         seen = set()
         for row in _objects(self.p._call("list", "commit", self.repo, "--origin", "user", "--raw")):
-            _identity(row.get("commit"), self.repo)
+            _identity(row.get("commit"), self.repo, project=self.p.project)
             desc = row.get("description")
             match = type(desc) is str and re.fullmatch(r"Agent attempt ([0-9a-f]{32}) " + revision, desc)
             _check(match and match[1] not in seen and row.get("finished") and not row.get("error"),

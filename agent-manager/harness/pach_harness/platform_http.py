@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from .chat_adapter import decode
+from .platform_config import CONFIG
 from .platform_model import HUMAN, CLIENT, Rejected
 from .platform_service import PRIVATE
 
@@ -28,9 +29,11 @@ def reviewer(token):
     if not re.fullmatch("[a-f0-9]{32}", token):
         return False
     with TemporaryDirectory() as home:
-        config = json.loads((PRIVATE / "config").read_bytes())
+        source = (PRIVATE / "config").read_bytes()
+        config = CONFIG.publisher(source) if CONFIG.portable else json.loads(source)
         config["v2"]["contexts"]["pam"]["session_token"] = token
         path = Path(home) / "config"
+        path.touch(mode=0o600, exist_ok=False)
         path.write_text(json.dumps(config))
 
         def auth(*args):
@@ -41,13 +44,15 @@ def reviewer(token):
         identity = auth("whoami")
         if not identity or identity[0] != f'You are "{HUMAN}"':
             return False
-        acl = auth("get", "project", "pam-chat")
-        return any(line.startswith(HUMAN + ": [") and "projectViewer" in line for line in acl)
+        acl = auth("get", "project", CONFIG.project)
+        prefix = HUMAN + ": ["
+        return any(line.startswith(prefix) and line.endswith("]") and "projectViewer" in line[len(prefix):-1].split()
+                   for line in acl)
 
 
 def console_denial(origin, token):
     """Keep transient verification failures distinct from a stale browser login."""
-    if origin != "http://localhost:4000":
+    if origin != CONFIG.origin:
         return 403, "origin_mismatch"
     if not re.fullmatch("[a-f0-9]{32}", token):
         return 401, "session_expired"
@@ -97,6 +102,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
         if self.server.server_port == 8080 and self.path.startswith("/manager/"):
             key = self.path.split("?")[0][9:]
+            if key == "config.js":
+                script = "window.PAM_CONFIG = " + json.dumps(CONFIG.browser()) + ";\n"
+                return self.send(200, script.encode(), "text/javascript")
             if key in ASSETS:
                 name, mime = ASSETS[key]
                 return self.send(200, (WEB / name).read_bytes(), mime)
