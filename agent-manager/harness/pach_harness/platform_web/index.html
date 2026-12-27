@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Agent Manager · Pachyderm</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./session.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to workspace</a>
+  <header>
+    <a class="brand" href="#overview">
+      <svg width="33" height="33" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#5137ba"/>
+        <path d="M10 26V10L26 18L10 26Z" fill="none" stroke="#cdc3ff" stroke-width="2"/>
+        <g fill="#fff"><circle cx="10" cy="10" r="4"/><circle cx="10" cy="26" r="4"/><circle cx="26" cy="18" r="4"/></g>
+      </svg>
+      Agent Manager
+    </a>
+    <a class="project" href="/project/pam-chat">pam-chat <span aria-hidden="true">↗</span></a>
+    <div id="session"></div>
+  </header>
+  <div class="shell">
+    <nav aria-label="Agent Manager" hidden></nav>
+    <main id="main" tabindex="-1">
+      <p role="status">Connecting to Pachyderm Console…</p>
+      <noscript>Enable JavaScript to manage agents.</noscript>
+    </main>
+  </div>
+  <div id="notice" role="status"></div>
+  <dialog aria-labelledby="dialog-title"></dialog>
+</body>
+</html>
