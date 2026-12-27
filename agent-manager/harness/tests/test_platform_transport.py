@@ -35,6 +35,28 @@ class PlatformTransportTests(unittest.TestCase):
             user = "user:peer@pam.local"
             self.assertFalse(http.reviewer("a" * 32))
 
+    def test_session_denials_preserve_origin_and_classify_pachctl_errors(self):
+        origin, token = "http://localhost:4000", "b" * 32
+        with patch.object(http, "reviewer") as reviewer:
+            for site in (None, "null", "http://localhost:4001", "https://example.com"):
+                self.assertEqual((403, "origin_mismatch"), http.console_denial(site, token))
+            for wrong in ("", "malformed"):
+                self.assertEqual((401, "session_expired"), http.console_denial(origin, wrong))
+            reviewer.assert_not_called()
+            reviewer.return_value = True
+            self.assertIsNone(http.console_denial(origin, token))
+            reviewer.return_value = False
+            self.assertEqual((403, "reviewer_required"), http.console_denial(origin, token))
+            for message in (b"error: provided auth token is corrupted or has expired (try logging in again)",
+                            b"error: token expiration is in the past"):
+                reviewer.side_effect = http.subprocess.CalledProcessError(1, "pachctl", stderr=message)
+                self.assertEqual((401, "session_expired"), http.console_denial(origin, token))
+            for failure in (http.subprocess.TimeoutExpired("pachctl", 5),
+                            http.subprocess.CalledProcessError(1, "pachctl", stderr=b"connection refused"),
+                            OSError("internal details")):
+                reviewer.side_effect = failure
+                self.assertEqual((503, "verification_unavailable"), http.console_denial(origin, token))
+
     def test_private_tunnel_needs_no_kubernetes_configuration(self):
         with patch.dict(os.environ, PAM_MANAGER_PORT="18082"), patch.object(link, "_forward") as kube, \
                 patch.object(link.ssl, "create_default_context") as context, \

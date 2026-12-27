@@ -702,7 +702,17 @@ function token() {
   try { return window.managerToken() || ''; }
   catch { return ''; }
 }
-function clearSession(reason) {
+const denied = 'Sign in as reviewer@pam.local to access the pam-chat project. You’ll return here after signing in.';
+const offline = 'Could not verify access. Check your connection to Console and retry.';
+const accessHelp = {
+  session_expired: 'Your Console session has expired or belongs to an earlier installation. Sign in again as reviewer@pam.local.',
+  reviewer_required: 'This project requires reviewer@pam.local with project viewer access. Switching accounts signs you out of Console in this browser.',
+  origin_mismatch: 'Open Agent Manager at http://localhost:4000 in a regular browser tab. The browser did not confirm the local Console address.',
+  verification_unavailable: 'Console could not check your session. Your sign-in has been kept. Try reconnecting in a moment.',
+  storage_unavailable: 'Allow site data for localhost in this browser, then reload Agent Manager.',
+};
+let rejectedToken;
+function clearSession(reason, code = '') {
   generation++;
   currentToken = '';
   state = undefined;
@@ -714,11 +724,19 @@ function clearSession(reason) {
   document.title = 'Agent Manager · Pachyderm';
   session.replaceChildren();
   $('#notice').textContent = '';
+  if (!reason) {
+    main.innerHTML = '<p role="status">Checking your Console session…</p>';
+    return;
+  }
+  const action = code === 'session_expired' ? 'Sign in again' :
+    code === 'reviewer_required' ? 'Switch Console account' :
+    code === 'signed_out' ? 'Sign in to Console' : '';
+  const open = code === 'origin_mismatch'
+    ? '<a class="button primary" href="http://localhost:4000/manager/">Open local Manager</a>' : '';
   main.innerHTML = empty('Connect to Console', reason,
-    `<div class="actions"><a class="button primary" href="${project}" target="_blank" rel="noopener">Open Console ↗</a>${btn('refresh', 'Reconnect')}</div>`);
+    '<div class="actions">' + (action ? btn('signin', action, {}, 'primary') : open) +
+    btn('refresh', 'Reconnect') + '</div>');
 }
-const denied = 'Sign in to the pam-chat project from Console, then return to this tab.';
-const offline = 'Could not verify access. Check your connection to Console and retry.';
 const changed = Symbol('stale session');
 async function call(action, args) {
   const identity = token(), epoch = generation;
@@ -730,14 +748,24 @@ async function call(action, args) {
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch('./api', {
-      method:'POST', credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store',
+      method:'POST', credentials:'same-origin', mode:'same-origin', referrerPolicy:'same-origin',
+      redirect:'error', cache:'no-store',
       headers:{'Content-Type':'application/json', 'authn-token':identity},
       signal:controller.signal, body:JSON.stringify({action, args}),
     });
     const result = await response.json().catch(() => null);
     if (epoch !== generation) throw changed;
-    if (identity !== token() || [401, 403].includes(response.status)) {
-      clearSession(denied);
+    if (identity !== token()) {
+      clearSession('');
+      refresh();
+      throw changed;
+    }
+    if ([401, 403, 503].includes(response.status)) {
+      const code = Object.hasOwn(accessHelp, result?.code) ? result.code :
+        response.status === 503 ? 'verification_unavailable' :
+        response.status === 401 ? 'session_expired' : 'reviewer_required';
+      if (response.status !== 503) rejectedToken = identity;
+      clearSession(accessHelp[code], code);
       throw changed;
     }
     if (!result || (!response.ok && !result.error)) throw Error(offline);
@@ -759,9 +787,17 @@ async function call(action, args) {
 }
 
 async function refresh() {
-  const identity = token();
-  if (identity !== currentToken) clearSession(denied);
-  if (!identity || refreshing) return;
+  let identity;
+  try { identity = window.managerToken(); }
+  catch { return clearSession(accessHelp.storage_unavailable); }
+  if (identity === rejectedToken) return;
+  rejectedToken = undefined;
+  if (!identity) {
+    rejectedToken = '';
+    return clearSession(denied, 'signed_out');
+  }
+  if (identity !== currentToken) clearSession('');
+  if (refreshing) return;
   currentToken = identity;
   const epoch = generation;
   refreshing = true;
@@ -811,7 +847,16 @@ document.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
   if (!target) return;
   const {action, ...data} = target.dataset;
-  if (action === 'refresh') return refresh();
+  if (action === 'refresh') {
+    rejectedToken = undefined;
+    return refresh();
+  }
+  if (action === 'signin' && !state) {
+    try {
+      if (!window.managerSignIn(rejectedToken || '')) refresh();
+    } catch { clearSession(accessHelp.storage_unavailable); }
+    return;
+  }
   if (!state) return;
   if (action === 'close') return modal.close();
   if (busy) return;
@@ -846,7 +891,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('storage', refresh);
 window.addEventListener('focus', refresh);
 window.addEventListener('pageshow', refresh);
-window.addEventListener('pagehide', () => clearSession(denied));
+window.addEventListener('pagehide', () => { rejectedToken = undefined; clearSession(''); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(refresh, 3000);
 refresh();

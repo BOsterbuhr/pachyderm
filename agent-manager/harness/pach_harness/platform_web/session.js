@@ -1,3 +1,16 @@
 'use strict';
 window.managerToken = () => localStorage.getItem('auth-token') || '';
-if (!window.managerToken()) location.replace('/project/pam-chat');
+
+// Only clear a rejected Console session after an explicit sign-in click.
+// Credentials stay in Console. The return address is a tab-local fragment.
+window.managerSignIn = rejected => {
+  if (window.managerToken() !== rejected) return false;
+  sessionStorage.setItem('pam-manager-return', JSON.stringify({hash:location.hash, at:Date.now()}));
+  localStorage.removeItem('auth-token');
+  localStorage.removeItem('id-token');
+  for (const name of ['dashAuthToken', 'dashAddress']) {
+    document.cookie = name + '=; Path=/; Max-Age=0; SameSite=Strict';
+  }
+  location.assign('/project/pam-chat?login_hint=reviewer%40pam.local');
+  return true;
+};

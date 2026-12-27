@@ -24,6 +24,7 @@ ASSETS = {
 
 
 def reviewer(token):
+    """Validate the actual browser session and its current project grant."""
     if not re.fullmatch("[a-f0-9]{32}", token):
         return False
     with TemporaryDirectory() as home:
@@ -37,14 +38,29 @@ def reviewer(token):
                                   env={"HOME": home, "PACH_CONFIG": str(path)}, cwd=home, input=b"",
                                   check=True, capture_output=True, timeout=5).stdout.decode().splitlines()
 
-        try:
-            identity = auth("whoami")
-            if not identity or identity[0] != f'You are "{HUMAN}"':
-                return False
-            acl = auth("get", "project", "pam-chat")
-            return any(line.startswith(HUMAN + ": [") and "projectViewer" in line for line in acl)
-        except (OSError, subprocess.SubprocessError):
+        identity = auth("whoami")
+        if not identity or identity[0] != f'You are "{HUMAN}"':
             return False
+        acl = auth("get", "project", "pam-chat")
+        return any(line.startswith(HUMAN + ": [") and "projectViewer" in line for line in acl)
+
+
+def console_denial(origin, token):
+    """Keep transient verification failures distinct from a stale browser login."""
+    if origin != "http://localhost:4000":
+        return 403, "origin_mismatch"
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        return 401, "session_expired"
+    try:
+        return None if reviewer(token) else (403, "reviewer_required")
+    except subprocess.CalledProcessError as exc:
+        # Pachyderm distinguishes an expired stored token from a missing token.
+        messages = (b"provided auth token is corrupted or has expired", b"token expiration is in the past")
+        if any(message in (exc.stderr or b"") for message in messages):
+            return 401, "session_expired"
+        return 503, "verification_unavailable"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return 503, "verification_unavailable"
 
 
 class HTTP(ThreadingHTTPServer):
@@ -70,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; "
                          "form-action 'none'; base-uri 'none'; object-src 'none'")
         self.end_headers()
@@ -98,9 +114,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = manager.datum(body)
                 return self.send(202 if result is None else 200, result or {})
             if port == 8080 and self.path == "/manager/api":
-                if (self.headers.get("Origin") != "http://localhost:4000"
-                        or not reviewer(self.headers.get("authn-token", ""))):
-                    return self.send(403, {"error": "Sign into Console as reviewer@pam.local."})
+                denied = console_denial(self.headers.get("Origin"), self.headers.get("authn-token", ""))
+                if denied:
+                    status, code = denied
+                    return self.send(status, {"code": code, "error": "Console access could not be verified."})
                 actor = HUMAN
             elif port == 8082:
                 pin = sha256(self.connection.getpeercert(binary_form=True)).hexdigest()
