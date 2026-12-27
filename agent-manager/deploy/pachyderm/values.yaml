@@ -1,0 +1,57 @@
+# Optional prerequisite release ONLY. Use the pinned Pachyderm 2.12.2 chart,
+# the external-storage post-renderer and the pre-created Secrets in README.md.
+# Replace the bucket (both fields), region and proxy.host in a private copy.
+# Pass a fixed fresh pachd.clusterDeploymentID at install and on every upgrade.
+deployTarget: AMAZON
+global:
+  postgresql:
+    postgresqlPassword: ""
+    postgresqlPostgresPassword: ""
+    postgresqlExistingSecretName: pach-database
+    postgresqlExistingSecretKey: postgresql-password
+postgresql:
+  enabled: true
+  existingSecret: pach-database
+  persistence:
+    size: 10Gi
+etcd:
+  dynamicNodes: 1
+  storageSize: 10Gi
+pachd:
+  activateAuth: true
+  rootTokenSecretName: pach-root
+  oauthClientSecretSecretName: pach-api-oauth
+  storage:
+    storageURL: s3://replace-with-dedicated-bucket
+    amazon:
+      bucket: replace-with-dedicated-bucket
+      region: us-east-1
+      verifySSL: true
+      disableSSL: false
+  service:
+    type: ClusterIP
+  externalService:
+    enabled: false
+  lokiDeploy: false
+  lokiLogging: false
+  metrics:
+    enabled: false
+oidc:
+  mockIDP: false
+  requireVerifiedEmail: true
+  upstreamIDPsSecretName: pach-upstream
+console:
+  enabled: true
+  config:
+    oauthClientSecretSecretName: pach-console-oauth
+    disableTelemetry: true
+proxy:
+  enabled: true
+  host: pach.example.org
+  service:
+    type: ClusterIP
+# Publish HTTPS through the site's TLS gateway. The issuer and callbacks use
+# the public HTTPS origin while the proxy stays private inside Kubernetes.
+ingress:
+  enabled: false
+  uriHttpsProtoOverride: true
