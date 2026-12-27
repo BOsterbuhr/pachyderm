@@ -1,0 +1,133 @@
+"""A reusable native pipeline for each immutable managed agent revision."""
+from hashlib import sha256
+from pathlib import Path
+import re
+from threading import Lock
+
+from . import platform_transform
+from .chat_bridge import worker_spec
+from .chat_persistent import _TERMINAL, _encoded, _standby
+from .chat_pps import PipelineError, _ID, _PATH, _check, _identity, _json, _objects, _repo
+
+
+# Single manager replica. Serialize only repository creation and input writes,
+# leaving the actual agent jobs and their verification independent.
+_WRITER = Lock()
+
+
+def _valid_id(value):
+    return type(value) is str and _ID.fullmatch(value)
+
+
+class Deployment:
+    """PPS updates can stop old jobs. Install a distinct pipeline for each revision."""
+
+    def __init__(self, pipeline, agent, revision):
+        _check(type(agent) is str and re.fullmatch("[a-z][a-z0-9-]{0,23}", agent)
+               and type(revision) is int and 1 <= revision <= 999999999, "Invalid managed agent revision.")
+        self.p = pipeline
+        self.name = f"agent-{agent}-v{revision}"
+        self.repo = "in-" + self.name
+        self.description = f"Managed agent {agent} revision {revision}"
+        self.spec = _standby(worker_spec(self.name, [self.repo], agent, self.name, self.description))
+        source = Path(platform_transform.__file__).read_text(encoding="utf-8")
+        self.spec["transform"]["cmd"] = ["/usr/local/bin/python3", "-I", "-S", "-B", "-c", source, self.name]
+
+    def _installed(self):
+        wanted = {self.name, self.repo}
+        found = set()
+        for row in _objects(self.p._call("list", "repo", "--raw")):
+            ref = row.get("repo")
+            _check(type(ref) is dict and type(ref.get("name")) is str)
+            name = ref["name"]
+            if name in wanted:
+                grants = row.get("auth_info")
+                _check(ref == _repo(name) and name not in found and type(grants) is dict
+                       and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
+                       and (name != self.repo or row.get("description") == self.description),
+                       "Managed agent repository ownership or identity changed.")
+                found.add(name)
+        _check(not found or found == wanted, "Incomplete managed agent deployment.")
+        return bool(found)
+
+    def _pin(self):
+        _check(self._installed(), "Missing managed agent deployment.")
+        return dict(pipeline=self.name, repo=self.repo, version="1", spec_commit=self.p._revision(self.spec))
+
+    def _require(self, pin):
+        expected = self._pin()
+        _check(type(pin) is dict and all(pin.get(k) == v for k, v in expected.items()),
+               "Managed agent deployment changed.")
+
+    def deploy(self):
+        with _WRITER:
+            if not self._installed():
+                create = ("create", "pipeline", "--file", "-")
+                data = _encoded(self.spec)
+                _check(_json(self.p._call(*create, "--dry-run", "--raw", data=data)) == self.spec,
+                       "Unexpected managed agent pipeline defaults.")
+                self.p._call("create", "repo", self.repo, "--description", self.description)
+                self.p._call(*create, data=data)
+            return self._pin()
+
+    def _check_history(self, attempt, revision):
+        seen = set()
+        for row in _objects(self.p._call("list", "commit", self.repo, "--origin", "user", "--raw")):
+            _identity(row.get("commit"), self.repo)
+            desc = row.get("description")
+            match = type(desc) is str and re.fullmatch(r"Agent attempt ([0-9a-f]{32}) " + revision, desc)
+            _check(match and match[1] not in seen and row.get("finished") and not row.get("error"),
+                   "Unexpected or unfinished managed agent input.")
+            _check(match[1] != attempt, "Agent attempt already submitted. Inspect its original commit.")
+            seen.add(match[1])
+
+    def start(self, packet, pin):
+        _check(type(packet) is dict and _valid_id(packet.get("attempt_id")), "Invalid agent attempt.")
+        attempt = packet["attempt_id"]
+        payload = _encoded(packet)
+        with _WRITER:
+            self._require(pin)
+            self._check_history(attempt, pin["spec_commit"])
+            message = f"Agent attempt {attempt} {pin['spec_commit']}"
+            try:
+                raw = self.p._call("start", "commit", self.repo + "@master", "--message", message)
+                commit = raw.decode("ascii").strip()
+                _check(_valid_id(commit))
+                path = f"{self.repo}@{commit}:{_PATH}"
+                self.p._call("put", "file", path, "--file", "-", data=payload)
+                self.p._call("finish", "commit", f"{self.repo}@{commit}")
+                self.p._finished(self.repo, commit)
+                _check(self.p._call("get", "file", path) == payload)
+            except (PipelineError, UnicodeError):
+                raise PipelineError(f"Submission unconfirmed. Inspect {self.repo} for attempt {attempt}.") from None
+            return commit
+
+    def verify(self, commit, pin, result):
+        _check(_valid_id(commit) and type(result) is dict and type(result.get("text")) is str
+               and result["text"].strip(), "Invalid managed agent result.")
+        self._require(pin)
+        self.p._verify_job(self.spec, pin["spec_commit"], commit, pin["version"])
+        prefix = f"{self.name}@{commit}:/"
+        files = {"agent.json": _encoded(result), "output.txt": result["text"].encode()}
+        digest = ""
+        for name, data in files.items():
+            _check(self.p._call("get", "file", prefix + name) == data, "Managed agent output mismatch.")
+            digest += sha256(data).hexdigest() + "  " + name + "\n"
+        _check(self.p._call("get", "file", prefix + "digest.txt") == digest.encode(),
+               "Managed agent digest mismatch.")
+        self._require(pin)
+
+    def abort(self, commit, pin):
+        """Only stop this revision's matching nonterminal job. Never stop a pipeline."""
+        try:
+            _check(_valid_id(commit))
+            self._require(pin)
+            key = f"{self.name}@{commit}"
+            job = _json(self.p._call("inspect", "job", key, "--raw"))
+            if (job.get("job") == dict(id=commit, pipeline=self.spec["pipeline"])
+                    and job.get("pipeline_version") == pin["version"]
+                    and not job.get("finished") and job.get("state") not in _TERMINAL):
+                self.p._call("stop", "job", key)
+        except PipelineError:
+            # Best effort. Don't obscure the original error or retry an ambiguous stop.
+            pass
