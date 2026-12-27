@@ -146,15 +146,35 @@ class Host:
         return _TOOLS
 
     def call_tool(self, name, args):
-        if name not in _SCHEMAS or not _valid(args, _SCHEMAS[name]):
-            return {"error": "Unknown Manager tool or invalid arguments. Check tools/list."}
+        tool = name if name in _SCHEMAS else "unknown"
+        valid = tool != "unknown" and _valid(args, _SCHEMAS[tool])
+        if not valid:
+            reply = {"error": "Unknown Manager tool or invalid arguments. Check tools/list."}
+        else:
+            try:
+                reply = self._dispatch(tool.removeprefix("pachyderm_"), args.copy())
+                if _size(reply) > _MAX - 64:
+                    reply = {"error": "Response too large for MCP. Inspect it in Console."}
+            except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+                reply = {"error": "Manager connection unavailable. Inspect history before resubmitting."}
+
+        # Audit the model-facing call once, independent of internal polling. Never
+        # send arbitrary tool names, arguments, output, errors or client metadata.
+        run_id = None
+        if valid:
+            if tool == "pachyderm_evaluate":
+                run_id = args["run_id"]
+            else:
+                run_id = reply.get("id", args.get("id"))
+            if not _valid(run_id, _ID):
+                run_id = None
+        audit = dict(tool=tool, outcome="error" if "error" in reply else "success", run_id=run_id)
         try:
-            reply = self._dispatch(name.removeprefix("pachyderm_"), args.copy())
+            recorded = self.request("/audit", audit) == {}
         except OSError:
-            return {"error": "Manager connection unavailable. Inspect history before resubmitting."}
-        if _size(reply) > _MAX:
-            return {"error": "Response too large for MCP. Inspect it in Console."}
-        return reply
+            recorded = False
+        # An unconfirmed audit must never trigger a second mutation.
+        return reply if recorded else dict(reply, audit_unconfirmed=True)
 
     def _dispatch(self, action, args):
         offset = args.pop("offset", 0)

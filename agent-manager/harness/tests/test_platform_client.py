@@ -25,9 +25,13 @@ class ClientTests(unittest.TestCase):
         self.state = model.seed()
         for a in self.state["agents"]:
             a.update(status="deployed", pin=dict(pipeline="agent-" + a["name"] + "-v1", version="1"))
+        self.audit = []
         self.host = client.Host(Mock(side_effect=self.request))
 
     def request(self, path, body):
+        if path == "/audit":
+            self.audit.append(body)
+            return {}
         self.assertEqual(path, "/api")
         self.assertEqual(body.keys(), {"action", "args"})
         try:
@@ -62,7 +66,10 @@ class ClientTests(unittest.TestCase):
         for args in [dict(TASK, actor=model.HUMAN), dict(TASK, steps=[dict(STEPS[0], cmd=["private"])]),
                      dict(TASK, steps=[dict(STEPS[0], needs=["x", "x"])]), dict(TASK, message="x" * 4001)]:
             self.assertIn("error", self.host.call_tool("pachyderm_run", args))
-        self.host.request.assert_not_called()
+        self.assertEqual(len(self.host.request.call_args_list), 11)
+        self.assertTrue(all(c.args[0] == "/audit" for c in self.host.request.call_args_list))
+        self.assertEqual(self.audit[1:8], [dict(tool="unknown", outcome="error", run_id=None)] * 7)
+        self.assertEqual(self.audit[8:], [dict(tool="pachyderm_run", outcome="error", run_id=None)] * 4)
 
     def test_agent_workflow_memory_and_control(self):
         self.assertTrue(self.invoke("state")["broker"]["online"])
@@ -125,7 +132,32 @@ class ClientTests(unittest.TestCase):
         request = Mock(side_effect=OSError("private"))
         result = client.Host(request).call_tool("pachyderm_run", TASK)
         self.assertNotIn("private", result["error"])
-        request.assert_called_once()
+        self.assertTrue(result["audit_unconfirmed"])
+        self.assertEqual([c.args[0] for c in request.call_args_list], ["/api", "/audit"])
+
+    def test_audit_once_per_call_including_reads_polls_rejections_and_failures(self):
+        run = self.invoke("run", **TASK)
+        with patch.object(client.time, "sleep", side_effect=lambda _: self.state["runs"][0].update(status="paused")):
+            self.invoke("inspect", id=run["id"], wait_seconds=2)
+        self.invoke("history", conversation="chat")
+        self.host.call_tool("pachyderm_run", dict(TASK, message="conflicting input"))
+        self.host.call_tool("private-tool-name", {"secret": "private"})
+        self.assertEqual(self.audit, [
+            dict(tool="pachyderm_run", outcome="success", run_id=run["id"]),
+            dict(tool="pachyderm_inspect", outcome="success", run_id=run["id"]),
+            dict(tool="pachyderm_history", outcome="success", run_id=None),
+            dict(tool="pachyderm_run", outcome="error", run_id=None),
+            dict(tool="unknown", outcome="error", run_id=None)])
+        self.assertEqual([c.args[0] for c in self.host.request.call_args_list].count("/api"), 5)
+
+    def test_lost_audit_acknowledgement_preserves_mutation_without_retry(self):
+        for failure in (OSError("private"), {"error": "private"}):
+            request = Mock(side_effect=[dict(id="a" * 32, status="queued", nodes={}), failure])
+            result = client.Host(request).call_tool("pachyderm_run", TASK)
+            self.assertEqual(result, dict(id="a" * 32, status="queued", nodes={}, audit_unconfirmed=True))
+            self.assertEqual([c.args[0] for c in request.call_args_list], ["/api", "/audit"])
+            self.assertEqual(request.call_args.args[1],
+                             dict(tool="pachyderm_run", outcome="success", run_id="a" * 32))
 
     def test_serve_uses_only_manager_identity(self):
         with patch.object(client, "link") as link, patch.object(client, "serve_tools") as serve:
