@@ -1,5 +1,7 @@
 # Test the local Agent Manager
 
+For an empty installation, follow [Set up Agent Manager on a second cluster](separate-cluster.md). It includes the fresh Console configuration and a prompt that creates the six-step workflow. The saved workflow below belongs to the existing pilot.
+
 Use [Agent Manager](http://localhost:4000/manager/) in the Docker Desktop pilot. Console and MCP share a registry, scheduler, audit history and approval queue in the authenticated `pam-chat` project.
 
 Open [Agent Manager](http://localhost:4000/manager/), select **Sign in to Console** and use `reviewer@pam.local`. From the standalone Agent Manager checkout, copy the test password locally with `jq -j .password .runtime/native/oidc/reviewer.json | pbcopy`. Clear the clipboard after pasting. After a successful sign-in, the same tab returns to your Manager page. The local Console also has an **Agent Manager** link in the lower right on project and lineage pages. Use `localhost` on port 4000 for this local issuer. Keep all messages, agent instructions, memory and files synthetic. Project readers can see saved inputs and results.
