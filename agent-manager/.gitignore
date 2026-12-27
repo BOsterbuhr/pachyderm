@@ -8,3 +8,6 @@ __pycache__/
 .env*
 .DS_Store
 !evidence/verify-public.pem
+
+# Local Helm, source and OCI release archives
+/deploy/dist/

@@ -1,0 +1,7 @@
+**
+!deploy/requirements.txt
+!deploy/install_cli.py
+!harness/pach_harness/*.py
+!harness/pach_harness/platform_web/*.html
+!harness/pach_harness/platform_web/*.css
+!harness/pach_harness/platform_web/*.js
