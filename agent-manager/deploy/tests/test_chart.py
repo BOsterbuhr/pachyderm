@@ -180,9 +180,37 @@ class Chart(unittest.TestCase):
         self.assertEqual(by_port[8081]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"], "data")
         self.assertEqual(by_port[8081]["podSelector"]["matchLabels"]["pipelineProject"], "reports")
 
+    def test_console_gateway_and_tls(self):
+        values = dict(DEFAULT, console={"origin": "https://pam.example.org"},
+                      gateway={"upstream": "http://proxy.data.svc:8088",
+                               "ingress": {"enabled": True, "className": "edge", "tlsSecretName": "console-cert"}})
+        docs = objects(values)
+        ingress = docs["Ingress", "alpha-gateway"]["spec"]
+        self.assertEqual(ingress["tls"], [{"hosts": ["pam.example.org"], "secretName": "console-cert"}])
+        self.assertEqual(ingress["rules"][0]["host"], "pam.example.org")
+        self.assertEqual(ingress["rules"][0]["http"]["paths"][0]["backend"]["service"]["name"],
+                         "alpha-gateway")
+        spec = pod(docs, "alpha-gateway")
+        self.assertFalse(spec["automountServiceAccountToken"])
+        self.assertFalse(any("secret" in v for v in spec["volumes"]))
+        conf = docs["ConfigMap", "alpha-gateway"]["data"]["nginx.conf"]
+        for text in ("proxy_pass http://alpha:8080;", "proxy_pass http://proxy.data.svc:8088;",
+                     "proxy_set_header authn-token $http_authn_token;", "proxy_set_header Host pam.example.org;",
+                     "proxy_set_header X-Forwarded-Proto https;", "/manager/launch.js"):
+            self.assertIn(text, conf)
+        self.assertNotIn("8081", conf)
+        self.assertNotIn("8082", conf)
+        def checksum(resources):
+            meta = resources["Deployment", "alpha-gateway"]["spec"]["template"]["metadata"]
+            return meta["annotations"]["checksum/gateway"]
+        self.assertNotEqual(checksum(docs), checksum(self.docs))
+        docs = objects(dict(DEFAULT, gateway={"enabled": False}))
+        self.assertFalse(any(name == "alpha-gateway" for _, name in docs))
+
     def test_invalid_configuration_is_rejected(self):
         cases = [
             {"pachyderm": {"deploymentId": ""}},
+            {"pachyderm": {"deploymentId": "demo", "project": "x" * 18}},
             {"pachyderm": {"deploymentId": "demo", "address": "http://invalid"}},
             {"pachyderm": {"deploymentId": "demo", "namespace": "pam-sandboxes"}},
             {"sandbox": {"namespace": "team"}}, {"sandbox": {"namespace": "default"}},

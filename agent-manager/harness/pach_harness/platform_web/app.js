@@ -3,7 +3,16 @@
 // State is scoped to the current Console login. Only route identifiers go into the URL.
 const $ = selector => document.querySelector(selector);
 const main = $('#main'), nav = $('nav'), session = $('#session'), modal = $('dialog');
-const project = '/project/pam-chat';
+if (!window.PAM_CONFIG) {
+  main.textContent = 'Manager settings could not be loaded. Check the Console route and reload this page.';
+  throw new Error('Missing Agent Manager configuration');
+}
+const {project: workspace, reviewer, origin: consoleOrigin, driver} = window.PAM_CONFIG;
+const reviewerEmail = reviewer.slice(5);
+const project = '/project/' + encodeURIComponent(workspace);
+$('.project').href = project;
+$('#project-name').textContent = workspace;
+$('.project').hidden = false;
 const kinds = {
   planner: 'Plan the work',
   analyst: 'Analyze the input',
@@ -97,6 +106,7 @@ const newRun = (data = {}, text = 'New run') => btn('start', text, data, 'primar
 const newAgent = () => btn('draft', 'Create agent', {}, 'primary', 'plus');
 const newWorkflow = () => btn('design', 'New workflow', {}, 'primary', 'plus');
 const cost = steps => {
+  if (driver === 'kubernetes') return '—';
   const known = steps.filter(n => Number.isFinite(n.cost));
   return known.length ? `$${known.reduce((n, item) => n + item.cost, 0).toFixed(4)}` : '—';
 };
@@ -105,7 +115,7 @@ const tokens = steps => measured(steps, 'tokens');
 function nativeLinks(step) {
   if (!step.pipeline) return '';
   const p = encodeURIComponent(step.pipeline), c = encodeURIComponent(step.commit);
-  let links = external(`/lineage/pam-chat/pipelines/${p}`, 'Pipeline');
+  let links = external(`/lineage/${encodeURIComponent(workspace)}/pipelines/${p}`, 'Pipeline');
   if (step.commit) {
     links += external(`${project}/jobs/subjobs?selectedJobs=${c}&pipelineStep=${p}`, 'Job');
     links += external(`${project}/pipelines/${p}/jobs/${c}/logs`, 'Job logs');
@@ -250,7 +260,7 @@ function workflows(name) {
 
 function receipt(s) {
   return facts([
-    ['Sandbox', esc(s.sandbox_id)], ['Cleanup', badge(s.deleted ? 'deleted' : 'retained')],
+    ['Runtime', esc(s.driver || driver)], ['Sandbox', esc(s.sandbox_id)], ['Cleanup', badge(s.deleted ? 'deleted' : 'retained')],
     ['Image', esc(s.image)], ['Policy SHA-256', esc(s.policy_sha256)],
   ]);
 }
@@ -369,7 +379,7 @@ function models() {
 function sandboxes() {
   const receipts = state.runs.flatMap(run => nodes(run).filter(step => step.sandbox && !step.reused_from)
     .map(step => ({run, step})));
-  return title('Sandboxes', 'Inspect OpenShell execution and cleanup receipts.') +
+  return title('Sandboxes', 'Inspect execution and cleanup receipts for each attempt.') +
     (receipts.length ? receipts.map(({run, step}) => panel(`${step.name} · ${short(run.id)}`, receipt(step.sandbox),
       link('Inspect step →', 'runs', run.id, step.name))).join('') :
       empty('No receipts yet', 'Receipts appear after sandbox execution.'));
@@ -382,7 +392,7 @@ function evaluations() {
       empty('No evaluations', 'Choose a verified step in a run and select Evaluate output.', link('Browse runs →', 'runs')));
 }
 function governance() {
-  return title('Governance', 'Permissions and dispatch policies for the local workspace.', link('Review queue →', 'approvals')) +
+  return title('Governance', 'Permissions and dispatch policies for this workspace.', link('Review queue →', 'approvals')) +
     panel('Access by identity', `<p>Signed in as <strong>${esc(state.user)}</strong>. MCP clients share one identity.</p>` +
       table(['Access', 'Console reviewer', 'Shared MCP client'], [
         ['Create and revise agents', 'All agents', 'Own agents with no suspended or retired revisions'],
@@ -430,8 +440,8 @@ function metrics() {
     ]) + '<p class="meta">Run duration includes queue and approval time. Each retry counts as a separate run.</p>') +
     panel('Resource usage', facts([
       ['Input tokens', measured(steps, 'input_tokens')], ['Output tokens', measured(steps, 'output_tokens')],
-      ['Mean step duration', meanTime(steps, 'started_at')], ['Local API spend', cost(steps)],
-    ]) + `<p class="meta">Local inference costs $0 in API fees. Hardware costs are excluded.
+      ['Mean step duration', meanTime(steps, 'started_at')], [driver === 'vm' ? 'Local API spend' : 'Reported spend', cost(steps)],
+    ]) + `<p class="meta">Check provider billing for actual charges. Hardware costs are excluded.
       Totals omit reused steps. Durations include only steps or runs with both timestamps. A dash means no reported data.</p>`) +
     panel('Agent executions', rows.length ?
       table(['Revision', 'Started', 'Completed', 'Failed', 'Mean duration', 'Input tokens', 'Output tokens', 'API cost'], rows)
@@ -687,7 +697,7 @@ function render() {
   const before = document.activeElement;
   const focused = before?.matches('button, a, summary') ? before.outerHTML : '';
   main.innerHTML = (!state.broker.online ?
-    '<div class="warning" role="status">Sandbox broker offline. Check the local service before starting work.</div>' : '') +
+    '<div class="warning" role="status">Sandbox broker offline. Check the worker before starting work.</div>' : '') +
     (Object.hasOwn(pages, page) ? pages[page](...params) : missing());
   main.querySelectorAll('details').forEach((el, i) => { el.open = !!expanded[i]; });
   main.querySelectorAll('.scroll').forEach((el, i) => {
@@ -702,14 +712,14 @@ function token() {
   try { return window.managerToken() || ''; }
   catch { return ''; }
 }
-const denied = 'Sign in as reviewer@pam.local to access the pam-chat project. You’ll return here after signing in.';
+const denied = `Sign in as ${reviewerEmail} to access the ${workspace} project. You’ll return here after signing in.`;
 const offline = 'Could not verify access. Check your connection to Console and retry.';
 const accessHelp = {
-  session_expired: 'Your Console session has expired or belongs to an earlier installation. Sign in again as reviewer@pam.local.',
-  reviewer_required: 'This project requires reviewer@pam.local with project viewer access. Switching accounts signs you out of Console in this browser.',
-  origin_mismatch: 'Open Agent Manager at http://localhost:4000 in a regular browser tab. The browser did not confirm the local Console address.',
+  session_expired: `Your Console session has expired or belongs to an earlier installation. Sign in again as ${reviewerEmail}.`,
+  reviewer_required: `This project requires ${reviewerEmail} with project viewer access. Switching accounts signs you out of Console in this browser.`,
+  origin_mismatch: `Open Agent Manager at ${consoleOrigin} in a regular browser tab. The browser did not confirm the Console address.`,
   verification_unavailable: 'Console could not check your session. Your sign-in has been kept. Try reconnecting in a moment.',
-  storage_unavailable: 'Allow site data for localhost in this browser, then reload Agent Manager.',
+  storage_unavailable: `Allow site data for Console in this browser, then reload Agent Manager.`,
 };
 let rejectedToken;
 function clearSession(reason, code = '') {
@@ -732,7 +742,7 @@ function clearSession(reason, code = '') {
     code === 'reviewer_required' ? 'Switch Console account' :
     code === 'signed_out' ? 'Sign in to Console' : '';
   const open = code === 'origin_mismatch'
-    ? '<a class="button primary" href="http://localhost:4000/manager/">Open local Manager</a>' : '';
+    ? `<a class="button primary" href="${esc(consoleOrigin)}/manager/">Open Manager</a>` : ``;
   main.innerHTML = empty('Connect to Console', reason,
     '<div class="actions">' + (action ? btn('signin', action, {}, 'primary') : open) +
     btn('refresh', 'Reconnect') + '</div>');

@@ -1,0 +1,172 @@
+{{- define "pam.gatewayConfig" -}}
+{{- $origin := urlParse .Values.console.origin -}}
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr crit;
+events { worker_connections 512; }
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path /tmp/client;
+  proxy_temp_path /tmp/proxy;
+  fastcgi_temp_path /tmp/fastcgi;
+  uwsgi_temp_path /tmp/uwsgi;
+  scgi_temp_path /tmp/scgi;
+  map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+  # Preserve the Console origin. The proxy never reads the MCP or worker keys.
+  server {
+    listen 8080;
+    absolute_redirect off;
+    location = /_pam/health { return 200 'ok'; }
+    location = /manager { return 308 /manager/; }
+    location ^~ /manager/ {
+      proxy_pass http://{{ include "pam.fullname" . }}:8080;
+      proxy_set_header Authorization "";
+      proxy_set_header Cookie "";
+      proxy_set_header Host {{ $origin.host }};
+      proxy_set_header Origin $http_origin;
+      proxy_set_header authn-token $http_authn_token;
+      client_max_body_size 128k;
+    }
+    # Inject only into Console navigation pages. Never rewrite PFS files.
+    location / {
+      proxy_http_version 1.1;
+      proxy_set_header Host {{ $origin.host }};
+      proxy_set_header X-Forwarded-Proto {{ $origin.scheme }};
+      proxy_set_header X-Forwarded-Host {{ $origin.host }};
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $connection_upgrade;
+      proxy_pass {{ .Values.gateway.upstream }};
+      proxy_buffering off;
+      client_max_body_size 0;
+      location ~ ^/(?:$|project(?:/|$)|lineage(?:/|$)|oauth/) {
+        proxy_set_header Host {{ $origin.host }};
+        proxy_set_header X-Forwarded-Proto {{ $origin.scheme }};
+        proxy_set_header X-Forwarded-Host {{ $origin.host }};
+        proxy_set_header Accept-Encoding "";
+        proxy_pass {{ .Values.gateway.upstream }};
+        sub_filter '</body>' '<script defer src="/manager/launch.js"></script></body>';
+      }
+    }
+  }
+}
+{{- end -}}
+
+{{- if .Values.gateway.enabled }}
+{{- $name := printf "%s-gateway" .Release.Name }}
+{{- $origin := urlParse .Values.console.origin }}
+{{- $host := first (splitList ":" $origin.host) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+data:
+  nginx.conf: |
+    {{- include "pam.gatewayConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "pam.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pam.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        {{- include "pam.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gateway
+      annotations:
+        checksum/gateway: {{ include "pam.gatewayConfig" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pam.pullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- include "pam.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ .Values.gateway.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["nginx", "-c", "/config/nginx.conf", "-g", "daemon off;"]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /manager/, port: http}
+            timeoutSeconds: 4
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /_pam/health, port: http}
+            periodSeconds: 10
+          securityContext:
+            {{- include "pam.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+{{- if .Values.gateway.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+  {{- with .Values.gateway.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.gateway.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ .Values.gateway.ingress.tlsSecretName | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port: {name: http}
+{{- end }}
+{{- end }}

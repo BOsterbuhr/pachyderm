@@ -6,8 +6,11 @@ const {chromium} = require('playwright-core');
 
 const harness = join(__dirname, '../../harness');
 const assets = join(harness, 'pach_harness/platform_web');
-const origin = 'http://localhost:4000';
-const login = `${origin}/project/pam-chat?login_hint=reviewer%40pam.local`;
+const portable = process.argv.includes('--portable');
+const origin = portable ? 'https://console.example.org' : 'http://localhost:4000';
+const project = portable ? 'analytics-team' : 'pam-chat';
+const reviewer = portable ? 'operator@example.org' : 'reviewer@pam.local';
+const login = `${origin}/project/${project}?login_hint=${encodeURIComponent(reviewer)}`;
 const csp = "default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const command = `
 import json, sys
@@ -58,7 +61,11 @@ async function check(browser) {
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     assert.equal(url.origin, origin);
-    if (url.pathname === '/project/pam-chat') {
+    if (url.pathname === '/manager/config.js') {
+      const settings = {origin, project, reviewer:'user:' + reviewer, driver:portable ? 'kubernetes' : 'vm'};
+      return route.fulfill({contentType:'application/javascript', body:'window.PAM_CONFIG=' + JSON.stringify(settings)});
+    }
+    if (url.pathname === `/project/${project}`) {
       assert.equal(url.href, login);
       return route.fulfill({contentType:'text/html', body:
         '<!doctype html><title>Fixture Console</title><main id="console">Fixture Console</main>' +
@@ -157,9 +164,9 @@ async function check(browser) {
   assert.ok((await find('main').innerText()).includes('Synthetic result <a'));
   assert.equal(await find('main img, main a[href="#malformed"]').count(), 0);
   assert.equal(await page.getByText('output.txt ↗').getAttribute('href'),
-    `/project/pam-chat/repos/pipeline-report/commit/${artifact}/output.txt`);
+    `/project/${project}/repos/pipeline-report/commit/${artifact}/output.txt`);
   assert.equal(await page.getByText('Job logs ↗').getAttribute('href'),
-    `/project/pam-chat/pipelines/pipeline-report/jobs/${artifact}/logs`);
+    `/project/${project}/pipelines/pipeline-report/jobs/${artifact}/logs`);
   await find('.graph a').first().click();
   await heading('Step · source');
   await button('Evaluate output');
@@ -254,7 +261,7 @@ async function check(browser) {
       assert.equal(values['Output tokens'], '13');
       assert.equal(values['Mean step duration'], '7.0 s');
       assert.equal(values.Retries, '1');
-      assert.equal(values['Local API spend'], '$0.0000');
+      assert.equal(values[portable ? 'Reported spend' : 'Local API spend'], portable ? '—' : '$0.0000');
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, view);
   }

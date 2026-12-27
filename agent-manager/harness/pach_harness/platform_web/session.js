@@ -11,6 +11,7 @@ window.managerSignIn = rejected => {
   for (const name of ['dashAuthToken', 'dashAddress']) {
     document.cookie = name + '=; Path=/; Max-Age=0; SameSite=Strict';
   }
-  location.assign('/project/pam-chat?login_hint=reviewer%40pam.local');
+  const {project, reviewer} = window.PAM_CONFIG;
+  location.assign(`/project/${encodeURIComponent(project)}?login_hint=${encodeURIComponent(reviewer.slice(5))}`);
   return true;
 };
