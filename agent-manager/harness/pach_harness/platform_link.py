@@ -1,8 +1,9 @@
-"""Private local pilot tunnel. Worker and model use distinct client credentials."""
+"""Private mTLS transport for Kubernetes and local clients. Worker and model use distinct client credentials."""
 from contextlib import contextmanager
 from http.client import HTTPSConnection, HTTPException
 import json
 import os
+import re
 import ssl
 
 from .chat import ChatError, _forward
@@ -14,8 +15,10 @@ def link(root, role):
     ctx = ssl.create_default_context(cafile=str(directory / "ca.crt"))
     ctx.load_cert_chain(directory / "tls.crt", directory / "tls.key")
 
+    host = "127.0.0.1"
+
     def request(path, body):
-        conn = HTTPSConnection("127.0.0.1", port, context=ctx, timeout=12)
+        conn = HTTPSConnection(host, port, context=ctx, timeout=12)
         try:
             conn.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
             response = conn.getresponse()
@@ -30,6 +33,21 @@ def link(root, role):
         finally:
             conn.close()
     forwarded = os.environ.get("PAM_MANAGER_PORT")
+    if os.environ.get("PAM_PORTABLE") == "true" and role == "worker":
+        host = os.environ.get("PAM_MANAGER_HOST", "")
+        if forwarded or not host or len(host) > 253 or not all(
+                re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", label) for label in host.split(".")):
+            raise OSError("Expected the Manager Service DNS name.")
+        port = 8082
+        yield request
+        return
+    # Codex may start the stdio server with a clean environment. Keep the
+    # loopback port next to the client certificate, never in a project file.
+    port_file = directory / "port"
+    if role == "manager" and not forwarded and port_file.is_file():
+        forwarded = port_file.read_text(encoding="ascii").strip()
+        if not forwarded:
+            raise OSError("Expected a private loopback port.")
     if forwarded:
         if not forwarded.isascii() or not forwarded.isdigit() or len(forwarded) > 5 or not 1 <= int(forwarded) <= 65535:
             raise OSError("Use a valid private manager tunnel port.")

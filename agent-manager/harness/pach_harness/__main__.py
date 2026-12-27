@@ -86,7 +86,7 @@ def main():
                        metavar="{start,status,stop}")
     platform = commands.add_parser("platform", help="connect an MCP client to the deployed Agent Manager")
     platform.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
-    worker = commands.add_parser("worker", help="run the local OpenShell worker for Agent Manager")
+    worker = commands.add_parser("worker", help="run the configured Agent Manager worker")
     worker.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
     mcp = commands.add_parser("mcp", help="serve native Pachyderm and OpenShell agent tools over MCP stdio")
     mcp.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")

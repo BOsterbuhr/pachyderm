@@ -9,8 +9,23 @@ if [ "${1-}" = codex ]; then
     if [ -f "$root/.runtime/native/platform/manager/tls.crt" ]; then
         mode=platform
     fi
+    args="[\"$mode\"]"
+    if [ -n "${PAM_CLIENT_PROFILE-}" ]; then
+        case "$PAM_CLIENT_PROFILE" in
+            /*) ;;
+            *) echo 'PAM_CLIENT_PROFILE must be an absolute directory.' >&2; exit 2 ;;
+        esac
+        case "$PAM_CLIENT_PROFILE" in
+            *[!a-zA-Z0-9_./\ -]*) echo 'Unsupported client profile path.' >&2; exit 2 ;;
+        esac
+        client="$PAM_CLIENT_PROFILE/native/platform/manager"
+        for file in ca.crt tls.crt tls.key port; do
+            test -r "$client/$file" || { echo 'Incomplete PAM_CLIENT_PROFILE.' >&2; exit 2; }
+        done
+        args="[\"platform\",\"--runtime\",\"$PAM_CLIENT_PROFILE\"]"
+    fi
     exec codex -c "mcp_servers.pachyderm.command=$root/pam" \
-        -c "mcp_servers.pachyderm.args=[\"$mode\"]" \
+        -c "mcp_servers.pachyderm.args=$args" \
         -c 'mcp_servers.pachyderm.startup_timeout_sec=40' "$@"
 fi
 cd "$root/harness"
