@@ -63,7 +63,7 @@ def _validate(attempt_id, agent, message, inputs, agents):
     if (type(attempt_id) is not str or not re.fullmatch("[0-9a-f]{32}", attempt_id)
             or type(agent) is not str or agent not in agents or not _text(message, 16000) or len(message) > 4000
             or type(inputs) is not dict or len(inputs) > 4
-            or any(type(k) is not str or not re.fullmatch("[a-z]{1,16}", k)
+            or any(type(k) is not str or not re.fullmatch("[a-z][a-z0-9-]{0,23}", k)
                    or not _text(v, 16000) or len(v) > 4000 for k, v in inputs.items())):
         raise AgentError("Use a catalog agent, a short message and at most four bounded parent outputs.")
 

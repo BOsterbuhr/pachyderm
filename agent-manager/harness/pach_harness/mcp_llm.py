@@ -40,7 +40,7 @@ else:
     params = request["params"]
     args = params["arguments"]
     if (request["jsonrpc"] != "2.0" or request["method"] != "tools/call"
-            or args.keys() != {"message", "inputs"}):
+            or args.keys() not in ({"message", "inputs"}, {"message", "inputs", "instructions", "memory"})):
         raise SystemExit(2)
     system = roles[params["name"]] + suffix
     prompt = json.dumps(args, ensure_ascii=False, sort_keys=True)
@@ -57,7 +57,7 @@ def _excerpt(text, size):
     return raw[:size - 3].decode(errors="ignore") + "…"
 
 
-def _complete(root, messages, check):
+def _complete(root, messages, check, budget, metrics):
     check()
     try:
         with chat_llama.local_server(root) as (process, endpoint, key):
@@ -66,9 +66,9 @@ def _complete(root, messages, check):
                     or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1/chat/completions", endpoint)):
                 raise AgentError("Local Llama did not start securely.")
             provider = _Provider(endpoint, chat_llama.MODEL, api_key=key)
-            request = provider.request(messages, _TOKENS, None, llama=True)
+            request = provider.request(messages, budget, None, llama=True)
             parts, usage = [], None
-            with closing(studio_model._stream(request, _TOKENS, check)) as stream:
+            with closing(studio_model._stream(request, budget, check)) as stream:
                 for part in stream:
                     if isinstance(part, str):
                         parts.append(part)
@@ -77,20 +77,28 @@ def _complete(root, messages, check):
             text = "".join(parts)
             if not usage or not _text(text, 16000) or len(text) > 4000 or key in text:
                 raise AgentError("Local Llama returned an invalid or oversized answer.")
+            metrics.update(usage)
             return text
     except studio_model.ModelError as exc:
         if str(exc) == studio_model._BUDGET:
-            raise AgentError("Local Llama exhausted 512 tokens. Narrow the agent task.") from None
+            raise AgentError(f"Local Llama exhausted {budget} tokens. Narrow the agent task.") from None
         raise AgentError("Local Llama did not return a complete response.") from None
     except (chat_llama.ChatError, OSError, subprocess.SubprocessError):
         raise AgentError("Check the private Llama 3.1 8B installation on the Mac.") from None
 
 
-def invoke(root: Path, attempt_id: str, agent: str, message: str, inputs: dict[str, str], check) -> dict:
+def invoke(root: Path, attempt_id: str, agent: str, message: str, inputs: dict[str, str], check, *,
+           budget=_TOKENS, instructions="", memory="", metrics=None) -> dict:
     """Authorize a single prompt and require a byte-equivalent response after VM disposal."""
     _validate(attempt_id, agent, message, inputs, AGENTS)
+    if (type(budget) is not int or not 64 <= budget <= _TOKENS
+            or any(type(s) is not str or len(s) > 1000 or re.search(r"[\x00\ud800-\udfff]", s)
+                   for s in (instructions, memory))):
+        raise AgentError("Invalid local model settings.")
     excerpts = {name: _excerpt(value, 2048 // len(inputs)) for name, value in inputs.items()}
     args = dict(message=message, inputs=excerpts)
+    if instructions or memory:
+        args.update(instructions=instructions, memory=memory)
     payload = dict(jsonrpc="2.0", id=attempt_id, method="tools/call", params=dict(name=agent, arguments=args))
     messages = [dict(role="system", content=_ROLES[agent] + _SYSTEM),
                 dict(role="user", content=json.dumps(args, ensure_ascii=False, sort_keys=True))]
@@ -111,7 +119,7 @@ def invoke(root: Path, attempt_id: str, agent: str, message: str, inputs: dict[s
             if time.monotonic() >= deadline:
                 raise AgentError("Local Llama exceeded the agent time limit.")
 
-        answer = _complete(root, messages, pending)
+        answer = _complete(root, messages, pending, budget, metrics if metrics is not None else {})
         pending()
         return dict(id=attempt_id, answer=answer)
 

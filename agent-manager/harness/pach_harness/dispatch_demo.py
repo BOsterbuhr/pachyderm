@@ -18,7 +18,7 @@ from .live_shell import LiveOpenShell
 from .pilot import IMAGE
 
 
-def certificates(directory, project, *, principals=None, console_proxy=False):
+def certificates(directory, project, *, principals=None, console_proxy=False, manager_pilot=False):
     """Issue local test identities. The short-lived CA never goes to Kubernetes."""
     label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     _require(label.fullmatch(project), "Invalid service name")
@@ -26,7 +26,9 @@ def certificates(directory, project, *, principals=None, console_proxy=False):
         re.fullmatch(r"pam-tree-[0-9a-f]{10}", project)
         and principals == {"proxy": ("synthetic", project, "observer")})),
         "Expected dedicated Console observer")
-    days = "30" if console_proxy else "1"
+    _require(not manager_pilot or (project == "pam-manager" and not console_proxy and principals is None),
+             "Expected dedicated agent manager")
+    days = "30" if console_proxy or manager_pilot else "1"
     names = ["service", "worker", "manager"]
     if principals is not None:
         _require(isinstance(principals, dict) and principals and "service" not in principals,

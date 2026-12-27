@@ -1,9 +1,11 @@
 # Run prebuilt agents through Pachyderm MCP
 
-Start a model client from the Agent Manager root on the prepared local pilot.
+This guide covers the client-owned MCP server. For the shared manager, follow [the platform guide](agent-platform.md). With a manager profile present, `./pam codex` selects the shared service.
+
+To explicitly select the older server from the Agent Manager root, run the following command.
 
 ```sh
-./pam codex
+codex -c "mcp_servers.pachyderm.command=$PWD/pam" -c 'mcp_servers.pachyderm.args=["mcp"]'
 ```
 
 This launches Codex with the local MCP server enabled for that process. It keeps the current directory and leaves global client settings alone. For another stdio MCP client, set the command to the absolute path of `pam` and pass `["mcp"]` as arguments. Keep stdin and stdout private. The client starts and stops the server. There is no public HTTP endpoint.

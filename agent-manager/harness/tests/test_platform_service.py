@@ -285,6 +285,66 @@ class ManagerServiceTests(unittest.TestCase):
             self.manager.worker("/complete", reply)
         self.assertFalse(self.plan())
 
+    def test_recheck_allows_reviewer_to_verify_same_job_and_resume(self):
+        self.submit()
+        datum = self.start()
+        self.manager.worker("/complete", self.claim_ready(datum))
+        self.pps.verify.side_effect = PipelineError("Invalid commit.")
+        with patch("builtins.print"):
+            self.perform("verify")
+        self.assertTrue(self.inspect()["recoverable"])
+        self.perform("abort")
+        with self.assertRaises(model.Rejected):
+            self.manager.api(model.CLIENT, "recover", {"id": self.run_id})
+        self.assertEqual("paused", self.control("recover")["status"])
+        self.pps.verify.side_effect = None
+        self.perform("verify")
+        self.assertFalse(self.plan())
+        self.assertEqual(datum["commit"], self.inspect()["nodes"]["first"]["commit"])
+        self.pps.start.assert_called_once()
+        self.control("resume")
+        self.assertEqual("final", self.perform("start")["name"])
+
+    def test_retry_transient_verification_without_second_input(self):
+        self.submit()
+        datum = self.start()
+        self.manager.worker("/complete", self.claim_ready(datum))
+        self.pps.verify.side_effect = [PipelineError("Pachyderm operation unavailable."), None]
+        with patch.object(service.time, "sleep"):
+            self.perform("verify")
+        self.assertEqual("completed", self.inspect()["nodes"]["first"]["status"])
+        self.pps.start.assert_called_once()
+        self.assertEqual(2, self.pps.verify.call_count)
+
+    def test_refresh_and_expire_disconnected_claim_without_redelivery(self):
+        self.submit()
+        self.manager.datum(self.start())
+        claim = self.manager.worker("/claim", {"available": True, "pending": {}})
+        key = claim["task"]["attempt_id"]
+        now = service.time.time()
+        with patch.object(service.time, "time", return_value=now + 65):
+            self.manager.worker("/claim", {"pending": {key: claim["lease"]}})
+        with patch.object(service.time, "time", return_value=now + 115):
+            self.assertFalse(self.plan())
+            self.assertFalse(self.claim())
+        with patch.object(service.time, "time", return_value=now + 175):
+            self.perform("abort")
+        self.assertEqual("interrupted", self.inspect()["status"])
+        self.assertFalse(self.claim())
+        with self.assertRaises(model.Rejected):
+            self.control("recover")
+
+    def test_one_model_lane_and_sanitized_robot_event(self):
+        self.claim(available=False, llama=True)
+        self.submit(steps=[dict(name=k, agent=k) for k in ("planner", "reviewer", "analyst", "record")])
+        jobs = self.plan()
+        self.assertEqual({"record", "planner"}, {job[2]["name"] for job in jobs})
+        self.assertFalse(self.plan())
+        self.manager.audit(dict(tool="pachyderm_run", outcome="success", run_id=self.run_id))
+        self.assertEqual(self.run_id, self.db.load()["events"][0]["run_id"])
+        with self.assertRaises(model.Rejected):
+            self.manager.audit(dict(tool="secret input", outcome="success", run_id=None))
+
     def test_online_model_and_pipeline_capacity_constraints(self):
         self.submit(steps=[dict(name="model", agent="planner")])
         self.assertFalse(self.plan())

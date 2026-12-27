@@ -1,0 +1,137 @@
+"""Disjoint Console, data-only PPS and mutually authenticated manager listeners."""
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import ssl
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from .chat_adapter import decode
+from .platform_model import HUMAN, CLIENT, Rejected
+from .platform_service import PRIVATE
+
+WEB = Path(__file__).with_name("platform_web")
+ASSETS = {
+    "": ("index.html", "text/html"),
+    "style.css": ("style.css", "text/css"),
+    "app.js": ("app.js", "text/javascript"),
+    "session.js": ("session.js", "text/javascript"),
+    "launch.js": ("launch.js", "text/javascript"),
+}
+
+
+def reviewer(token):
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        return False
+    with TemporaryDirectory() as home:
+        config = json.loads((PRIVATE / "config").read_bytes())
+        config["v2"]["contexts"]["pam"]["session_token"] = token
+        path = Path(home) / "config"
+        path.write_text(json.dumps(config))
+
+        def auth(*args):
+            return subprocess.run(["/usr/local/bin/pachctl", "--no-color", "auth", *args],
+                                  env={"HOME": home, "PACH_CONFIG": str(path)}, cwd=home, input=b"",
+                                  check=True, capture_output=True, timeout=5).stdout.decode().splitlines()
+
+        try:
+            identity = auth("whoami")
+            if not identity or identity[0] != f'You are "{HUMAN}"':
+                return False
+            acl = auth("get", "project", "pam-chat")
+            return any(line.startswith(HUMAN + ": [") and "projectViewer" in line for line in acl)
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+class HTTP(ThreadingHTTPServer):
+    def handle_error(self, request, address):
+        # Never copy request data into the pod log.
+        pass
+
+    def get_request(self):
+        conn, address = super().get_request()
+        conn.settimeout(10)
+        return conn, address
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, mime="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, allow_nan=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; "
+                         "form-action 'none'; base-uri 'none'; object-src 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.server.server_port == 8081 and self.path == "/health":
+            return self.send(200, {"ok": True})
+        if self.server.server_port == 8080 and self.path.startswith("/manager/"):
+            key = self.path.split("?")[0][9:]
+            if key in ASSETS:
+                name, mime = ASSETS[key]
+                return self.send(200, (WEB / name).read_bytes(), mime)
+        self.send(404, {})
+
+    def do_POST(self):
+        port, manager = self.server.server_port, self.server.manager
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if (not 0 < length <= 131072 or self.headers.get_content_type() != "application/json"
+                    or "Transfer-Encoding" in self.headers):
+                return self.send(400, {})
+            body = decode(self.rfile.read(length))
+            if port == 8081 and self.path == "/internal/datum":
+                result = manager.datum(body)
+                return self.send(202 if result is None else 200, result or {})
+            if port == 8080 and self.path == "/manager/api":
+                if (self.headers.get("Origin") != "http://localhost:4000"
+                        or not reviewer(self.headers.get("authn-token", ""))):
+                    return self.send(403, {"error": "Sign into Console as reviewer@pam.local."})
+                actor = HUMAN
+            elif port == 8082:
+                pin = sha256(self.connection.getpeercert(binary_form=True)).hexdigest()
+                if pin == self.server.pins["worker"] and self.path in ("/claim", "/check", "/complete", "/abandon"):
+                    return self.send(200, manager.worker(self.path, body))
+                if pin == self.server.pins["manager"] and self.path == "/audit":
+                    return self.send(200, manager.audit(body))
+                if pin != self.server.pins["manager"] or self.path != "/api":
+                    return self.send(403, {})
+                actor = CLIENT
+            else:
+                return self.send(404, {})
+            if type(body.get("action")) is not str or type(body.get("args")) is not dict:
+                raise ValueError
+            return self.send(200, manager.api(actor, body["action"], body["args"]))
+        except Rejected as exc:
+            self.send(409 if port == 8081 else 200, {"error": str(exc)})
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
+            self.send(400, {"error": "Invalid request."})
+
+
+def serve(manager):
+    for port in (8080, 8081, 8082):
+        server = HTTP(("", port), Handler)
+        server.manager = manager
+        if port == 8082:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.load_cert_chain(PRIVATE / "tls.crt", PRIVATE / "tls.key")
+            ctx.load_verify_locations(PRIVATE / "ca.crt")
+            server.pins = json.loads((PRIVATE / "pins").read_bytes())
+            server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        Thread(target=server.serve_forever, daemon=True).start()
