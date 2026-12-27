@@ -1,4 +1,5 @@
-"""Bounded MCP stdio transport. The trusted launcher must supply one admitted HostAdapter."""
+"""MCP stdio transport for private actor sessions and ordinary Pachyderm clients."""
+from itertools import count
 import json
 import sys
 
@@ -55,17 +56,40 @@ def _tools(host, method, params):
                 content=[dict(type="text", text=_encode(receipt).decode())])
 
 
+def _pipeline_tools(host, method, params):
+    if method == "tools/list":
+        if params:
+            raise ValueError
+        return dict(tools=host.list_tools())
+    name = params.get("name")
+    arguments = params.get("arguments", {})
+    if (params.keys() - {"name", "arguments"} or type(name) is not str
+            or not name or type(arguments) is not dict):
+        raise ValueError
+    # Let the host record and validate even unknown tools and rejected arguments.
+    result = host.call_tool(name, arguments)
+    return dict(structuredContent=result, isError=bool(result.get("error")),
+                content=[dict(type="text", text=_encode(result).decode())])
+
+
 class _Session:
-    def __init__(self, host):
+    def __init__(self, host, *, pipelines=False):
         self.host = host
+        self.pipelines = pipelines
         self.phase = "new"
-        self.seen = set()
+        self.seen = {}
 
     def handle(self, message):
         if (type(message) is not dict or message.get("jsonrpc") != "2.0"
                 or type(message.get("method")) is not str):
             return _error(None, -32600, "Invalid request")
         method, params = message["method"], message.get("params", {})
+        # Metadata belongs to the transport, never to the model's arguments.
+        # Only the private actor protocol interprets the turn envelope.
+        if self.pipelines and type(params) is dict and "_meta" in params:
+            params = params.copy()
+            if type(params.pop("_meta")) is not dict:
+                params = None
         if "id" not in message:
             # Notifications must never dispatch tools or receive a reply.
             if (method == "notifications/initialized" and self.phase == "starting"
@@ -75,7 +99,11 @@ class _Session:
         key = message["id"]
         if not _valid_id(key) or key in self.seen:
             return _error(None, -32600, "Invalid request")
-        self.seen.add(key)
+        # Bound the duplicate-ID window on long-running pipes. The host owns
+        # durable idempotency for work, independent of these transport IDs.
+        if self.pipelines and len(self.seen) >= MAX_MESSAGES:
+            del self.seen[next(iter(self.seen))]
+        self.seen[key] = None
         if message.keys() - {"jsonrpc", "id", "method", "params"} or type(params) is not dict:
             return _error(key, -32602, "Invalid parameters")
         if method == "initialize" and self.phase == "new":
@@ -88,7 +116,8 @@ class _Session:
             # Offer our single supported version. The client must accept it
             # by sending notifications/initialized or disconnect.
             self.phase = "starting"
-            result = dict(protocolVersion=PROTOCOL, serverInfo=dict(name="pam-local", version="1.0"),
+            name = "pachyderm" if self.pipelines else "pam-local"
+            result = dict(protocolVersion=PROTOCOL, serverInfo=dict(name=name, version="1.0"),
                           capabilities=dict(tools={}))
         elif method == "ping" and not params:
             result = {}
@@ -98,7 +127,8 @@ class _Session:
             return _error(key, -32601, "Method not found")
         else:
             try:
-                result = _tools(self.host, method, params)
+                dispatch = _pipeline_tools if self.pipelines else _tools
+                result = dispatch(self.host, method, params)
             except PermissionError:
                 return _error(key, -32001, "Access denied")
             except ValueError:
@@ -112,10 +142,22 @@ def serve(host, source=None, sink=None):
     """Serve one private pipe pair. Closing a pipe never cancels or retries a call."""
     if type(host) is not HostAdapter:
         raise TypeError("Expected an admitted host")
+    _serve(host, source, sink, pipelines=False)
+
+
+def serve_tools(host, source=None, sink=None):
+    """Expose the launcher's Pachyderm tools on one private pipe pair until EOF."""
+    if isinstance(host, HostAdapter):
+        raise TypeError("Actor sessions require the private turn protocol")
+    _serve(host, source, sink, pipelines=True)
+
+
+def _serve(host, source, sink, *, pipelines):
     source = sys.stdin.buffer if source is None else source
     sink = sys.stdout.buffer if sink is None else sink
-    session = _Session(host)
-    for _ in range(MAX_MESSAGES):
+    session = _Session(host, pipelines=pipelines)
+    frames = count() if pipelines else range(MAX_MESSAGES)
+    for _ in frames:
         line = source.readline(MAX_LINE + 1)
         if not line:
             return
