@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pam.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pam.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: manager
+  policyTypes: [Ingress]
+  ingress:
+    {{- if .Values.gateway.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "pam.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: gateway
+      ports:
+        - {port: 8080, protocol: TCP}
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ default .Release.Namespace .Values.pachyderm.namespace | quote }}
+          podSelector:
+            matchLabels:
+              component: worker
+              pipelineProject: {{ .Values.pachyderm.project | quote }}
+      ports:
+        - {port: 8081, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "pam.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: worker
+      ports:
+        - {port: 8082, protocol: TCP}
+    {{- with .Values.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

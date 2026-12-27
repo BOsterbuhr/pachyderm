@@ -1,0 +1,14 @@
+Agent Manager is scoped to the {{ .Values.pachyderm.project }} project.
+Check the manager and worker before submitting any work.
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ .Release.Name }}-worker
+
+Open {{ .Values.console.origin }}/manager/ on the same origin as Console.
+{{- if not .Values.model.endpoint }}
+The five data agents are available without a model. Set model.endpoint to use language agents.
+{{- end }}
+
+Before uninstall, drain jobs in {{ .Values.sandbox.namespace }}. This chart retains the
+sandbox isolation policy and any manager PVC it creates. Keep the matching
+manager Secret with the database backup.

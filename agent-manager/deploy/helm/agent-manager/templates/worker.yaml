@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-worker
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pam.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "pam.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ .Release.Name }}-worker
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- include "pam.pullSecrets" . | nindent 6 }}
+      {{- include "pam.placement" .Values.worker | nindent 6 }}
+      securityContext:
+        {{- include "pam.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "pam.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python3", "-B", "-m", "pach_harness", "worker", "--runtime", "/runtime"]
+          securityContext:
+            {{- include "pam.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          env:
+            {{- include "pam.sharedEnv" . | nindent 12 }}
+            {{- with .Values.model.endpoint }}
+            - name: PAM_MODEL_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.model.existingSecret }}
+            {{- if .Values.model.apiKeyKey }}
+            - name: PAM_MODEL_API_KEY_FILE
+              value: /model/api-key
+            {{- end }}
+            {{- if .Values.model.caKey }}
+            - name: PAM_MODEL_CA_FILE
+              value: /model/ca.crt
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -B
+                - -c
+                - "import os, time, sys; sys.exit(time.time() - os.stat('/tmp/pam-worker-ready').st_mtime >= 45)"
+            periodSeconds: 10
+            timeoutSeconds: 4
+            failureThreshold: 2
+          volumeMounts:
+            - {name: worker-identity, mountPath: /runtime/native/platform/worker, readOnly: true}
+            - {name: worker-tmp, mountPath: /tmp}
+            {{- if .Values.model.existingSecret }}
+            - {name: model, mountPath: /model, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: worker-identity
+          secret:
+            secretName: {{ .Values.worker.existingSecret | quote }}
+            defaultMode: 288
+            items:
+              {{- range list "tls.crt" "tls.key" "ca.crt" }}
+              - {key: {{ . | quote }}, path: {{ . | quote }}}
+              {{- end }}
+        - name: worker-tmp
+          emptyDir: {sizeLimit: 128Mi}
+        {{- with .Values.model.existingSecret }}
+        - name: model
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288
+            items:
+              {{- with $.Values.model.apiKeyKey }}
+              - {key: {{ . | quote }}, path: api-key}
+              {{- end }}
+              {{- with $.Values.model.caKey }}
+              - {key: {{ . | quote }}, path: ca.crt}
+              {{- end }}
+        {{- end }}

@@ -1,0 +1,41 @@
+{{- if not (regexMatch "^[a-z][-a-z0-9]*$" .Release.Name) }}
+{{- fail "choose a release name starting with a lowercase letter and containing only lowercase letters, numbers and hyphens" }}
+{{- end }}
+{{- if has .Values.sandbox.namespace (list .Release.Namespace .Values.pachyderm.namespace "default" "kube-system" "kube-public" "kube-node-lease") }}
+{{- fail "sandbox.namespace must be dedicated to guest workloads and separate from the manager and Pachyderm namespaces" }}
+{{- end }}
+{{- if eq .Values.worker.existingSecret .Values.manager.existingSecret }}
+{{- fail "worker and manager identities require distinct Secrets" }}
+{{- end }}
+{{- if .Values.model.existingSecret }}
+{{- if has .Values.model.existingSecret (list .Values.worker.existingSecret .Values.manager.existingSecret) }}
+{{- fail "model credentials require a separate Secret" }}
+{{- end }}
+{{- if or (not .Values.model.endpoint) (not (or .Values.model.apiKeyKey .Values.model.caKey)) }}
+{{- fail "model.existingSecret needs an endpoint and at least one of apiKeyKey or caKey" }}
+{{- end }}
+{{- else if .Values.model.caKey }}
+{{- fail "model.caKey needs model.existingSecret" }}
+{{- end }}
+{{- if and .Values.gateway.ingress.enabled (or (not .Values.gateway.enabled) (not (hasPrefix "https://" .Values.console.origin)) (not .Values.gateway.ingress.tlsSecretName)) }}
+{{- fail "gateway ingress requires gateway.enabled, an HTTPS Console origin and a TLS Secret" }}
+{{- end }}
+{{- if or (and (hasPrefix "https://" .Values.console.origin) (hasSuffix ":443" .Values.console.origin)) (and (hasPrefix "http://" .Values.console.origin) (hasSuffix ":80" .Values.console.origin)) }}
+{{- fail "omit the default port from console.origin to match the browser Origin" }}
+{{- end }}
+{{- range $url := list .Values.pachyderm.address .Values.console.origin .Values.gateway.upstream .Values.model.endpoint }}
+{{- if $url }}
+{{- $authority := first (splitList "/" (last (splitList "://" $url))) }}
+{{- $host := first (splitList ":" $authority) }}
+{{- if or (gt (len $host) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $host)) }}
+{{- fail "each endpoint must have a valid DNS host" }}
+{{- end }}
+{{- $port := trimPrefix ":" (regexFind ":[0-9]+$" $authority) }}
+{{- if gt (atoi $port) 65535 }}
+{{- fail "port number must be in 1..65535" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if gt (len (include "pam.managerHost" .)) 253 }}
+{{- fail "manager service host is too long" }}
+{{- end }}

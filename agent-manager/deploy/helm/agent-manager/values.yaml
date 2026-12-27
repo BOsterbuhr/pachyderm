@@ -1,0 +1,86 @@
+# Use one dedicated Pachyderm project and one database per release.
+# Supply non-sensitive configuration here. Store credentials in existing Secrets.
+clusterDomain: cluster.local
+image:
+  repository: registry.example.com/pam/agent-manager
+  tag: "0.1.0"
+  digest: "" # sha256:... takes precedence over tag
+  pullPolicy: IfNotPresent
+  pullSecrets: [] # names in the release namespace
+
+pachyderm:
+  address: grpc://pachd:30650
+  deploymentId: "" # required, must match the publisher's active pam context
+  project: pam-chat
+  namespace: "" # defaults to the release namespace, used to select PPS workers
+pps:
+  # Immutable multi-platform Python image for the native transform.
+  image: docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+  nodeSelector: {} # changes require a new project and manager database
+
+console:
+  origin: http://localhost:4000 # external browser origin, no trailing slash
+  reviewer: user:reviewer@example.org
+gateway:
+  enabled: true
+  upstream: http://pachyderm-proxy:80
+  image: nginxinc/nginx-unprivileged:1.28-alpine
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    tlsSecretName: ""
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+manager:
+  # Keys: config, password, pins, ca.crt, tls.crt, tls.key
+  existingSecret: pam-manager
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+postgres:
+  # The default Debian image has a postgres user with UID/GID 999.
+  image: docker.io/library/postgres:16-bookworm
+  uid: 999
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+persistence:
+  existingClaim: "" # set to use a pre-provisioned manager volume
+  storageClassName: "" # empty selects the cluster default, "-" disables provisioning
+  size: 2Gi # chart-created ReadWriteOnce PVC survives uninstall
+
+worker:
+  # Keys: ca.crt, tls.crt, tls.key. Never use the manager Secret here.
+  existingSecret: pam-worker
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+sandbox:
+  # Pre-create a dedicated namespace. The worker checks for all-pod default deny.
+  # Enforce Restricted Pod Security and use a network-policy capable CNI.
+  namespace: pam-sandboxes
+  image: docker.io/library/python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+  runtimeClassName: "" # e.g. a cluster-provided sandboxed RuntimeClass
+  pullSecrets: [] # names in the sandbox namespace, never mounted in guests
+
+model:
+  # Leave the endpoint empty to run only the five built-in data agents.
+  endpoint: "" # full HTTPS chat completions URL on a trusted model service
+  name: llama-3.1-8b-instruct
+  existingSecret: "" # optional Secret mounted only in the worker
+  apiKeyKey: api-key # set to "" when the Secret contains only a custom CA
+  caKey: "" # optional PEM bundle key
+
+networkPolicy:
+  # Controls manager ingress only. Guest default deny is always installed.
+  enabled: true
+  extraIngress: [] # additional Kubernetes NetworkPolicy ingress rules

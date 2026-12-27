@@ -1,0 +1,137 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pam.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "pam.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+  ports:
+    - {name: console, port: 8080, targetPort: console}
+    - {name: pps, port: 8081, targetPort: pps}
+    - {name: private, port: 8082, targetPort: private}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pam.fullname" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pam.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: manager
+  template:
+    metadata:
+      labels:
+        {{- include "pam.labels" . | nindent 8 }}
+        app.kubernetes.io/component: manager
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "pam.pullSecrets" . | nindent 6 }}
+      {{- include "pam.placement" .Values.manager | nindent 6 }}
+      securityContext:
+        {{- include "pam.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: manager
+          image: {{ include "pam.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python3", "-B", "-m", "pach_harness.platform_service"]
+          env:
+            {{- include "pam.sharedEnv" . | nindent 12 }}
+            - name: PAM_PROJECT
+              value: {{ .Values.pachyderm.project | quote }}
+            - name: PAM_PACHD_ADDRESS
+              value: {{ .Values.pachyderm.address | quote }}
+            - name: PAM_DEPLOYMENT_ID
+              value: {{ required "set pachyderm.deploymentId to the publisher's cluster deployment ID" .Values.pachyderm.deploymentId | quote }}
+            - name: PAM_REVIEWER
+              value: {{ .Values.console.reviewer | quote }}
+            - name: PAM_CONSOLE_ORIGIN
+              value: {{ .Values.console.origin | quote }}
+            - name: PAM_PPS_IMAGE
+              value: {{ .Values.pps.image | quote }}
+            - name: PAM_PPS_NODE_SELECTOR
+              value: {{ .Values.pps.nodeSelector | mustToJson | quote }}
+          ports:
+            - {name: console, containerPort: 8080}
+            - {name: pps, containerPort: 8081}
+            - {name: private, containerPort: 8082}
+          securityContext:
+            {{- include "pam.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.manager.resources | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /health, port: pps}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: {path: /health, port: pps}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: pps}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: manager-identity, mountPath: /private, readOnly: true}
+            - {name: manager-tmp, mountPath: /tmp}
+        - name: postgres
+          image: {{ .Values.postgres.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "pam.securityContext" . | nindent 12 }}
+            runAsUser: {{ .Values.postgres.uid }}
+            runAsGroup: {{ .Values.postgres.uid }}
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export PGDATA=/data/pgdata
+              if [ ! -f "$PGDATA/PG_VERSION" ]; then
+                initdb -D "$PGDATA" -U manager --auth-local=trust --auth-host=scram-sha-256 \
+                  --pwfile=/db/password --encoding=UTF8 --locale=C
+              fi
+              exec postgres -D "$PGDATA" -h 127.0.0.1 -k /tmp -c shared_buffers=32MB -c max_connections=12
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "manager", "-d", "postgres"]
+            timeoutSeconds: 4
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: postgres-password, mountPath: /db, readOnly: true}
+            - {name: postgres-tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "pam.fullname" .) .Values.persistence.existingClaim | quote }}
+        - name: manager-identity
+          secret:
+            secretName: {{ .Values.manager.existingSecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              {{- range list "config" "pins" "password" "tls.crt" "tls.key" "ca.crt" }}
+              - {key: {{ . | quote }}, path: {{ . | quote }}}
+              {{- end }}
+        - name: postgres-password
+          secret:
+            secretName: {{ .Values.manager.existingSecret | quote }}
+            defaultMode: 288
+            items:
+              - {key: password, path: password}
+        - name: manager-tmp
+          emptyDir: {sizeLimit: 128Mi}
+        - name: postgres-tmp
+          emptyDir: {sizeLimit: 128Mi}

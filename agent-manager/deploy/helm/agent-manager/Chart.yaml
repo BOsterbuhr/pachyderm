@@ -1,0 +1,7 @@
+apiVersion: v2
+name: agent-manager
+description: Agent orchestration, Console integration and isolated workers for an existing Pachyderm deployment
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"

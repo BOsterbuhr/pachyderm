@@ -1,0 +1,137 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["clusterDomain", "image", "pachyderm", "pps", "console", "gateway", "manager", "postgres", "persistence", "worker", "sandbox", "model", "networkPolicy"],
+  "definitions": {
+    "dns": {
+      "type": "string", "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+    },
+    "optionalDns": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/dns"}]},
+    "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "pinnedImage": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$"},
+    "imageRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:/-]*(?::[A-Za-z0-9_.-]+|@sha256:[0-9a-f]{64})$"},
+    "pullSecrets": {"type": "array", "items": {"$ref": "#/definitions/dns"}, "uniqueItems": true},
+    "stringMap": {"type": "object", "additionalProperties": {"type": "string"}},
+    "workload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["existingSecret", "resources", "nodeSelector", "tolerations", "affinity"],
+      "properties": {
+        "existingSecret": {"$ref": "#/definitions/dns"},
+        "resources": {"type": "object"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"}
+      }
+    }
+  },
+  "properties": {
+    "clusterDomain": {"$ref": "#/definitions/dns"},
+    "image": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "tag", "digest", "pullPolicy", "pullSecrets"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*(:[1-9][0-9]{0,4}/[a-z0-9._/-]+)?$"},
+        "tag": {"type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$"},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"},
+        "pullPolicy": {"enum": ["IfNotPresent", "Always", "Never"]},
+        "pullSecrets": {"$ref": "#/definitions/pullSecrets"}
+      }
+    },
+    "pachyderm": {
+      "type": "object", "additionalProperties": false,
+      "required": ["address", "deploymentId", "project", "namespace"],
+      "properties": {
+        "address": {"type": "string", "pattern": "^grpcs?://[a-z0-9.-]+:[1-9][0-9]{0,4}$"},
+        "deploymentId": {"type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,127})?$"},
+        "project": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,49}[a-z0-9])?$"},
+        "namespace": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/namespace"}]}
+      }
+    },
+    "pps": {
+      "type": "object", "additionalProperties": false,
+      "required": ["image", "nodeSelector"],
+      "properties": {
+        "image": {"$ref": "#/definitions/pinnedImage"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"}
+      }
+    },
+    "console": {
+      "type": "object", "additionalProperties": false,
+      "required": ["origin", "reviewer"],
+      "properties": {
+        "origin": {"type": "string", "pattern": "^(https://[a-z0-9.-]+|http://(localhost|127\\.0\\.0\\.1))(:[1-9][0-9]{0,4})?$"},
+        "reviewer": {"type": "string", "pattern": "^user:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$"}
+      }
+    },
+    "gateway": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled", "image", "upstream", "resources", "ingress"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/imageRef"},
+        "upstream": {"type": "string", "pattern": "^http://[a-z0-9.-]+:[1-9][0-9]{0,4}$"},
+        "resources": {"type": "object"},
+        "ingress": {
+          "type": "object", "additionalProperties": false,
+          "required": ["enabled", "className", "annotations", "tlsSecretName"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "className": {"$ref": "#/definitions/optionalDns"},
+            "tlsSecretName": {"$ref": "#/definitions/optionalDns"},
+            "annotations": {"$ref": "#/definitions/stringMap"}
+          }
+        }
+      }
+    },
+    "manager": {"$ref": "#/definitions/workload"},
+    "postgres": {
+      "type": "object", "additionalProperties": false, "required": ["image", "uid", "resources"],
+      "properties": {
+        "image": {"$ref": "#/definitions/imageRef"},
+        "uid": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "resources": {"type": "object"}
+      }
+    },
+    "persistence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["existingClaim", "size", "storageClassName"],
+      "properties": {
+        "existingClaim": {"$ref": "#/definitions/optionalDns"},
+        "storageClassName": {"anyOf": [{"const": "-"}, {"$ref": "#/definitions/optionalDns"}]},
+        "size": {"type": "string", "pattern": "^[1-9][0-9]*([KMGTPE]i|[kMGTPE])?$"}
+      }
+    },
+    "worker": {"$ref": "#/definitions/workload"},
+    "sandbox": {
+      "type": "object", "additionalProperties": false,
+      "required": ["namespace", "image", "runtimeClassName", "pullSecrets"],
+      "properties": {
+        "namespace": {"$ref": "#/definitions/namespace"},
+        "image": {"$ref": "#/definitions/pinnedImage"},
+        "runtimeClassName": {"allOf": [{"maxLength": 63}, {"$ref": "#/definitions/optionalDns"}]},
+        "pullSecrets": {"$ref": "#/definitions/pullSecrets"}
+      }
+    },
+    "model": {
+      "type": "object", "additionalProperties": false,
+      "required": ["endpoint", "name", "existingSecret", "apiKeyKey", "caKey"],
+      "properties": {
+        "endpoint": {"type": "string", "pattern": "^(https://[a-z0-9.-]+(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~-]+)*/chat/completions)?$"},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$", "not": {"const": "builtin"}},
+        "existingSecret": {"$ref": "#/definitions/optionalDns"},
+        "apiKeyKey": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{0,253}$"},
+        "caKey": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{0,253}$"}
+      }
+    },
+    "networkPolicy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled", "extraIngress"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "extraIngress": {"type": "array", "items": {"type": "object"}}
+      }
+    }
+  }
+}
