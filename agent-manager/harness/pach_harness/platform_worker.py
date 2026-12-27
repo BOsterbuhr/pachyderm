@@ -1,11 +1,12 @@
-"""A reconnecting, credential-separated OpenShell VM worker. No model-selected programs."""
+"""Credential-separated worker for OpenShell VMs or disposable Kubernetes Jobs."""
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import sys
 from threading import Lock
 import time
 
-from . import chat_llama, live_shell, mcp_agents, mcp_llm
+from . import chat_llama, kube_sandbox, live_shell, mcp_agents, mcp_llm
 from .chat import ChatError, _DEFAULT_DATA
 from .chat_bridge import _IMAGE
 from .platform_link import link
@@ -13,9 +14,22 @@ from .platform_link import link
 _MODEL = Lock()
 
 
+def portable():
+    driver = os.environ.get("PAM_SANDBOX_DRIVER", "vm")
+    if os.environ.get("PAM_PORTABLE") == "true":
+        if driver != "kubernetes":
+            raise ValueError("Portable workers require Kubernetes sandbox configuration.")
+        return True
+    if driver != "vm":
+        raise ValueError("Unexpected sandbox driver.")
+    return False
+
+
 def execute(root, task, check):
     args = root, task["attempt_id"], task["kind"], task["message"], task["inputs"]
     try:
+        if portable():
+            return kube_sandbox.invoke(task, check)
         if task["kind"] in mcp_llm.AGENTS:
             metrics = {}
             with _MODEL:
@@ -33,6 +47,8 @@ def execute(root, task, check):
 
 
 def probe(root):
+    if portable():
+        return kube_sandbox.probe()
     gateway = live_shell.LiveOpenShell(cli=root / "os10/bin/openshell", home=root / "home",
                                        gateway="pam-vm", image=_IMAGE, driver="vm")
     gateway.probe()
@@ -88,6 +104,10 @@ class Worker:
                 del self.pending[key]
         pending = {key: identity["lease"] for key, (identity, _) in self.pending.items()}
         claim = self.channel("/claim", dict(available=len(self.pending) < 2, llama=llama, pending=pending))
+        if portable():
+            if "error" in claim:
+                raise OSError("Worker heartbeat rejected.")
+            Path("/tmp/pam-worker-ready").touch(mode=0o600)
         if "task" in claim:
             self.start(claim)
 
@@ -105,7 +125,8 @@ class Worker:
                         self.cycle(llama)
                         time.sleep(1)
             except (OSError, live_shell.LiveShellError):
-                print("Waiting for Agent Manager and the private OpenShell VM gateway.", file=sys.stderr)
+                target = "Kubernetes sandbox policy" if portable() else "private OpenShell VM gateway"
+                print(f"Waiting for Agent Manager and the {target}.", file=sys.stderr)
             finally:
                 self.channel = None
             time.sleep(4)
