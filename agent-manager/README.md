@@ -1,6 +1,8 @@
 # Pachyderm Agent Manager · integration build
 
-**[Install on a separate cluster](ops/separate-cluster.md)** with a fresh Docker Desktop pilot, Console, OpenShell and Codex. Start from the matching Pachyderm fork for the Console source and build inputs.
+**[Deploy Agent Manager with Helm](deploy/README.md)** on an existing Kubernetes cluster from Linux. Use your authenticated Pachyderm and Console installation or follow the [optional Pachyderm bootstrap](deploy/pachyderm/README.md). Run the worker in Kubernetes, connect Codex with `./pamcodex` and verify two turns of a five-agent DAG.
+
+**[Recreate the Mac pilot](ops/separate-cluster.md)** with Docker Desktop, Console, OpenShell and Codex. Start from the matching Pachyderm fork for the Console source and build inputs.
 
 **[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pamcodex` or a stdio client running `./pam platform`. The cluster keeps accepted runs after the client disconnects. Run `./pam local start` on the Mac to bring up the Console forward, OpenShell gateway and worker in the background.
 

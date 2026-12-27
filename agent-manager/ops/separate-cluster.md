@@ -2,7 +2,7 @@
 
 Use this walkthrough for a **fresh, dedicated Docker Desktop Kubernetes cluster on another Apple silicon Mac**. It creates an independent Pachyderm installation with Console, Dex, Agent Manager, an OpenShell worker and the Codex MCP client. Nothing here migrates conversation data or credentials. Use synthetic inputs. The pilot assumes a single trusted operator and trusted cluster peers.
 
-**On EKS, GKE, AKS, OpenShift, Linux, or an existing shared Pachyderm installation, stop before running these commands.** See [What changes on another Kubernetes platform](#what-changes-on-another-kubernetes-platform). The scripts deliberately check a fixed deployment. Changing your active kubectl context cannot retarget them.
+**For an existing Kubernetes cluster use the [portable Helm deployment](../deploy/README.md).** The scripts deliberately check a fixed deployment. Changing your active kubectl context cannot retarget them.
 
 ## Where the pieces run
 
@@ -368,15 +368,4 @@ For routine operations see [Agent Manager](agent-platform.md). [Native authentic
 
 ## What changes on another Kubernetes platform
 
-Treat the following as engineering work before targeting shared infrastructure. The current installation is a single-project pilot. It has no tested generic Kubernetes installation mode.
-
-| Dependency | Required adaptation |
-| --- | --- |
-| Cluster selection | Parameterize the pinned endpoint, context, deployment identity, namespace, release, DNS and node checks in `native_setup`, `PilotCluster`, `platform_local` and the CLI tunnels. Validate the target explicitly before making changes. Keep the existing checks for the local profile. |
-| Storage and workers | Use the destination's supported Pachyderm storage backend, database and PVC classes. Replace the local hostPath and `desktop-worker` selectors in Helm, `chat_bridge.worker_spec` and the Manager pod. Test PPS placement and provenance on multiple nodes. |
-| Images | Build for the node architectures, including Linux pachctl and matching Python driver wheels. Publish approved immutable image digests to a reachable registry. Replace the Docker Desktop `ctr` import and `Never` pull policy. |
-| Console and identity | Integrate the target issuer, trusted CA, TLS origin, callback, grants and secrets. Update the hard-coded localhost origins, Envoy upstreams, project, reviewer and robot mapping. Avoid activating auth again on an existing installation. |
-| Sandbox and boundaries | Provide a qualified OpenShell worker host and isolated broker connection. Validate access between PPS, Manager, Console and the worker. Keep admin credentials and kubeconfig away from guests. The Mac gateway is separate from Kubernetes. |
-| Acceptance | Use disposable test inputs. Verify sign-in and denial, agent creation, a gated run, commit readback, replay, restart recovery and a tested backup restore before considering real data. |
-
-The released chart, generated manifests and local tests can be checked offline. A successful installation on a new host still requires the live sign-in, VM, commit and follow-up checks above.
+Use the [Agent Manager chart](../deploy/README.md) for the portable installation. It runs the worker and Manager in Kubernetes, uses a dedicated namespace for offline Jobs, and connects to an optional HTTPS inference service. The chart includes a same-origin gateway for Console. The local OpenShell VM worker, Desktop installation scripts and pilot credentials stay on the Mac.

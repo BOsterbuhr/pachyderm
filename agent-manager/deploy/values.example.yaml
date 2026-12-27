@@ -1,0 +1,39 @@
+# Example topology with an existing HTTPS edge and an internal Pachyderm proxy.
+# Replace the registry, digest, deployment ID and reviewer before installing.
+# See README.md for commands that derive these values from the target.
+image:
+  repository: registry.example.org/team/agent-manager
+  digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  # pullSecrets: [registry-access]
+pachyderm:
+  address: grpc://pachd.data.svc.cluster.local:30650
+  deploymentId: replace-with-cluster-deployment-id
+  project: pam-chat
+  namespace: data
+console:
+  origin: https://pach.example.org
+  reviewer: user:reviewer@example.org
+gateway:
+  upstream: http://pachyderm-proxy.data.svc.cluster.local:80
+  # Enable only when this chart owns the entire HTTPS web route.
+  # ingress:
+  #   enabled: true
+  #   className: nginx
+  #   tlsSecretName: console-tls
+manager:
+  existingSecret: pam-manager
+worker:
+  existingSecret: pam-worker
+sandbox:
+  namespace: pam-sandboxes
+  # runtimeClassName: kata
+persistence:
+  size: 2Gi
+  # storageClassName: fast-ssd
+# Optional HTTPS inference service. Credentials live in the worker namespace.
+# model:
+#   name: example-model
+#   endpoint: https://inference.example.org/v1/chat/completions
+#   existingSecret: pam-inference
+#   apiKeyKey: api-key
+#   caKey: ca.crt
