@@ -27,6 +27,8 @@ Each deployed agent revision owns a reusable PPS pipeline and input repo. The ma
 
 Run `./pamcodex` in this checkout. Codex opens its usual interface. Enter `/mcp` to see the `pachyderm` server and its tools. The settings apply only to this session. Other stdio clients can launch the absolute path to `pam` with arguments `["platform"]`. The MCP process may exit immediately after submission. A new process can look up the run by conversation and request ID.
 
+To create a named input repository and pipeline or submit work to an exact pipeline revision, follow [Create a Pachyderm repository, pipeline and job from MCP](mcp-native.md). It includes a two-job example and the checks for a matching Manager build.
+
 Try this prompt with the manager tools enabled.
 
 > Use Pachyderm to run the saved sales-review workflow in conversation my-sales-test with request ID sample-1. Send the JSON array [{"region":"west","amount":10},{"region":"east","amount":30},{"region":"east","amount":20}]. Show me the run link. Stop at the approval gate and tell me what I should inspect. After I approve in Console, retrieve the verified reviewer output and compare the mean with the statistics step.

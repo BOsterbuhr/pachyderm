@@ -88,6 +88,8 @@ Confirm the operator profile, deployment ID, server version, service names, port
 
 ## 2. Put the Manager image in your registry
 
+For the [expanded MCP tools](../ops/mcp-native.md), use the **build on Linux** instructions with this checkout and a fresh tag. The original 0.1.0 image archive predates native creation and inspection.
+
 Choose one method. Authenticate to a registry your nodes can reach. Always publish a new tag for a changed build and pin the resulting digest.
 
 **Copy the supplied multi-architecture archive** while inside the extracted Agent Manager directory. The image archive is one directory above it.
@@ -242,7 +244,7 @@ python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE"
 python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE" --run --timeout 900
 ```
 
-Expect 19 MCP tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
+With the current source build, expect 32 MCP tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
 
 ```bash
 ./pamcodex mcp get pachyderm --json

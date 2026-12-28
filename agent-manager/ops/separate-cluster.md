@@ -307,7 +307,7 @@ test -f "$RUNTIME/native/platform/manager/tls.crt"
 ./pamcodex
 ```
 
-Type `/mcp` in Codex and check for `pachyderm` with 19 tools. Ask it to call `pachyderm_state`. Confirm the broker is online. If the CLI shows `mcp` instead of `platform`, it selected the older client-owned service. Check the checkout path and client profile. Other MCP clients can start the absolute path of the fresh checkout's `pam` executable with the single argument `platform` and the same private kubeconfig.
+Type `/mcp` in Codex and check for `pachyderm` with 32 tools on the current source build. See the [native job walkthrough](mcp-native.md) to check service capabilities. Ask it to call `pachyderm_state`. Confirm the broker is online. If the CLI shows `mcp` instead of `platform`, it selected the older client-owned service. Check the checkout path and client profile. Other MCP clients can start the absolute path of the fresh checkout's `pam` executable with the single argument `platform` and the same private kubeconfig.
 
 For the following six-step run, first confirm that the Llama model is available. Keep Manager open. Paste the prompt into Codex.
 

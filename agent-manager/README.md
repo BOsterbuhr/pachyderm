@@ -6,6 +6,8 @@
 
 **[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pamcodex` or a stdio client running `./pam platform`. The cluster keeps accepted runs after the client disconnects. Run `./pam local start` on the Mac to bring up the Console forward, OpenShell gateway and worker in the background.
 
+**[Create a repository, pipeline and native job through MCP](ops/mcp-native.md)** with the Manager profile. Preview the conversation DAG, follow a job in Console and verify files in its output commit.
+
 **[Run the older client-owned OpenShell agents through MCP](ops/mcp-agents.md)** using a stdio client configured to launch `./pam mcp`. The model can assemble eight prebuilt agents into native pipelines, reuse the DAG for new messages and inspect verified outputs. Watch the [project DAG in Console](http://localhost:4000/project/pam-chat).
 
 **[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Send messages and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). Each chat keeps one native DAG. A new input commit triggers each turn, and the harness adds a pipeline when a new agent joins. Each active agent gets a fresh offline sandbox and saves its exact response as `output.txt` in its output commit. The default shares chat content with `pam-chat` project readers. Use `--local-only` to keep the chat off Console and PFS.
