@@ -270,6 +270,9 @@ def _admit(state, actor, action, args):
         _fields(args, "id request_id", "step")
         prior = _run(state, args["id"])
         conversation = prior["conversation"]
+    elif action == "create_job":
+        _fields(args, "pipeline conversation request_id message")
+        conversation = _key(args["conversation"])
     else:
         _fields(args, "conversation request_id message", "workflow steps")
         conversation = _key(args["conversation"])
@@ -287,7 +290,15 @@ def _admit(state, actor, action, args):
         _check(not ("steps" in args and "workflow" in args), "Choose a workflow or inline steps.")
         message = _text(args["message"], 4000)
         memory = _snapshot(_memory(state, conversation))
-        if "steps" in args:
+        if action == "create_job":
+            # A caller naming a PPS pipeline selected an exact revision. Never
+            # substitute a more recent deployment of the same agent.
+            pipeline = _text(args["pipeline"], 63)
+            selected = [a for a in state["agents"] if a["status"] == "deployed"
+                        and a.get("pin", {}).get("pipeline") == pipeline]
+            _check(len(selected) == 1, "Select a deployed pipeline from list_pipelines.")
+            steps = _steps([dict(name="job", agent=selected[0]["name"])])
+        elif "steps" in args:
             steps = _steps(args["steps"])
         elif "workflow" in args:
             name = _name(args["workflow"])
@@ -296,7 +307,7 @@ def _admit(state, actor, action, args):
         else:
             _check(history, "Choose a workflow or steps for the first message.")
             steps = _graph(history[0])
-    nodes = _bind(state, steps, prior)
+    nodes = _bind(dict(state, agents=selected) if action == "create_job" else state, steps, prior)
     run = dict(id=uuid4().hex, owner=actor, conversation=conversation, request_id=request_id,
                message=message, memory=memory, nodes=nodes, created_at=time(), status="queued",
                _request=fingerprint)
@@ -401,6 +412,60 @@ def _control(state, actor, action, args):
     return run
 
 
+def _resource_name(value):
+    name = _name(value)
+    _check(not name.startswith(("agent-", "in-agent-")) and not name.endswith("-"),
+           "Use a non-reserved resource name without a trailing hyphen.")
+    return name
+
+
+def _create_repo(state, actor, args):
+    _fields(args, "name")
+    name = _resource_name(args["name"])
+    _check(not any(a.get("input_repo") and a["name"] == name for a in state["agents"]),
+           "A pipeline already reserves this name.")
+    repos = state.setdefault("repos", [])
+    for row in repos:
+        if row["name"] == name:
+            _check(row["owner"] == actor, "Repository name reserved.")
+            if row["status"] == "preflight_failed":
+                row["status"] = "creating"
+                event(state, actor, "retry_repo", name)
+            if row["status"] == "unconfirmed":
+                # Reconcile the original identity only. Never repeat an uncertain write.
+                row["status"] = "checking"
+                event(state, actor, "check_repo", name)
+            return row
+    row = dict(name=name, owner=actor, status="creating", created_at=time(), _identity=uuid4().hex)
+    repos.insert(0, row)
+    event(state, actor, "create_repo", name)
+    return row
+
+
+def _create_pipeline(state, actor, args):
+    _fields(args, "name input_repo kind", "description instructions approval budget delegates")
+    name, source = _resource_name(args["name"]), _resource_name(args["input_repo"])
+    item = _revision(actor, {k: v for k, v in args.items() if k != "input_repo"}, 1)
+    fingerprint = _digest([actor, args])
+    for old in state["agents"]:
+        if old["name"] == name and old["revision"] == 1:
+            _check(old.get("_definition") == fingerprint,
+                   "Agent or pipeline name already reserved for another definition.")
+            return old
+    repos = {r["name"]: r for r in state.get("repos", [])}
+    _check(name not in repos, "Pipeline output name conflicts with an input repo.")
+    repo = repos.get(source)
+    _check(repo and repo["owner"] == actor and repo["status"] == "ready",
+           "Create a dedicated input repo and wait for ready in list_repos.")
+    _check("pipeline" not in repo, "This input repo is already bound to a pipeline.")
+    # One /turn.json packet addresses one immutable managed transform.
+    repo.update(pipeline=name, status="bound")
+    item.update(input_repo=source, _repo_id=repo["_identity"], _definition=fingerprint, status="deploying")
+    state["agents"].insert(0, item)
+    event(state, actor, "create_pipeline", name)
+    return item
+
+
 def apply(state, actor, action, args):
     """Apply one authenticated command under the caller's transaction lock."""
     _check(actor in (HUMAN, CLIENT), "Unauthorized identity.")
@@ -413,6 +478,10 @@ def apply(state, actor, action, args):
     if action == "inspect":
         _fields(args, "id")
         return _run(state, args["id"])
+    if action == "create_repo":
+        return _create_repo(state, actor, args)
+    if action == "create_pipeline":
+        return _create_pipeline(state, actor, args)
     if action == "create_agent":
         name = _name(args.get("name"))
         previous = [a for a in state["agents"] if a["name"] == name]
@@ -434,7 +503,7 @@ def apply(state, actor, action, args):
         state["workflows"].insert(0, row)
         event(state, actor, action, name)
         return row
-    if action in ("run", "retry"):
+    if action in ("run", "retry", "create_job"):
         return _admit(state, actor, action, args)
     if action in ("pause", "resume", "cancel", "approve", "deny"):
         return _control(state, actor, action, args)

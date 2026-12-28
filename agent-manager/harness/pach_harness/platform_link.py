@@ -18,7 +18,9 @@ def link(root, role):
     host = "127.0.0.1"
 
     def request(path, body):
-        conn = HTTPSConnection(host, port, context=ctx, timeout=12)
+        # Each native probe issues one non-waiting pachctl command (20s timeout).
+        live = path == "/api" and body.get("action") in ("inspect_pipeline", "inspect_job", "inspect_commit", "get_file")
+        conn = HTTPSConnection(host, port, context=ctx, timeout=24 if live else 12)
         try:
             conn.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
             response = conn.getresponse()

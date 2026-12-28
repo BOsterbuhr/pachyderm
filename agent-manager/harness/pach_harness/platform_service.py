@@ -7,16 +7,16 @@ import os
 import re
 import signal
 from pathlib import Path
-from threading import RLock
+from threading import BoundedSemaphore, RLock
 import time
 from uuid import uuid4
 
-from . import live_shell, mcp_agents, platform_model as model
+from . import live_shell, mcp_agents, platform_model as model, platform_probe, platform_views
 from .chat_bridge import _IMAGE
 from .chat_persistent import _encoded
 from .chat_pps import PipelineError
 from .platform_config import CONFIG
-from .platform_pps import Deployment, publisher
+from .platform_pps import Deployment, InputPreflightError, provision_input, publisher
 
 PRIVATE = Path("/private")
 ACTIVE = {"dispatching", "executing", "verifying"}
@@ -155,10 +155,15 @@ class Manager:
         self.journal, self.pps = journal, pps
         self.lock = RLock()
         self.pool = ThreadPoolExecutor(max_workers=6)
+        self.read_slots = BoundedSemaphore(2)
         self.busy = set()
         self.heartbeat = float("-inf")
         self.llama = False
         self.state = journal.load(binding) if binding is not None else journal.load()
+        for repo in self.state.get("repos", []):
+            # The write may have reached PFS before we lost the process.
+            if repo["status"] == "publishing":
+                repo["status"] = "checking"
         for run, node in attempts(self.state):
             if node["status"] == "dispatching":
                 interrupt(self.state, run, node, "Input submission interrupted. Inspect the original attempt.")
@@ -198,20 +203,64 @@ class Manager:
         model.event(s, actor, "recover", "Recheck committed outputs without new work", run["id"])
         return run
 
-    def api(self, actor, action, args):
+    def native_read(self, actor, action, args):
+        """Authorize the exact resource under lock. Never wait for pachctl under that lock."""
+        model._check(actor in (model.CLIENT, model.HUMAN), "Unauthorized identity.")
+        model._check(type(args) is dict)
+        node, refs = None, {}
         with self.lock:
+            if action == "inspect_pipeline":
+                model._fields(args, "pipeline")
+                name = model._text(args["pipeline"], 63)
+                pins = [a["pin"] for a in self.state["agents"] if a.get("pin", {}).get("pipeline") == name]
+                model._check(len(pins) == 1, "Unknown managed pipeline.")
+                pin = pins[0].copy()
+            else:
+                model._fields(args, "id step filename" if action == "get_file" else "id step")
+                run = model._run(self.state, args["id"])
+                node = public(model._node(run, args["step"]))
+                model._check(node.get("commit"), "No confirmed commit yet. Check the run or its approval gate.")
+                pin = node["pin"]
+                owner = model.agent(self.state, node["agent"], node["revision"])
+                model._check(pin == owner.get("pin"), "Pipeline pin changed.")
+                refs = dict(id=run["id"], step=node["name"], manager_status=node["status"])
+                if action == "get_file":
+                    model._check(model._verified(node), "Only successful verified output files are available.")
+        model._check(self.pps and self.pps.project == CONFIG.project, "Manager publisher unavailable.")
+        model._check(self.read_slots.acquire(blocking=False), "Native reads busy. Retry this read later.")
+        try:
+            data = platform_probe.read(self.pps, action, pin, node, args.get("filename"))
+            return dict(data, source="pachyderm", **refs)
+        except PipelineError as exc:
+            raise model.Rejected(str(exc)) from None
+        finally:
+            self.read_slots.release()
+
+    def _context(self, actor):
+        active = sum(n["status"] == "executing" and "_lease" in n for _, n in attempts(self.state))
+        online = self.online()
+        return dict(user=actor, console=CONFIG.origin + "/manager/", project=CONFIG.project,
+                    native_reads=True, native_creation=True,
+                    broker=dict(online=online, active=active), models=[
+            dict(id="builtin", name="Kubernetes tools" if CONFIG.portable else "OpenShell tools",
+                 available=online),
+            dict(id=CONFIG.model, name=CONFIG.model if CONFIG.portable else "Llama 3.1 8B Instruct",
+                 available=online and self.llama)])
+
+    def api(self, actor, action, args):
+        if action in ("inspect_pipeline", "inspect_job", "inspect_commit", "get_file"):
+            return self.native_read(actor, action, args)
+        with self.lock:
+            if action in platform_views.VIEWS:
+                model._check(actor in (model.CLIENT, model.HUMAN), "Unauthorized identity.")
+                # Project under lock without copying or returning unrelated run payloads.
+                snapshot = dict(self.state, **self._context(actor))
+                return platform_views.project_view(snapshot, action, args)
             if action == "recover":
                 return public(self.change(lambda s: self.recover(s, actor, args)))
             answer = public(self.change(lambda s: model.apply(s, actor, action, args)))
             if action == "state":
-                active = sum(n["status"] == "executing" and "_lease" in n for _, n in attempts(self.state))
-                online = self.online()
-                answer.update(user=actor, console=CONFIG.origin + "/manager/",
-                              broker=dict(online=online, active=active), models=[
-                    dict(id="builtin", name="Kubernetes tools" if CONFIG.portable else "OpenShell tools",
-                         available=online),
-                    dict(id=CONFIG.model, name=CONFIG.model if CONFIG.portable else "Llama 3.1 8B Instruct",
-                         available=online and self.llama)])
+                answer.update(self._context(actor))
             return answer
 
     def audit(self, body):
@@ -284,6 +333,11 @@ class Manager:
 
     def plan(self, s):
         jobs = []
+        for repo in s.get("repos", []):
+            if repo["status"] in ("creating", "checking"):
+                op = "create_repo" if repo["status"] == "creating" else "check_repo"
+                repo["status"] = "publishing"
+                jobs.append((("repo", repo["name"], repo["_identity"]), op, repo))
         occupied = {n["pipeline"] for r, n in attempts(s) if n["status"] in ACTIVE}
         language_busy = any(n["model"] != "builtin" and n["status"] in ACTIVE for _, n in attempts(s))
         for a in s["agents"]:
@@ -329,8 +383,15 @@ class Manager:
                 self.pool.submit(self.perform, key, op, deepcopy(data))
 
     def perform(self, key, op, data):
+        if op in ("create_repo", "check_repo"):
+            self._publish_repo(key, op, data)
+            return
         try:
-            deploy = Deployment(self.pps, data["name"] if op == "deploy" else data["agent"], data["revision"])
+            name = data["name"] if op == "deploy" else data["agent"]
+            with self.lock:
+                item = model.agent(self.state, name, data["revision"])
+                named = (item["input_repo"], item["_repo_id"]) if "input_repo" in item else None
+            deploy = Deployment(self.pps, name, data["revision"], named=named)
             if op == "deploy":
                 result = deploy.deploy()
                 if data.get("pin") and result != data["pin"]:
@@ -403,6 +464,27 @@ class Manager:
                     if field in payload:
                         n[field] = payload[field]
                 record(s, run, n, n["status"])
+        with self.lock:
+            try:
+                self.change(finish)
+            finally:
+                self.busy.discard(key)
+
+    def _publish_repo(self, key, op, data):
+        # The name and the identity were durably reserved before scheduling.
+        # Even a lost acknowledgement can only lead to a read-only check.
+        try:
+            provision_input(self.pps, data["name"], data["_identity"], create=op == "create_repo")
+            status = "ready"
+        except InputPreflightError:
+            status = "preflight_failed"
+        except Exception:
+            status = "unconfirmed"
+
+        def finish(s):
+            repo = next(r for r in s["repos"] if r["_identity"] == data["_identity"])
+            repo["status"] = status
+            model.event(s, "controller", "repo_" + status, data["name"])
         with self.lock:
             try:
                 self.change(finish)

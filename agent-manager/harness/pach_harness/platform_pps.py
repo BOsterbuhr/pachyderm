@@ -52,13 +52,23 @@ def _owned(pps, descriptions):
     return found
 
 
+class InputPreflightError(PipelineError):
+    """No write has been attempted. The caller may retry this reservation."""
+
+
 def provision_input(pps, name, identity, *, create):
     """Confirm an existing reservation, optionally issuing one create on first use."""
     _check(type(create) is bool, "Invalid input repository operation.")
     description = _input_description(pps, name, identity)
     wanted = {name: description}
     with _WRITER:
-        if _owned(pps, wanted):
+        try:
+            exists = _owned(pps, wanted)
+        except PipelineError as exc:
+            if create:
+                raise InputPreflightError(str(exc)) from None
+            raise
+        if exists:
             return
         _check(create, "Managed input repository is missing.")
         try:
