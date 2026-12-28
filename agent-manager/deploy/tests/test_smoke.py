@@ -22,6 +22,7 @@ def fixture():
     sys.path.insert(0, str(DEPLOY.parent / "harness"))
     from pach_harness import mcp_adapter, mcp_guest, platform_client, platform_model as model
     from pach_harness.chat_adapter import encode
+    from pach_harness.platform_views import project_view
     assert sys.argv[1:3] == ["platform", "--runtime"]
     assert os.environ["PAM_MANAGER_PORT"] == "18882"
     root = Path(sys.argv[3])
@@ -43,12 +44,16 @@ def fixture():
             text = node["text"] if case != "stale-text" else "private stale output"
             return dict(text=text, filename=args["filename"], sha256=sha256(text.encode()).hexdigest(),
                         commit=node["commit"] if case != "stale-commit" else "0" * 32)
-        result = model.apply(state, model.CLIENT, **body)
+        if body["action"] in ("overview", "preview_run", "dag"):
+            if case == "legacy":
+                return {"error": "Unknown Manager action."}
+            view = dict(state, broker={"online": case != "offline"}, models=[], project="fixture",
+                        native_reads=case in ("native", "stale-text", "stale-commit"))
+            return project_view(view, body["action"], body["args"])
         if body["action"] == "state":
-            reply = dict(result, broker={"online": case != "offline"}, models=[])
-            if case in ("native", "stale-text", "stale-commit"):
-                reply.update(project="fixture", native_reads=True)
-            return reply
+            assert case == "legacy" and body["args"] == {}
+            return dict(state, broker={"online": True}, models=[])
+        result = model.apply(state, model.CLIENT, **body)
         if body["action"] == "run":
             if case == "lost":
                 return {"error": "private credentials and " + str(root)}
@@ -119,7 +124,7 @@ class SmokeTests(unittest.TestCase):
     def test_readiness_never_submits(self):
         result, output = self.call("ready")
         self.assertEqual(result, 0, output)
-        self.assertEqual(self.calls, [dict(action="state", args={})])
+        self.assertEqual(self.calls, [dict(action="overview", args={})])
         self.assertIn(f"{len(smoke.TOOLS)} tools discovered", output)
         for case in ("offline", "missing"):
             self.assertEqual(self.call(case, "--run")[0], 1)
@@ -129,6 +134,12 @@ class SmokeTests(unittest.TestCase):
         result, output = self.call("run", "--run")
         self.assertEqual(result, 0, output)
         first, second = [row["args"] for row in self.calls if row["action"] == "run"]
+        self.assertEqual(self.calls[1], dict(action="preview_run", args=dict(
+            conversation=first["conversation"], steps=first["steps"])))
+        graphs = [row["args"] for row in self.calls if row["action"] == "dag"]
+        self.assertEqual(len(graphs), 2)
+        self.assertTrue(all(view["conversation"] == first["conversation"] for view in graphs))
+        self.assertNotEqual(graphs[0]["id"], graphs[1]["id"])
         self.assertEqual(first["conversation"], second["conversation"])
         self.assertNotEqual(first["request_id"], second["request_id"])
         self.assertEqual(len(first["steps"]), 5)
@@ -137,6 +148,15 @@ class SmokeTests(unittest.TestCase):
         self.assertIn("mean 30", output)
         self.assertIn("Live PFS reads unavailable", output)
         self.assertFalse(any(row["action"] == "get_file" for row in self.calls))
+
+    def test_older_manager_falls_back_to_snapshot_without_replaying_work(self):
+        result, output = self.call("legacy", "--run")
+        self.assertEqual(result, 0, output)
+        actions = [row["action"] for row in self.calls]
+        self.assertEqual(actions[:4], ["overview", "state", "preview_run", "state"])
+        self.assertEqual(actions.count("run"), 2)
+        self.assertEqual(actions.count("dag"), 2)
+        self.assertNotIn("get_file", actions)
 
     def test_live_files_match_both_turns_when_supported(self):
         result, output = self.call("native", "--run")
