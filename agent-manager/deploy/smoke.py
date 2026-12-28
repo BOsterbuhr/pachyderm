@@ -1,5 +1,6 @@
 """Check the forwarded Manager via stdio. Only --run submits two synthetic turns."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = "2025-06-18"
 TOOLS = {"pachyderm_" + name for name in
          "state list_agents create_agent deploy_agent workflow list_workflows run inspect outputs "
-         "history retry pause resume cancel compare impact memory list_memory evaluate".split()}
+         "history retry pause resume cancel compare impact memory list_memory evaluate "
+         "preview_run dag list_pipelines list_jobs list_files inspect_pipeline inspect_job inspect_commit "
+         "get_file create_repo list_repos create_pipeline create_job".split()}
 DAG = dict(record=[], profile=["record"], statistics=["record"], quality=["record"],
            report=["profile", "statistics", "quality"])
 
@@ -25,6 +28,11 @@ class Failed(Exception):
 def require(condition, message):
     if not condition:
         raise Failed(message)
+
+
+def expected_graph(nodes):
+    return nodes.keys() == DAG.keys() and all(
+        node["agent"] == name and node["needs"] == DAG[name] for name, node in nodes.items())
 
 
 class Client:
@@ -63,14 +71,38 @@ class Client:
                 "Unexpected MCP server.")
         self.rpc("notifications/initialized")
         tools = self.rpc("tools/list")["tools"]
-        require(len(tools) == 19 and {t["name"] for t in tools} == TOOLS, "Expected all 19 Manager tools.")
-        require(self.call("state")["broker"]["online"] is True, "Worker offline.")
-        print("Manager ready. All 19 tools discovered and worker online.", flush=True)
+        require(len(tools) == len(TOOLS) and {t["name"] for t in tools} == TOOLS,
+                "Unexpected Manager tool catalog.")
+        state = self.call("state")
+        require(state["broker"]["online"] is True, "Worker offline.")
+        self.native_reads = state.get("native_reads") is True
+        print(f"Manager ready. All {len(TOOLS)} tools discovered and worker online.", flush=True)
+        if not self.native_reads:
+            print("Live PFS reads unavailable on this Manager.", flush=True)
+
+    def check_files(self, run_id, row):
+        files = self.call("list_files", id=run_id, step="statistics")["files"]
+        text_hash = sha256(row["text"].encode()).hexdigest()
+        manifest = f'{row["output_sha256"]}  agent.json\n{text_hash}  output.txt\n'
+        expected = {"agent.json": row["output_sha256"], "output.txt": text_hash,
+                    "digest.txt": sha256(manifest.encode()).hexdigest()}
+        require(len(files) == len(expected) and all(f["commit"] == row["commit"] for f in files)
+                and {f["filename"]: f["sha256"] for f in files} == expected,
+                "Statistics file list or checksums do not match the verified output.")
+        if self.native_reads:
+            live = self.call("get_file", id=run_id, step="statistics", filename="output.txt")
+            require(live["filename"] == "output.txt" and live["commit"] == row["commit"]
+                    and live["text"] == row["text"] and live["sha256"] == text_hash,
+                    "Live output does not match the verified statistics.")
+            print("Verified statistics against the live PFS output commit.", flush=True)
 
     def turn(self, conversation, message, mean, previous=None):
         args = dict(conversation=conversation, request_id=uuid4().hex, message=message)
         if previous is None:
             args["steps"] = [dict(name=k, agent=k, needs=v) for k, v in DAG.items()]
+            preview = self.call("preview_run", conversation=conversation, steps=args["steps"])
+            require(preview["preview"] is True and expected_graph(preview["nodes"]),
+                    "Unexpected workflow preview. No run submitted.")
         # Never replay a mutation, including when the first response was lost.
         run_id = self.call("run", **args)["id"]
         require(re.fullmatch("[a-f0-9]{32}", run_id), "Invalid run ID.")
@@ -82,12 +114,18 @@ class Client:
             if run["status"] not in ("queued", "running"):
                 break
         nodes = run["nodes"]
-        require(run["status"] == "completed" and nodes.keys() == DAG.keys(), "Run did not complete all five steps.")
+        require(run["status"] == "completed" and expected_graph(nodes), "Run did not complete all five steps.")
+        graph = self.call("dag", conversation=conversation, id=run_id)
+        require(graph["id"] == run_id and graph["conversation"] == conversation
+                and graph["status"] == "completed" and expected_graph(graph["nodes"]), "Recorded DAG mismatch.")
         for name, node in nodes.items():
-            require(node["agent"] == name and node["needs"] == DAG[name] and node["status"] == "completed"
+            require(node["status"] == "completed"
                     and node["verified"] is True and re.fullmatch("[a-f0-9]{32}", node["commit"])
                     and re.fullmatch("[a-f0-9]{64}", node["output_sha256"])
                     and node["pipeline"] == f"agent-{name}-v{node['revision']}", "Unverified agent or commit.")
+            require(all(graph["nodes"][name][k] == node[k]
+                        for k in ("pipeline", "commit", "output_sha256", "verified", "status")),
+                    "Recorded DAG refers to a different step output.")
             if previous is not None:
                 require(node["pipeline"] == previous[name]["pipeline"] and node["commit"] != previous[name]["commit"],
                         "Follow-up did not reuse the pipeline with a fresh commit.")
@@ -97,6 +135,7 @@ class Client:
         require(output["id"] == run_id and output["status"] == "completed" and row["name"] == "statistics"
                 and all(row[k] == nodes["statistics"][k] for k in ("pipeline", "commit", "output_sha256"))
                 and stats["count"] == 3 and stats["mean"] == mean, "Statistics or output provenance mismatch.")
+        self.check_files(run_id, row)
         print("Verified five steps and mean", mean, flush=True)
         return nodes
 
