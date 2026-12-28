@@ -23,6 +23,52 @@ def _valid_id(value):
     return type(value) is str and _ID.fullmatch(value)
 
 
+def _named_resource(name):
+    return (type(name) is str and re.fullmatch("[a-z][a-z0-9-]{0,23}", name)
+            and not name.endswith("-") and not name.startswith(("agent-", "in-agent-")))
+
+
+def _input_description(pps, name, identity):
+    _check(pps.project == CONFIG.project and _named_resource(name) and _valid_id(identity),
+           "Invalid managed input repository.")
+    return f"Agent Manager input {name} {identity}"
+
+
+def _owned(pps, descriptions):
+    """Return only requested, owned user repos. A name collision is never absence."""
+    found = set()
+    for row in _objects(pps._call("list", "repo", "--raw")):
+        ref = row.get("repo")
+        _check(type(ref) is dict and type(ref.get("name")) is str)
+        name = ref["name"]
+        if name in descriptions:
+            grants = row.get("auth_info")
+            description = descriptions[name]
+            _check(ref == _repo(name, project=pps.project) and name not in found and type(grants) is dict
+                   and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
+                   and (description is None or row.get("description") == description),
+                   "Managed agent repository ownership or identity changed.")
+            found.add(name)
+    return found
+
+
+def provision_input(pps, name, identity, *, create):
+    """Confirm an existing reservation, optionally issuing one create on first use."""
+    _check(type(create) is bool, "Invalid input repository operation.")
+    description = _input_description(pps, name, identity)
+    wanted = {name: description}
+    with _WRITER:
+        if _owned(pps, wanted):
+            return
+        _check(create, "Managed input repository is missing.")
+        try:
+            pps._call("create", "repo", name, "--description", description)
+        except PipelineError:
+            # The mutation may have committed. Never replay a lost acknowledgement.
+            pass
+        _check(_owned(pps, wanted), "Input repository creation unconfirmed.")
+
+
 @contextmanager
 def publisher(cli, source):
     """Freeze the validated profile across all checks and writes, even during Secret rotations."""
@@ -50,13 +96,23 @@ def publisher(cli, source):
 class Deployment:
     """PPS updates can stop old jobs. Install a distinct pipeline for each revision."""
 
-    def __init__(self, pipeline, agent, revision):
+    def __init__(self, pipeline, agent, revision, *, named=None):
         _check(type(agent) is str and re.fullmatch("[a-z][a-z0-9-]{0,23}", agent)
                and type(revision) is int and 1 <= revision <= 999999999, "Invalid managed agent revision.")
         self.p = pipeline
-        self.name = f"agent-{agent}-v{revision}"
-        self.repo = "in-" + self.name
-        self.description = f"Managed agent {agent} revision {revision}"
+        self.named = named is not None
+        if self.named:
+            _check(type(named) is tuple and len(named) == 2 and revision == 1
+                   and _named_resource(agent) and agent != named[0], "Invalid named pipeline.")
+            self.name = agent
+            self.repo, identity = named
+            self.input_description = _input_description(pipeline, self.repo, identity)
+            self.description = f"Agent Manager pipeline {agent} input {self.repo} {identity}"
+        else:
+            self.name = f"agent-{agent}-v{revision}"
+            self.repo = "in-" + self.name
+            self.description = f"Managed agent {agent} revision {revision}"
+            self.input_description = self.description
         self.spec = _standby(worker_spec(self.name, [self.repo], agent, self.name, self.description))
         source = Path(platform_transform.__file__).read_text(encoding="utf-8")
         if CONFIG.portable:
@@ -75,21 +131,13 @@ class Deployment:
         self.spec["transform"]["cmd"] = ["/usr/local/bin/python3", "-I", "-S", "-B", "-c", source, self.name]
 
     def _installed(self):
-        wanted = {self.name, self.repo}
-        found = set()
-        for row in _objects(self.p._call("list", "repo", "--raw")):
-            ref = row.get("repo")
-            _check(type(ref) is dict and type(ref.get("name")) is str)
-            name = ref["name"]
-            if name in wanted:
-                grants = row.get("auth_info")
-                _check(ref == _repo(name, project=self.p.project) and name not in found and type(grants) is dict
-                       and type(grants.get("roles")) is list and "repoOwner" in grants["roles"]
-                       and (name != self.repo or row.get("description") == self.description),
-                       "Managed agent repository ownership or identity changed.")
-                found.add(name)
-        _check(not found or found == wanted, "Incomplete managed agent deployment.")
-        return bool(found)
+        wanted = {self.name: None, self.repo: self.input_description}
+        found = _owned(self.p, wanted)
+        if self.named:
+            _check(self.repo in found, "Provision the managed input repository first.")
+        else:
+            _check(not found or found == wanted.keys(), "Incomplete managed agent deployment.")
+        return self.name in found
 
     def _pin(self):
         _check(self._installed(), "Missing managed agent deployment.")
@@ -97,8 +145,8 @@ class Deployment:
 
     def _require(self, pin):
         expected = self._pin()
-        _check(type(pin) is dict and all(pin.get(k) == v for k, v in expected.items()),
-               "Managed agent deployment changed.")
+        _check(type(pin) is dict and (not self.named or pin.keys() == expected.keys())
+               and all(pin.get(k) == v for k, v in expected.items()), "Managed agent deployment changed.")
 
     def deploy(self):
         with _WRITER:
@@ -107,8 +155,19 @@ class Deployment:
                 data = _encoded(self.spec)
                 _check(_json(self.p._call(*create, "--dry-run", "--raw", data=data)) == self.spec,
                        "Unexpected managed agent pipeline defaults.")
-                self.p._call("create", "repo", self.repo, "--description", self.description)
-                self.p._call(*create, data=data)
+                if self.named:
+                    # A fresh subscription must never process pre-existing data,
+                    # including incomplete commits and non-user origins.
+                    history = self.p._call("list", "commit", self.repo, "--all", "--number", "1", "--raw")
+                    _check(not history.strip(), "A new managed pipeline requires an empty input repository.")
+                    try:
+                        self.p._call(*create, data=data)
+                    except PipelineError:
+                        # Reconcile by checking the exact effective spec below.
+                        pass
+                else:
+                    self.p._call("create", "repo", self.repo, "--description", self.description)
+                    self.p._call(*create, data=data)
             return self._pin()
 
     def _check_history(self, attempt, revision):

@@ -3,15 +3,16 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from pach_harness import platform_transform as worker
+from pach_harness import platform_pps as native, platform_transform as worker
 from pach_harness.chat_adapter import encode
 from pach_harness.chat_pps import ChatPPS, PipelineError
-from pach_harness.platform_pps import Deployment
-from test_chat_pps import CID, TID, NEXT, Pachctl, inputs, raw, ref
+from pach_harness.platform_pps import Deployment, provision_input
+from test_chat_pps import CID, TID, NEXT, PROJECT, Pachctl, inputs, raw, ref
 
 
 PACKET = dict(attempt_id=TID, message="synthetic $task\nπ", inputs=[{"text": "☃"}])
@@ -24,6 +25,8 @@ class ManagedPachctl(Pachctl):
         self.stopped = []
 
     def dispatch(self, verb, resource, *args, data):
+        if verb == "inspect" and resource == "pipeline" and args[0] not in self.pipelines:
+            raise subprocess.CalledProcessError(1, ["private"], stderr=b"not a pipeline")
         if resource == "job":
             if verb == "inspect":
                 return raw(self.jobs[args[0]])
@@ -154,6 +157,143 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(self.cli.stopped)
         self.d.abort(commit, pin)
         self.assertEqual(self.cli.stopped, [key])
+
+
+class NamedDeploymentTests(unittest.TestCase):
+    def setUp(self):
+        self.cli = ManagedPachctl()
+        self.calls = self.enterContext(patch("subprocess.run", side_effect=self.cli))
+        self.p = ChatPPS(Path("/bin/pachctl"), Path("/test/config"))
+        self.input = "incoming"
+        self.name = "sales-stats"
+        self.d = Deployment(self.p, self.name, 1, named=(self.input, CID))
+
+    def provision(self, *, create=True):
+        return provision_input(self.p, self.input, CID, create=create)
+
+    def test_one_repo_one_pipeline_and_new_commit_per_job(self):
+        self.assertRaises(PipelineError, self.provision, create=False)
+        self.assertRaises(PipelineError, self.d.deploy)
+        self.assertFalse(self.cli.writes)
+        self.assertIsNone(self.provision())
+        self.assertIn(CID, self.cli.repos[self.input]["description"])
+        self.provision()
+        self.provision(create=False)
+        pin = self.d.deploy()
+        self.assertEqual(pin, dict(pipeline=self.name, repo=self.input, version="1",
+                                  spec_commit=self.cli.pipelines[self.name]["spec_commit"]["id"]))
+        spec, = map(json.loads, self.cli.previews)
+        self.assertNotIn("update", spec)
+        self.assertIn(CID, spec["description"])
+        self.assertEqual(spec["pipeline"]["name"], self.name)
+        self.assertEqual(spec["input"]["pfs"]["repo"], self.input)
+        self.assertEqual(spec["input"]["pfs"]["glob"], "/turn.json")
+        self.assertEqual(spec["transform"]["cmd"][-1], self.name)
+        self.assertEqual(self.cli.writes, [("create", "repo"), ("create", "pipeline")])
+        first = self.d.start(PACKET, pin)
+        self.d.verify(first, pin, RESULT)
+        self.assertEqual(self.d.deploy(), pin)
+        second = self.d.start(dict(PACKET, attempt_id=NEXT), pin)
+        self.assertNotEqual(first, second)
+        self.d.verify(second, pin, RESULT)
+        self.assertEqual(self.cli.writes.count(("create", "pipeline")), 1)
+        for call in self.calls.call_args_list:
+            self.assertEqual(call.args[0][-2:], ["--project", "pam-chat"])
+
+    def test_portable_named_creation_scopes_all_calls_to_configured_project(self):
+        from pach_harness.platform_config import Settings
+        config = Settings(portable=True, project="reports", host="manager.team.svc",
+                          image="example.org/python@sha256:" + "a" * 64)
+        with patch.object(native, "CONFIG", config), patch.dict(PROJECT, name=config.project), \
+                patch.object(self.p, "project", config.project):
+            self.provision()
+            d = Deployment(self.p, self.name, 1, named=(self.input, CID))
+            pin = d.deploy()
+            self.assertEqual(d.spec["input"]["pfs"]["project"], config.project)
+            self.assertEqual(d.spec["pipeline"]["project"], PROJECT)
+            self.assertEqual(d.spec["transform"]["image"], config.image)
+            self.assertIn(config.host, d.spec["transform"]["cmd"][-2])
+            self.assertEqual(d.deploy(), pin)
+            for call in self.calls.call_args_list:
+                self.assertEqual(call.args[0][-2:], ["--project", config.project])
+
+    def test_create_lost_ack_requires_readback_never_replays(self):
+        self.cli.lost = ("create", "repo")
+        self.provision()
+        self.provision(create=False)
+        self.cli.lost = ("create", "pipeline")
+        pin = self.d.deploy()
+        self.assertEqual(self.d.deploy(), pin)
+        self.assertEqual(self.cli.writes, [("create", "repo"), ("create", "pipeline")])
+
+    def test_unconfirmed_create_without_readback_is_rejected(self):
+        failure = PipelineError("private diagnostics")
+        for reply in (b"", failure):
+            with self.subTest(reply=reply), patch.object(self.p, "_call", side_effect=[b"", reply, b""]) as call:
+                with self.assertRaisesRegex(PipelineError, "unconfirmed"):
+                    self.provision()
+                self.assertEqual([c.args[:2] for c in call.call_args_list],
+                                 [("list", "repo"), ("create", "repo"), ("list", "repo")])
+        self.assertRaises(PipelineError, self.provision, create=False)
+        self.assertFalse(self.cli.writes)
+
+    def test_invalid_names_identity_and_project_rejected_before_pachctl(self):
+        for name in ("A", "--raw", "a" * 25, "a-", "agent-name-v1", "in-agent-name-v1", "a/b", "a@f"):
+            self.assertRaises(PipelineError, provision_input, self.p, name, CID, create=True)
+            self.assertRaises(PipelineError, Deployment, self.p, name, 1, named=(self.input, CID))
+            self.assertRaises(PipelineError, Deployment, self.p, self.name, 1, named=(name, CID))
+        self.assertRaises(PipelineError, provision_input, self.p, self.input, "bad", create=True)
+        self.assertRaises(PipelineError, provision_input, self.p, self.input, CID, create=1)
+        for named in ((self.name, CID), (self.input, ""), (self.input,), "incoming"):
+            self.assertRaises(PipelineError, Deployment, self.p, self.name, 1, named=named)
+        self.assertRaises(PipelineError, Deployment, self.p, self.name, 2, named=(self.input, CID))
+        with patch.object(self.p, "project", "elsewhere"):
+            self.assertRaises(PipelineError, self.provision)
+            self.assertRaises(PipelineError, Deployment, self.p, self.name, 1, named=(self.input, CID))
+        self.calls.assert_not_called()
+
+    def test_no_adoption_of_existing_inputs_or_outputs(self):
+        self.cli.register(self.input, "arbitrary data")
+        for create in (True, False):
+            self.assertRaises(PipelineError, self.provision, create=create)
+        self.assertRaises(PipelineError, self.d.deploy)
+        self.assertFalse(self.cli.writes)
+        self.cli.repos.clear()
+        self.provision()
+        self.assertRaises(PipelineError, provision_input, self.p, self.input, NEXT, create=True)
+        self.cli.register(self.name, "unrelated output")
+        self.assertRaises(PipelineError, self.d.deploy)
+        self.assertFalse(self.cli.previews)
+        self.assertEqual(self.cli.writes, [("create", "repo")])
+
+    def test_prior_input_including_unfinished_or_auto_prevents_subscription(self):
+        self.provision()
+        for origin in ("AUTO", "USER"):
+            self.cli.history = [dict(commit=ref(self.input, NEXT), origin={"kind": origin})]
+            self.assertRaisesRegex(PipelineError, "empty input", self.d.deploy)
+            self.assertIn("--all", self.calls.call_args.args[0])
+        self.assertEqual(self.cli.writes, [("create", "repo")])
+
+    def test_ownership_binding_and_spec_pins_rechecked_before_writes_or_verification(self):
+        self.provision()
+        pin = self.d.deploy()
+        commit = self.d.start(PACKET, pin)
+        writes = self.cli.writes.copy()
+        for item, field, value in [
+                (self.cli.repos[self.input], "repo", ref("elsewhere", CID)["repo"]),
+                (self.cli.repos[self.input], "auth_info", {"roles": ["repoWriter"]}),
+                (self.cli.repos[self.input], "description", "unrelated"),
+                (self.cli.repos[self.name], "auth_info", {"roles": []}),
+                (self.cli.pipelines[self.name], "effective_spec_json", "{}"),
+                (self.cli.pipelines[self.name], "version", "2")]:
+            with self.subTest(change=field), patch.dict(item, {field: value}):
+                self.assertRaises(PipelineError, self.d.deploy)
+                self.assertRaises(PipelineError, self.d.start, dict(PACKET, attempt_id=NEXT), pin)
+                self.assertRaises(PipelineError, self.d.verify, commit, pin, RESULT)
+        for altered in (dict(pin, spec_commit=NEXT), dict(pin, repo="other"), dict(pin, unexpected=True)):
+            self.assertRaises(PipelineError, self.d.start, dict(PACKET, attempt_id=NEXT), altered)
+            self.assertRaises(PipelineError, self.d.verify, commit, altered, RESULT)
+        self.assertEqual(self.cli.writes, writes)
 
 
 class TransformTests(unittest.TestCase):
