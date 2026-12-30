@@ -33,8 +33,8 @@ Global Flags:
       --no-color               Turn off colors.
       --rpc-timeout duration   RPC deadline.
 """
-JOB = SimpleNamespace(path=("list", "job"), flags={"all-projects": "boolean", "history": "string",
-                                                "input": "array", "state": "array"}, fixed=("--no-pager",))
+JOB = SimpleNamespace(path=("list", "job"), body="", fixed=("--no-pager",),
+                      flags={"all-projects": "boolean", "history": "string", "input": "array", "state": "array"})
 
 
 class ParityTests(unittest.TestCase):
@@ -56,14 +56,20 @@ Flags:
       --trigger-commits int   Commit count.
       --no-color              Turn off colors.
 """
-        branch = SimpleNamespace(path=("create", "branch"), flags={"provenance": "array",
-                                                                  "trigger-commits": "integer"}, fixed=())
+        branch = SimpleNamespace(path=("create", "branch"), body="", fixed=(),
+                                 flags={"provenance": "array", "trigger-commits": "integer"})
         self.assertEqual(list(parity.differences(branch, text)), [])
-        put = SimpleNamespace(path=("put", "file"), flags={}, fixed=("--file=-", "--progress=false"))
+        put = SimpleNamespace(path=("put", "file"), body="data", flags={}, fixed=("--file=-", "--progress=false"))
         text = text.replace("create branch", "put file").replace("--provenance []string", "--file strings")
         text = text.replace("--trigger-commits int", "--progress")
         self.assertEqual(list(parity.differences(put, text)), [])
         self.assertTrue(list(parity.differences(put, text.replace("--file strings", "--file"))))
+
+    def test_list_datum_also_checks_the_optional_stdin_path(self):
+        datum = SimpleNamespace(path=("list", "datum"), body="job_or_spec", flags={}, fixed=())
+        text = HELP.replace("list job", "list datum")
+        self.assertEqual(list(parity.differences(datum, text)), ["missing fixed --file"])
+        self.assertEqual(list(parity.differences(datum, text.replace("--history", "--file"))), [])
 
     def test_only_offline_calls_in_isolated_environment(self):
         version = SimpleNamespace(stdout="2.12.2\n")

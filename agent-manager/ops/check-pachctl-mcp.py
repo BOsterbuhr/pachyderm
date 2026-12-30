@@ -40,7 +40,9 @@ def differences(command, help_text):
             yield f"missing --{name}"
         elif actual[name] != expected:
             yield f"--{name} expects {actual[name]} in pachctl and {expected} in MCP"
-    for flag in ("--no-color", *command.fixed):
+    # The alternate "list datum" form takes a pipeline spec instead of a job.
+    conditional = ("--file=-",) if command.body == "job_or_spec" else ()
+    for flag in ("--no-color", *command.fixed, *conditional):
         name, sep, value = flag.removeprefix("--").partition("=")
         kind = actual.get(name)
         if kind is None:
