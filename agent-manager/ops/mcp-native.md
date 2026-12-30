@@ -6,22 +6,26 @@ Use the Manager profile of the `pachyderm` MCP server. Console and the model see
 
 Use the Manager service and client from the **same checkout**. For Helm, [build the Manager image from source](../deploy/README.md#2-put-the-manager-image-in-your-registry) with a fresh tag, pin its digest and follow the [installation and connection steps](../deploy/README.md#4-configure-and-install). The original 0.1.0 image predates these tools. Before upgrading an existing deployment, let active runs finish, back up the Manager journal and retain its deployment settings and identities. An older Manager cannot safely resume named pipeline deployments.
 
-From the `agent-manager` directory with a [client profile and private tunnel](../deploy/README.md#6-connect-codex-and-verify-two-turns) configured, run
+From the `agent-manager` directory, use an authenticated pachctl 2.12.x context for the same deployment and project as your [Manager profile and private tunnel](../deploy/README.md#6-connect-codex-and-verify-two-turns). Check the context and identity before launching Codex.
 
 ```sh
 python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE"
-./pamcodex
+pachctl config get active-context
+pachctl auth whoami
+./pamcodex --manager
 ```
 
-In Codex, enter `/mcp` and check for 32 tools on `pachyderm`. Another MCP host can launch `./pam platform --runtime "$PAM_CLIENT_PROFILE"` with absolute paths. The [local pilot](agent-platform.md) can use its installed profile with `./pam platform`. The older `./pam mcp` command starts a different service.
+In Codex, enter `/mcp`. The `--manager` option adds 32 `pachyderm_*` workflow tools alongside the [native `pachctl_*` tools](pachctl-mcp.md). The client checks the current CLI project and live cluster deployment ID against the Manager. The local CLI login stays on your workstation. Direct `pachctl_*` calls use that login and operate outside the Manager's workflow history.
 
-Call `pachyderm_state` with `{}`. Check the project and Console URL. Look for `broker.online`, `native_creation` and `native_reads` all true. Tool discovery alone only confirms the client version. A new client can still read Manager snapshots from an older server, but creating and inspecting native resources requires the updated service.
+The smoke test uses the certificate-only Manager endpoint. Other hosts can use it with `./pam platform --runtime "$PAM_CLIENT_PROFILE"` and absolute paths. That endpoint exposes just the 32 Manager tools and requires no local CLI. For the [local pilot](agent-platform.md), `./pam platform` uses its installed profile.
+
+Call `pachyderm_state` with `{}`. Check the project and Console URL. In Codex, verify `context` and `deployment_id` too. Look for `broker.online`, `native_creation` and `native_reads` all true. Tool discovery alone only confirms the client version. If the context check fails, verify the active project, live cluster, Manager profile and server version before submitting work.
 
 ## Try two jobs in Codex
 
 Use synthetic data. Project readers can see the saved messages, agent instructions and outputs. This prompt creates persistent resources. Choose unused names for a fresh test.
 
-> Use only the pachyderm MCP tools. Check the project, native creation and read capabilities, and worker availability. Create the input repo mcp-numbers-src and wait for ready. Create the statistics pipeline mcp-numbers on it and wait for deployed. Inspect the live pipeline. Submit [10,20,30] with create_job in conversation mcp-numbers-demo, request ID sample-1. Show me the Manager run ID and DAG link immediately. Poll until verified and read output.txt from the output commit. Repeat with [10,20,60] and request ID sample-2 on the same pipeline. Show both native job IDs, both output commits, direct provenance and the two means. Stop at any approval gate or uncertain write and report what needs checking.
+> Use only the `pachyderm_*` Manager tools. Check the project, native creation and read capabilities, and worker availability. Create the input repo mcp-numbers-src and wait for ready. Create the statistics pipeline mcp-numbers on it and wait for deployed. Inspect the live pipeline. Submit [10,20,30] with create_job in conversation mcp-numbers-demo, request ID sample-1. Show me the Manager run ID and DAG link immediately. Poll until verified and read output.txt from the output commit. Repeat with [10,20,60] and request ID sample-2 on the same pipeline. Show both native job IDs, both output commits, direct provenance and the two means. Stop at any approval gate or uncertain write and report what needs checking.
 
 In Console, watch **Agent Manager → Runs** for the `job` step. The native project shows the input repo, pipeline and output repo. Expect means of 20 and 30, the same pipeline revision, and two distinct commit sets.
 

@@ -88,7 +88,7 @@ Confirm the operator profile, deployment ID, server version, service names, port
 
 ## 2. Put the Manager image in your registry
 
-For the [expanded MCP tools](../ops/mcp-native.md), use the **build on Linux** instructions with this checkout and a fresh tag. The original 0.1.0 image archive predates native creation and inspection.
+For the [expanded Manager tools](../ops/mcp-native.md) and active context checks, use the **build on Linux** instructions with this checkout and a fresh tag. The original 0.1.0 image archive predates these changes.
 
 Choose one method. Authenticate to a registry your nodes can reach. Always publish a new tag for a changed build and pin the resulting digest.
 
@@ -244,16 +244,26 @@ python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE"
 python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE" --run --timeout 900
 ```
 
-With the current source build, expect 32 MCP tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
+The smoke test uses the certificate-only Manager connection. With the current source build, expect 32 Manager tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
+
+For Codex, use the current source client and Manager image. In the **client** shell, put pachctl 2.12.x on `PATH` and sign in with your own least-privileged CLI context for this cluster and project. The CLI needs a route to pachd in addition to the Manager tunnel. Keep operator and publisher credentials out of the client shell. Verify the active user and the project marked `*` before continuing.
 
 ```bash
-./pamcodex mcp get pachyderm --json
-./pamcodex
+pachctl config get active-context
+pachctl auth whoami
+pachctl list project
+./pamcodex --manager mcp get pachyderm --json |
+  jq -e '.enabled and .transport.args[:2] == ["pachctl", "--manager"]'
+./pamcodex --manager
 ```
 
-In Codex, check `/mcp` for `pachyderm`. For a different stdio MCP host, use the absolute path to `pam` with arguments `platform`, `--runtime` and the absolute client profile. No global Codex configuration is changed. To watch Codex deploy an additional agent, use this prompt with a fresh suffix each time.
+In Codex, enter `/mcp`. Plain `./pamcodex` runs [native `pachctl_*` tools](../ops/pachctl-mcp.md) using the CLI identity. The `--manager` option adds the 32 `pachyderm_*` tools. Before managed calls, the client checks the active CLI project and live deployment ID against the Manager. Accepted workflows run under the Manager's own project writer. No personal login token goes to the Manager.
 
-> Use only the pachyderm MCP tools. Check state and list the deployed agents. Create a statistics agent named stats-demo-01, deploy it and wait for deployment. Start conversation demo-01 with [10,20,30]. Run record first, fan out to profile, stats-demo-01 and quality, then join all three in report. Print the run ID and Console URL as soon as you submit. Poll until complete, inspect verified outputs, and then send [10,20,60] to the same conversation with a fresh request ID, omitting steps so the graph is reused. Compare the means and list the two sets of pipeline names and output commits. Stop on any unconfirmed mutation and check history before trying again.
+For certificate-only access without a local CLI, a stdio MCP host can launch the absolute path to `pam` with arguments `platform`, `--runtime` and the absolute client profile. This mode exposes only the Manager tools.
+
+To watch Codex deploy an additional agent, use this prompt with a fresh suffix each time.
+
+> Use only the `pachyderm_*` Manager tools. Check state and list the deployed agents. Create a statistics agent named stats-demo-01, deploy it and wait for deployment. Start conversation demo-01 with [10,20,30]. Run record first, fan out to profile, stats-demo-01 and quality, then join all three in report. Print the run ID and Console URL as soon as you submit. Poll until complete, inspect verified outputs, and then send [10,20,60] to the same conversation with a fresh request ID, omitting steps so the graph is reused. Compare the means and list the two sets of pipeline names and output commits. Stop on any unconfirmed mutation and check history before trying again.
 
 ## 7. Operate and recover
 
@@ -261,6 +271,7 @@ In Codex, check `/mcp` for `pachyderm`. For a different stdio MCP host, use the 
 | --- | --- |
 | Pending Manager or failed database | Inspect the PVC, StorageClass, filesystem ownership, Secret keys and PostgreSQL logs. A new random password cannot open a previously initialized database. |
 | Manager restarts before becoming ready | Check the publisher token lifetime, deployment ID, robot grant, DNS, pachd port and CA. Compare the journal binding before changing targets. |
+| Manager target mismatch | Check `pachctl config get active-context`, the active project in `pachctl list project`, the deployment ID, the Manager client profile and the tunnel. Check that the Manager image includes the context check. |
 | Worker offline | Check service DNS against the certificate SAN, the two distinct Secrets, RBAC in the guest namespace, the deny-all policy, worker DNS and Kubernetes API access. |
 | Stuck on Connect to Console | Check `/manager/config.js` at the exact browser origin, issuer redirects, the browser's Console login and the direct reviewer grant. An origin mismatch or a missing `authn-token` header will prevent access. |
 | Jobs never finish | Verify the PPS worker namespace and labels (`component=worker`, `pipelineProject`), DNS and TCP 8081. Check guest image pulls, admission mutations, RuntimeClass and volume mounts. A guest may briefly wait for its input while the worker validates the Pod. |

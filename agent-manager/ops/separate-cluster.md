@@ -10,7 +10,7 @@ Use this walkthrough for a **fresh, dedicated Docker Desktop Kubernetes cluster 
 | --- | --- |
 | Target Kubernetes cluster | Pachyderm 2.12.2 stores files and runs one PPS pipeline per deployed agent revision. Dex handles sign-in. Console and Envoy serve the browser. Agent Manager schedules steps and keeps state in its own PostgreSQL database. |
 | Target Mac | The supervisor runs the browser port forward, OpenShell VM gateway and agent worker. The worker claims tasks over a private mutual TLS tunnel. A fresh VM handles each attempt. Language agents use a local llama.cpp server on the Mac. |
-| Codex on that Mac | `pamcodex` starts a normal Codex session with the Manager's MCP tools. A separate client certificate identifies the model client. Only the human reviewer can approve a gated step. |
+| Codex on that Mac | `pamcodex --manager` adds Manager workflows to native pachctl tools in Codex. A separate client certificate identifies the model client. Only the human reviewer can approve a gated step. |
 
 The cluster can accept submissions while the worker is offline. They wait for the worker to return. The **Runs** screen shows dependencies between steps. The **pam-chat project DAG** shows the reusable input repositories and agent pipelines. The manager passes the parent references between pipelines.
 
@@ -239,7 +239,7 @@ kubectl --context docker-desktop -n "$NS" get pods -l app=pam-manager
 
 Expect **Manager ready** and **Console route ready**. The installer builds the Manager image, imports it into the ARM64 worker, issues distinct worker and client certificates, and adds `/manager/` to Console. Check the `pam-manager` pod has two ready containers and a bound 2 GiB PVC on `standard`. Its PostgreSQL sidecar is separate from Pachyderm's database. The Dex claim is 128 MiB. Keep the Manager's ports inside the cluster. Console uses 8080, the native transform calls 8081, and worker and MCP tunnels use 8082 with mutual TLS.
 
-Close the bootstrap forwards in B and C with Ctrl+C. The supervisor manages the connections needed for regular runs.
+Close the bootstrap forwards in B and C with Ctrl+C. The supervisor handles Console and the worker. Step 9 reopens the CLI forwards for Codex.
 
 ## 7. Register OpenShell once, then start the worker
 
@@ -297,22 +297,34 @@ Open [pam-chat](http://localhost:4000/project/pam-chat) in another tab. Use **Fo
 
 ## 9. Connect Codex and have it create an agent
 
-In the main shell, verify which server the launcher selects before starting Codex.
+Reopen the [step 5 forwards](#5-install-pachyderm-and-activate-authentication-once) in terminals B and C. Keep `forward-auth` running while Codex uses pachctl. The `forward-oidc` tunnel is needed for reviewer login. In the main shell, create the reviewer's private session **once** for this fresh pilot. Never use the admin or publisher profile in Codex.
+
+```bash
+cd "$PAM/harness"
+unset PACH_CONFIG PACH_CONTEXT PACHD_ADDRESS PAM_CLIENT_PROFILE PAM_MANAGER_PORT
+python3 -B -S -m pach_harness.local_login --runtime "$RUNTIME" --name reviewer
+```
+
+Expect `session_verified`. For an existing session, follow the [reviewer login checks](native-auth.md#verify-the-two-sessions). Close the issuer forward after login. Select `pam-chat` in the dedicated reviewer profile and verify the CLI user is `user:reviewer@pam.local`.
 
 ```bash
 cd "$PAM"
 test -f "$RUNTIME/native/platform/manager/tls.crt"
-./pamcodex mcp get pachyderm --json |
-  jq -e '.enabled and .transport.args == ["platform"]'
-./pamcodex
+export PACH_CONFIG="$RUNTIME/native/reviewer-session.json"
+test -f "$PACH_CONFIG"
+pachctl config update context --project pam-chat
+pachctl auth whoami
+./pamcodex --manager mcp get pachyderm --json |
+  jq -e '.enabled and .transport.args == ["pachctl", "--manager"]'
+./pamcodex --manager
 ```
 
-Type `/mcp` in Codex and check for `pachyderm` with 32 tools on the current source build. See the [native job walkthrough](mcp-native.md) to check service capabilities. Ask it to call `pachyderm_state`. Confirm the broker is online. If the CLI shows `mcp` instead of `platform`, it selected the older client-owned service. Check the checkout path and client profile. Other MCP clients can start the absolute path of the fresh checkout's `pam` executable with the single argument `platform` and the same private kubeconfig.
+Enter `/mcp` in Codex. Plain `./pamcodex` runs [native pachctl tools](pachctl-mcp.md) as the local reviewer. The `--manager` option adds the 32 `pachyderm_*` tools. Ask Codex to call `pachyderm_state` and confirm the project is `pam-chat` and the broker is online. Before dispatch, the client checks that the active project and live deployment match the Manager. The Manager uses its own robot to create agent resources. See the [managed job walkthrough](mcp-native.md) for a two-job example.
 
 For the following six-step run, first confirm that the Llama model is available. Keep Manager open. Paste the prompt into Codex.
 
 ```text
-Use only the Pachyderm MCP tools for this test. Check pachyderm_state,
+Use only the pachyderm_* Manager tools for this test. Check pachyderm_state,
 pachyderm_list_agents and pachyderm_list_workflows. Stop if the worker or
 Llama 3.1 8B is offline. If sales-judge or sales-review already exists, show
 me its definition and stop so we do not overwrite earlier work.
@@ -339,17 +351,20 @@ Inspect the first five results under **Approvals**, then choose **Approve step**
 
 ## 10. Restart, diagnose and recover
 
-For a later session on the target Mac, use the same checkout and private configuration. Start Docker Desktop first. Do not rerun provisioning after a restart.
+For a later session on the target Mac, use the same checkout and private configuration. Start Docker Desktop and reopen the [pachd forward](#5-install-pachyderm-and-activate-authentication-once) in terminal B first. Do not rerun provisioning after a restart.
 
 ```bash
 cd "$HOME/pam-pilot/agent-manager"
 export RUNTIME="$PWD/.runtime"
 export KUBECONFIG="$RUNTIME/kube/config"
 export PATH="$RUNTIME/bin:$PATH"
-unset PAM_MANAGER_PORT
+unset PACH_CONTEXT PACHD_ADDRESS PAM_CLIENT_PROFILE PAM_MANAGER_PORT
+export PACH_CONFIG="$RUNTIME/native/reviewer-session.json"
+test -f "$PACH_CONFIG" || exit 1
+pachctl auth whoami || exit 1
 ./pam local start
 ./pam local status
-./pamcodex
+./pamcodex --manager
 ```
 
 After all runs have settled, `./pam local stop` stops only the supervised host processes. It leaves the release, pipelines, runs and PVCs intact. Keep the cluster and credentials together in your recovery plan. The Manager is a single writer with one database volume and no automatic backup. A Git archive cannot restore its state.

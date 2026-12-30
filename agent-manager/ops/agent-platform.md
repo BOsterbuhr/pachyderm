@@ -25,13 +25,15 @@ Each deployed agent revision owns a reusable PPS pipeline and input repo. The ma
 
 ## Connect a main model
 
-Run `./pamcodex` in this checkout. Codex opens its usual interface. Enter `/mcp` to see the `pachyderm` server and its tools. The settings apply only to this session. Other stdio clients can launch the absolute path to `pam` with arguments `["platform"]`. The MCP process may exit immediately after submission. A new process can look up the run by conversation and request ID.
+Prepare the [pilot reviewer context and pachd forward](separate-cluster.md#9-connect-codex-and-have-it-create-an-agent). From the Agent Manager root, run `./pamcodex --manager` with a matching client and Manager build. In Codex, enter `/mcp` and look for `pachyderm_state` and `pachyderm_run`. Before managed calls, the client checks that your active pachctl project is `pam-chat` and the connected cluster matches the Manager deployment. The Manager uses its own project writer for accepted work. You can close the client after submission and look up the run later by conversation and request ID.
+
+The default `./pamcodex` session offers [native pachctl tools](pachctl-mcp.md). Those tools use your local login. For a certificate-only Manager connection, other stdio clients can launch the absolute path to `pam` with `["platform"]`.
 
 To create a named input repository and pipeline or submit work to an exact pipeline revision, follow [Create a Pachyderm repository, pipeline and job from MCP](mcp-native.md). It includes a two-job example and the checks for a matching Manager build.
 
 Try this prompt with the manager tools enabled.
 
-> Use Pachyderm to run the saved sales-review workflow in conversation my-sales-test with request ID sample-1. Send the JSON array [{"region":"west","amount":10},{"region":"east","amount":30},{"region":"east","amount":20}]. Show me the run link. Stop at the approval gate and tell me what I should inspect. After I approve in Console, retrieve the verified reviewer output and compare the mean with the statistics step.
+> Use only the `pachyderm_*` Manager tools to run the saved sales-review workflow in conversation my-sales-test with request ID sample-1. Send the JSON array [{"region":"west","amount":10},{"region":"east","amount":30},{"region":"east","amount":20}]. Show me the run link. Stop at the approval gate and tell me what I should inspect. After I approve in Console, retrieve the verified reviewer output and compare the mean with the statistics step.
 
 Use a stable conversation and fresh request ID for each message. An identical redelivery of a run request returns the same run. A conflicting payload is rejected. Use **Activity** to reconcile uncertain operations before retrying. The robot can create and deploy its own revisions, build workflows, operate runs, write conversation memory and perform evaluations. Only the local reviewer can approve, deny, suspend, retire or request commit recovery. Model clients share one project identity. The audit records platform transitions and sanitized tool names and outcomes. A client may report `audit_unconfirmed` if the call completed but audit delivery was lost. Unsent messages, private reasoning and unrelated tools are outside that record.
 
@@ -67,4 +69,4 @@ If a managed process exits, the supervisor restarts it. Check the private logs i
 
 The manager and PostgreSQL run in Kubernetes. Execution needs the separate worker and gateway, currently on this Mac. The worker checks the local OpenShell VM driver and launches only packaged guests. It runs up to two VM tasks and serializes local Llama inference. A disconnected worker leaves new runs queued. The worker and client have different mutually authenticated certificates. By default each opens its own private Kubernetes tunnel. To use an existing secure loopback tunnel to manager port 8082, set `PAM_MANAGER_PORT` to its local port. A separate worker machine needs its own supported VM gateway and assets, only the worker client profile under `native/platform/worker`, and that private tunnel. This pilot was exercised with the worker on the Mac.
 
-Earlier `./pam mcp` and `./pam chat` sessions have independent histories. They are not imported. `./pamcodex` selects the shared manager when its local client profile exists and falls back to the older server on unconfigured installations.
+Earlier `./pam mcp` and `./pam chat` sessions have independent histories. To reopen the older MCP service in Codex, use `./pamcodex --legacy`.

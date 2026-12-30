@@ -1,14 +1,16 @@
 # Pachyderm Agent Manager · integration build
 
-**[Deploy Agent Manager with Helm](deploy/README.md)** on an existing Kubernetes cluster from Linux. Use your authenticated Pachyderm and Console installation or follow the [optional Pachyderm bootstrap](deploy/pachyderm/README.md). Run the worker in Kubernetes, connect Codex with `./pamcodex` and verify two turns of a five-agent DAG.
+**[Use pachctl through MCP](ops/pachctl-mcp.md)** by running `./pamcodex` from this directory. Native `pachctl_*` tools use the active CLI context and its permissions. Check the target with `pachctl config get active-context` and `pachctl auth whoami` before asking Codex to write data.
+
+**[Deploy Agent Manager with Helm](deploy/README.md)** on an existing Kubernetes cluster from Linux. Use your authenticated Pachyderm and Console installation or follow the [optional Pachyderm bootstrap](deploy/pachyderm/README.md). Run the worker in Kubernetes, connect Codex with `./pamcodex --manager` and verify two turns of a five-agent DAG.
 
 **[Recreate the Mac pilot](ops/separate-cluster.md)** with Docker Desktop, Console, OpenShell and Codex. Start from the matching Pachyderm fork for the Console source and build inputs.
 
-**[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pamcodex` or a stdio client running `./pam platform`. The cluster keeps accepted runs after the client disconnects. Run `./pam local start` on the Mac to bring up the Console forward, OpenShell gateway and worker in the background.
+**[Open Agent Manager](http://localhost:4000/manager/)** to create agents, deploy revisions and watch live conversation DAGs. [Test the shared Console and MCP service](ops/agent-platform.md) with `./pamcodex --manager`. This adds `pachyderm_*` workflow tools and checks that the CLI project and cluster match the Manager. The cluster keeps accepted runs after the client disconnects. Run `./pam local start` on the Mac to bring up the Console forward, OpenShell gateway and worker in the background.
 
 **[Create a repository, pipeline and native job through MCP](ops/mcp-native.md)** with the Manager profile. Preview the conversation DAG, follow a job in Console and verify files in its output commit.
 
-**[Run the older client-owned OpenShell agents through MCP](ops/mcp-agents.md)** using a stdio client configured to launch `./pam mcp`. The model can assemble eight prebuilt agents into native pipelines, reuse the DAG for new messages and inspect verified outputs. Watch the [project DAG in Console](http://localhost:4000/project/pam-chat).
+**[Run the older client-owned OpenShell agents through MCP](ops/mcp-agents.md)** with `./pamcodex --legacy` or a stdio client configured to launch `./pam mcp`. The model can assemble eight prebuilt agents into native pipelines, reuse the DAG for new messages and inspect verified outputs. Watch the [project DAG in Console](http://localhost:4000/project/pam-chat).
 
 **[Chat with your model](ops/chat.md)** using `./pam chat` on the prepared pilot. Send messages and watch the [conversation DAG in Console](http://localhost:4000/project/pam-chat/conversations). Each chat keeps one native DAG. A new input commit triggers each turn, and the harness adds a pipeline when a new agent joins. Each active agent gets a fresh offline sandbox and saves its exact response as `output.txt` in its output commit. The default shares chat content with `pam-chat` project readers. Use `--local-only` to keep the chat off Console and PFS.
 
