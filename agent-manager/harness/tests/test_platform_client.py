@@ -177,7 +177,7 @@ class ClientTests(unittest.TestCase):
             link.assert_called_once_with(Path("synthetic").resolve(), "manager")
             self.assertIs(serve.call_args.args[0].request, link.return_value.__enter__.return_value)
 
-    def test_codex_launchers_select_only_installed_platform(self):
+    def test_codex_defaults_to_active_cli_even_with_local_manager_and_preserves_arguments(self):
         with TemporaryDirectory() as tmp:
             caller = Path(tmp).resolve()
             root = caller / "agent manager"
@@ -188,17 +188,29 @@ class ClientTests(unittest.TestCase):
             shim.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
             shim.chmod(0o700)
             env = {"PATH": str(root) + os.pathsep + os.environ["PATH"]}
-            for mode in ("mcp", "platform"):
-                if mode == "platform":
+            for installed in (False, True):
+                if installed:
                     profile = root / ".runtime/native/platform/manager"
                     profile.mkdir(parents=True)
                     (profile / "tls.crt").touch()
                 for launcher in ([root / "pamcodex"], [root / "pam", "codex"]):
-                    with self.subTest(launcher=launcher, mode=mode):
+                    with self.subTest(launcher=launcher, installed=installed):
                         args = ["exec", "example prompt"]
                         out = subprocess.check_output(launcher + args, cwd=caller, text=True, env=env)
                         lines = out.splitlines()
                         self.assertEqual(lines[0], str(caller))
                         self.assertIn(f"mcp_servers.pachyderm.command={root}/pam", lines)
-                        self.assertIn(f'mcp_servers.pachyderm.args=["{mode}"]', lines)
+                        self.assertIn('mcp_servers.pachyderm.args=["pachctl"]', lines)
+                        settings, = [s for s in lines if s.startswith("mcp_servers.pachyderm.env_vars=")]
+                        self.assertTrue({"PACH_CONFIG", "PACH_CONTEXT", "PACHD_ADDRESS"} <=
+                                        set(json.loads(settings.split("=", 1)[1])))
                         self.assertEqual(lines[-2:], args)
+            for option, expected in (("--manager", ["pachctl", "--manager"]), ("--legacy", ["mcp"]),
+                                     ("--read-only", ["pachctl", "--read-only"]),
+                                     ("--allow-delete", ["pachctl", "--allow-delete"])):
+                out = subprocess.check_output([root / "pamcodex", option, "mcp", "list"], cwd=caller,
+                                              text=True, env=dict(env, PACH_CONTEXT="private-choice"))
+                setting, = [s for s in out.splitlines() if s.startswith("mcp_servers.pachyderm.args=")]
+                self.assertEqual(json.loads(setting.split("=", 1)[1]), expected)
+                self.assertNotIn("private-choice", out)
+                self.assertEqual(out.splitlines()[-2:], ["mcp", "list"])

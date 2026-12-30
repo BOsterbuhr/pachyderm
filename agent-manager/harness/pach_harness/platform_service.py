@@ -14,7 +14,7 @@ from uuid import uuid4
 from . import live_shell, mcp_agents, platform_model as model, platform_probe, platform_views
 from .chat_bridge import _IMAGE
 from .chat_persistent import _encoded
-from .chat_pps import PipelineError
+from .chat_pps import PipelineError, _json
 from .platform_config import CONFIG
 from .platform_pps import Deployment, InputPreflightError, provision_input, publisher
 
@@ -248,6 +248,21 @@ class Manager:
                  available=online and self.llama)])
 
     def api(self, actor, action, args):
+        if action == "target":
+            model._check(actor in (model.CLIENT, model.HUMAN), "Unauthorized identity.")
+            model._fields(args)
+            # Portable publishers already checked the live deployment at startup.
+            # The pilot has no stored deployment binding, so check its publisher.
+            deployment = CONFIG.deployment
+            if not deployment:
+                model._check(self.pps and self.pps.project == CONFIG.project, "Manager publisher unavailable.")
+                try:
+                    deployment = _json(self.pps._run("inspect", "cluster", "--raw")).get("deployment_id")
+                except PipelineError:
+                    raise model.Rejected("Unable to verify the Manager deployment.") from None
+            model._check(type(deployment) is str and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", deployment),
+                         "Unknown Manager deployment.")
+            return dict(project=CONFIG.project, deployment_id=deployment)
         if action in ("inspect_pipeline", "inspect_job", "inspect_commit", "get_file"):
             return self.native_read(actor, action, args)
         with self.lock:

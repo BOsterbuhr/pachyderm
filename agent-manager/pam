@@ -2,39 +2,65 @@
 # Resolve the harness independently of the caller's working directory.
 set -eu
 root=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+# Resolve a relative CLI config before changing the working directory.
+if [ "${1-}" = codex ] || [ "${1-}" = pachctl ]; then
+    case "${PACH_CONFIG-}" in
+        ""|/*) ;;
+        *) export PACH_CONFIG="$PWD/$PACH_CONFIG" ;;
+    esac
+fi
 if [ "${1-}" = codex ]; then
-    # Only this client session uses the server. Preserve the caller's working directory.
     shift
-    mode=mcp
-    if [ -f "$root/.runtime/native/platform/manager/tls.crt" ]; then
-        mode=platform
-    fi
-    args="[\"$mode\"]"
-    if [ -n "${PAM_CLIENT_PROFILE-}" ]; then
-        case "$PAM_CLIENT_PROFILE" in
-            /*) ;;
-            *) echo 'PAM_CLIENT_PROFILE must be an absolute directory.' >&2; exit 2 ;;
-        esac
-        case "$PAM_CLIENT_PROFILE" in
-            *[!a-zA-Z0-9_./\ -]*) echo 'Unsupported client profile path.' >&2; exit 2 ;;
-        esac
-        client="$PAM_CLIENT_PROFILE/native/platform/manager"
-        for file in ca.crt tls.crt tls.key port; do
-            test -r "$client/$file" || { echo 'Incomplete PAM_CLIENT_PROFILE.' >&2; exit 2; }
-        done
-        args="[\"platform\",\"--runtime\",\"$PAM_CLIENT_PROFILE\"]"
-    fi
+    args='["pachctl"]'
+    case "${1-}" in
+        --read-only|--allow-delete)
+            args="[\"pachctl\",\"$1\"]"
+            shift ;;
+        --manager)
+            shift
+            args='["pachctl","--manager"]'
+            if [ -n "${PAM_CLIENT_PROFILE-}" ]; then
+                case "$PAM_CLIENT_PROFILE" in
+                    /*) ;;
+                    *) echo 'PAM_CLIENT_PROFILE must be an absolute directory.' >&2; exit 2 ;;
+                esac
+                case "$PAM_CLIENT_PROFILE" in
+                    *[!a-zA-Z0-9_./\ -]*) echo 'Unsupported client profile path.' >&2; exit 2 ;;
+                esac
+                client="$PAM_CLIENT_PROFILE/native/platform/manager"
+                for file in ca.crt tls.crt tls.key port; do
+                    test -r "$client/$file" || { echo 'Incomplete PAM_CLIENT_PROFILE.' >&2; exit 2; }
+                done
+                args="[\"pachctl\",\"--manager\",\"--runtime\",\"$PAM_CLIENT_PROFILE\"]"
+            fi ;;
+        --legacy) args='["mcp"]'; shift ;;
+    esac
+    # Codex starts stdio servers with a filtered environment. Pass variable
+    # names only. Never put connection details or credentials on the command line.
     exec codex -c "mcp_servers.pachyderm.command=$root/pam" \
         -c "mcp_servers.pachyderm.args=$args" \
-        -c 'mcp_servers.pachyderm.startup_timeout_sec=40' "$@"
+        -c 'mcp_servers.pachyderm.env_vars=["PACH_CONFIG","PACH_CONTEXT","PACHD_ADDRESS","PACH_CA_CERTS","KUBECONFIG","PAM_PACHCTL","PAM_MANAGER_PORT"]' \
+        -c 'mcp_servers.pachyderm.startup_timeout_sec=40' \
+        -c 'mcp_servers.pachyderm.tool_timeout_sec=90' "$@"
 fi
-cd "$root/harness"
+if [ "${1-}" != pachctl ]; then
+    cd "$root/harness"
+fi
 
 # A pyenv shim may exist even when its interpreter isn't active.
 try_python() {
     interpreter=$1
     shift
-    if "$interpreter" -E -B -S -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+    if "$interpreter" -I -B -S -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+        if [ "${1-}" = pachctl ]; then
+            # Preserve relative CLI, CA and kubeconfig paths without importing
+            # arbitrary Python modules from the caller's working directory.
+            exec "$interpreter" -I -B -S -c '
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("pach_harness", run_name="__main__", alter_sys=True)
+' "$root/harness" "$@"
+        fi
         exec "$interpreter" -E -B -S -m pach_harness "$@"
     fi
 }

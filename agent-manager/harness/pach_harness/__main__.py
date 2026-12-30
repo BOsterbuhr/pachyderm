@@ -86,6 +86,12 @@ def main():
                        metavar="{start,status,stop}")
     platform = commands.add_parser("platform", help="connect an MCP client to the deployed Agent Manager")
     platform.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
+    native = commands.add_parser("pachctl", help="serve native MCP tools using the active pachctl context")
+    mode = native.add_mutually_exclusive_group()
+    mode.add_argument("--read-only", action="store_true", help="expose only read operations")
+    mode.add_argument("--allow-delete", action="store_true", help="enable named deletion and squash commands")
+    mode.add_argument("--manager", action="store_true", help="also expose workflows on the matching Manager")
+    native.add_argument("--runtime", help="Manager client profile directory, requires --manager")
     worker = commands.add_parser("worker", help="run the configured Agent Manager worker")
     worker.add_argument("--runtime", help="prepared operator runtime (default: .runtime)")
     mcp = commands.add_parser("mcp", help="serve native Pachyderm and OpenShell agent tools over MCP stdio")
@@ -123,6 +129,11 @@ def main():
         return serve(args.operation)
     if args.command == "platform":
         from .platform_client import serve
+        return serve(args)
+    if args.command == "pachctl":
+        if args.runtime and not args.manager:
+            parser.error("--runtime requires --manager")
+        from .pachctl_mcp import serve
         return serve(args)
     if args.command == "worker":
         from .platform_worker import serve

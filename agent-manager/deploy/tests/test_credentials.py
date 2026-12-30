@@ -108,12 +108,12 @@ class Credentials(unittest.TestCase):
         stub = self.base / "codex"
         stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
         stub.chmod(0o700)
-        command = [str(ROOT / "pamcodex"), "mcp", "list"]
+        command = [str(ROOT / "pamcodex"), "--manager", "mcp", "list"]
         env = dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ["PATH"],
                    PAM_CLIENT_PROFILE=str(client))
         args = subprocess.check_output(command, text=True, env=env, cwd=self.base).splitlines()
         setting, = [s for s in args if s.startswith("mcp_servers.pachyderm.args=")]
-        self.assertEqual(json.loads(setting.split("=", 1)[1]), ["platform", "--runtime", str(client)])
+        self.assertEqual(json.loads(setting.split("=", 1)[1]), ["pachctl", "--manager", "--runtime", str(client)])
         self.assertEqual(args[-2:], ["mcp", "list"])
         with patch.dict(os.environ, {"PAM_PORTABLE": "true", "PAM_MANAGER_HOST": HOST}, clear=True), \
                 patch("pach_harness.platform_link.HTTPSConnection") as conn, \
