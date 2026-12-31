@@ -45,7 +45,7 @@ w.fetch = async (url, req) => {
       [{id:cid, title:conversation.title, status:conversation.turns.at(-1).status}],
       conversation:args.conversation === cid ? conversation : null};
   } else if (action === 'chat_connect') {
-    connection = {...config, ready:true, authenticated:true};
+    connection = {...config, ready:true, authenticated:true, revision:'f'.repeat(32)};
     payload = {connection};
   } else if (action === 'chat_send') {
     sends++;
@@ -86,6 +86,7 @@ async function check() {
   await flush();
   const deliveries = requests.filter(r => r.action === 'chat_send');
   assert.equal(deliveries.length, 2);
+  assert.equal(deliveries[0].args.revision, connection.revision);
   assert.deepEqual(deliveries[0].args, deliveries[1].args);
   assert.match(deliveries[0].args.request_id, /^[0-9a-f]{32}$/);
   assert.equal(w.location.hash, '#chat/' + cid);

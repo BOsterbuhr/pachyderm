@@ -16,6 +16,7 @@ from .chat_bridge import _IMAGE
 from .chat_persistent import _encoded
 from .chat_pps import PipelineError, _json
 from .platform_config import CONFIG
+from .platform_conversations import Conversations
 from .platform_pps import Deployment, InputPreflightError, provision_input, publisher
 
 PRIVATE = Path("/private")
@@ -167,6 +168,7 @@ class Manager:
         for run, node in attempts(self.state):
             if node["status"] == "dispatching":
                 interrupt(self.state, run, node, "Input submission interrupted. Inspect the original attempt.")
+        self.chats = Conversations(self)
         journal.save(self.state)
 
     def online(self):
@@ -248,6 +250,8 @@ class Manager:
                  available=online and self.llama)])
 
     def api(self, actor, action, args):
+        if action.startswith("chat_"):
+            return self.chats.api(actor, action, args)
         if action == "target":
             model._check(actor in (model.CLIENT, model.HUMAN), "Unauthorized identity.")
             model._fields(args)

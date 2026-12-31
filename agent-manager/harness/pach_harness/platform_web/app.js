@@ -493,6 +493,9 @@ function configureChat() {
     <label>API key (optional)<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
       placeholder="${settings?.authenticated ? 'Re-enter the key to authenticate' : 'Bearer token'}">
       <small>Agent Manager holds the key in memory until restart. Leave blank to connect without a key.</small></label>
+    <label><input type="checkbox" name="mounted" ${settings?.mounted ? 'checked' : ''}>
+      Use the operator-mounted Kubernetes Secret</label>
+    <small>Requires the exact model and endpoint configured by the operator. Leave the API key blank.</small>
     <label>Maximum agents per plan<input name="max_agents" type="number" required min="1" max="8"
       value="${esc(settings?.max_agents ?? 4)}"></label>
     <p>Testing sends one small inference request and may incur charges. Saving updates the shared chat connection.</p>`,
@@ -504,7 +507,9 @@ function configureChat() {
       const button = modal.querySelector('[type=submit]');
       button.textContent = 'Testing…';
       try {
-        await call('chat_connect', {...data, max_agents:Number(data.max_agents)});
+        const payload = {...data, max_agents:Number(data.max_agents)};
+        if (payload.mounted) payload.mounted = true;
+        await call('chat_connect', payload);
         modal.close();
         toast('Model connected');
         await refreshChat();
@@ -544,6 +549,7 @@ function chat(id = '', turnId, selected) {
   const active = latest && !terminal(latest);
   const ready = connection?.ready;
   const controls = (ready ? btn('connect-model', 'Model settings', {}, '', 'models') : '') +
+    (connection ? btn('disconnect-model', 'Disconnect', {}, '', 'models') : '') +
     (id ? `<a href="#chat" class="button primary">${icon('plus')}New chat</a>` : '');
   const history = conversations.map(c => `<a href="${esc(href('chat', c.id))}" ${id === c.id ? 'aria-current="page"' : ''}>
     <span>${esc(c.title)}</span>${badge(c.status)}</a>`).join('');
@@ -583,12 +589,12 @@ function chat(id = '', turnId, selected) {
 
 async function sendChat(id, text) {
   // Retry the same uncertain delivery with the same id, never a second reservation.
-  if (delivery?.id !== id || delivery?.text !== text) delivery = {id, text, key:newId()};
+  if (delivery?.id !== id || delivery?.text !== text) delivery = {id, text, key:newId(), revision:chatSnapshot.data.connection.revision};
   sending = true;
   render();
   const epoch = generation;
   try {
-    const result = await call('chat_send', {conversation:id, request_id:delivery.key, message:text});
+    const result = await call('chat_send', {conversation:id, request_id:delivery.key, message:text, revision:delivery.revision});
     delivery = undefined;
     if (route()[0] !== 'chat' || (route()[1] || '') !== id) return;
     const draft = $('#chat-compose textarea');
@@ -845,7 +851,7 @@ function render() {
     (id === 'overview' ? '<h2>Workspace</h2>' : id === 'sandboxes' ? '<h2>Operations</h2>' : '') +
     `<a href="#${id}" ${id === page ? 'aria-current="page"' : ''}>${icon(id)}${name}
       ${id === 'approvals' && queue ? `<b>${queue}</b>` : ''}</a>`).join('');
-  session.innerHTML = `<span class="user">${esc(state.user)}</span>
+  session.innerHTML = page === 'chat' ? `<span class="user">${esc(state.user)}</span>` : `<span class="user">${esc(state.user)}</span>
     <a href="#models">Broker ${badge(state.broker.online ? 'online' : 'offline')}</a>`;
   const offsets = [...main.querySelectorAll('.scroll')].map(el => [el.scrollLeft, el.scrollTop]);
   const expanded = [...main.querySelectorAll('details')].map(el => el.open);
@@ -1053,6 +1059,17 @@ document.addEventListener('click', event => {
   if (!state) return;
   if (action === 'close') return modal.close();
   if (busy) return;
+  if (action === 'disconnect-model') {
+    const revision = chatSnapshot?.data?.connection?.revision;
+    if (revision && confirm('Disconnect the shared model for new messages? Active turns will finish.')) {
+      return perform(async () => {
+        await call('chat_disconnect', {revision});
+        delivery = undefined;
+        await refreshChat();
+      });
+    }
+    return;
+  }
   const open = {draft, start, design, evaluate, remember, compare, 'connect-model':configureChat};
   if (Object.hasOwn(open, action)) return open[action](data);
   if (action === 'add-step' || action === 'remove-step') {

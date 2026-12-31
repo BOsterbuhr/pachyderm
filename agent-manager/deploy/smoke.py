@@ -13,7 +13,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = "2025-06-18"
 TOOLS = {"pachyderm_" + name for name in
-         "state list_agents create_agent deploy_agent workflow list_workflows run inspect outputs "
+         "chat_send chat_inspect state list_agents create_agent deploy_agent workflow list_workflows run inspect outputs "
          "history retry pause resume cancel compare impact memory list_memory evaluate "
          "preview_run dag list_pipelines list_jobs list_files inspect_pipeline inspect_job inspect_commit "
          "get_file create_repo list_repos create_pipeline create_job".split()}

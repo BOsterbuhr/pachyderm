@@ -319,7 +319,7 @@ pachctl auth whoami
 ./pamcodex --manager
 ```
 
-Enter `/mcp` in Codex. Plain `./pamcodex` runs [native pachctl tools](pachctl-mcp.md) as the local reviewer. The `--manager` option adds the 32 `pachyderm_*` tools. Ask Codex to call `pachyderm_state` and confirm the project is `pam-chat` and the broker is online. Before dispatch, the client checks that the active project and live deployment match the Manager. The Manager uses its own robot to create agent resources. See the [managed job walkthrough](mcp-native.md) for a two-job example.
+Enter `/mcp` in Codex. Plain `./pamcodex` runs [native pachctl tools](pachctl-mcp.md) as the local reviewer. The `--manager` option adds the 34 `pachyderm_*` tools. Ask Codex to call `pachyderm_state` and confirm the project is `pam-chat` and the broker is online. Before dispatch, the client checks that the active project and live deployment match the Manager. The Manager uses its own robot to create agent resources. See the [managed job walkthrough](mcp-native.md) for a two-job example.
 
 For the following six-step run, first confirm that the Llama model is available. Keep Manager open. Paste the prompt into Codex.
 

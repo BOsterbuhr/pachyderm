@@ -1,5 +1,7 @@
 # Pachyderm Agent Manager · integration build
 
+[Configure a remote model in Console](ops/model-chat.md) and follow its native conversation pipelines under **Agent Manager → Model chat**.
+
 **[Use pachctl through MCP](ops/pachctl-mcp.md)** by running `./pamcodex` from this directory. Native `pachctl_*` tools use the active CLI context and its permissions. Check the target with `pachctl config get active-context` and `pachctl auth whoami` before asking Codex to write data.
 
 **[Deploy Agent Manager with Helm](deploy/README.md)** on an existing Kubernetes cluster from Linux. Use your authenticated Pachyderm and Console installation or follow the [optional Pachyderm bootstrap](deploy/pachyderm/README.md). Run the worker in Kubernetes, connect Codex with `./pamcodex --manager` and verify two turns of a five-agent DAG.

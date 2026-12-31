@@ -62,7 +62,11 @@ class Broker(ConversationCLI):
             stale = self.manager.chats.datum(wrong)
             if stale is not None:
                 self.stale.append(stale)
-            result = self.manager.chats.datum(receipt)
+            try:
+                result = self.manager.chats.datum(receipt)
+            except model.Rejected:
+                self.failed_poll = True
+                return None  # The real HTTP adapter receives a 409 and exits without output.
             if result is not None:
                 return None if result == {"skip": True} else result["text"]
             time.sleep(.001)
@@ -127,6 +131,8 @@ class ConversationsTests(unittest.TestCase):
         return "Final answer"
 
     def api(self, action, **args):
+        if action == "send":
+            args.setdefault("revision", self.manager.state.get("_chat_connection", {}).get("revision"))
         return self.manager.api(model.HUMAN, "chat_" + action, args)
 
     def drive(self):
@@ -223,9 +229,21 @@ class ConversationsTests(unittest.TestCase):
         self.assertTrue(turn["failure"])
         self.assertEqual(len(self.cli.history), 1)
         self.assertEqual(self.complete.call_count, 2)
-        self.assertEqual(self.manager.chats.datum(self.cli.requests[0]), {"skip": True})
+        with self.assertRaises(model.Rejected):
+            self.manager.chats.datum(self.cli.requests[0])
         self.assertEqual(first, self.api("send", **FIRST))
         self.assertFalse(self.queued)
+
+    def test_abort_wakes_waiting_siblings_before_next_provider_call(self):
+        self.api("connect", **dict(CONNECTION, max_agents=5))
+        agents = [dict(name="role" + str(n), task="Inspect", needs=[]) for n in range(5)]
+        self.complete.side_effect = [json.dumps({"agents": agents}), ProviderError("Stop.")]
+        first = self.api("send", **FIRST)
+        self.drive()
+        turn = self.api("inspect", conversation=first["conversation"], id=first["id"])
+        self.assertEqual(turn["status"], "failed")
+        self.assertEqual(turn["failure"], "Stop.")
+        self.assertEqual(self.complete.call_count, 3)  # Connection probe, plan, first assigned role.
 
     def test_model_service_failure_does_not_dispatch_or_publish_an_answer(self):
         self.api("connect", **CONNECTION)
@@ -238,8 +256,41 @@ class ConversationsTests(unittest.TestCase):
         self.assertEqual(turn["answer"], "")
         self.assertEqual(turn["error"], "Model service rejected credentials.")
         self.assertEqual(len(self.cli.requests), 1)
+        self.assertTrue(self.cli.failed_poll)
         self.assertFalse(any(path.endswith("/output.txt") for path in self.cli.files))
         self.assertNotIn(SECRET, self.db.data)
+
+    def test_only_the_pinned_model_can_use_the_mounted_secret(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "token"
+            path.write_text(SECRET)
+            with patch.dict("os.environ", PAM_CHAT_PRIVATE_ENDPOINT=CONNECTION["endpoint"],
+                            PAM_CHAT_SECRET_MODEL=CONNECTION["model"], PAM_CHAT_API_KEY_FILE=str(path)):
+                settings = dict(CONNECTION, api_key="", mounted=True)
+                for key, value in (("model", "wrong"), ("endpoint", "https://other.example/v1/chat/completions")):
+                    with self.assertRaises(model.Rejected):
+                        self.api("connect", **dict(settings, **{key: value}))
+                self.complete.assert_not_called()
+                self.api("connect", **settings)
+                self.assertNotIn(SECRET, repr(self.db.data))
+                self.restart()
+                self.assertTrue(self.api("state")["connection"]["ready"])
+                path.unlink()
+                self.restart()
+                self.assertFalse(self.api("state")["connection"]["ready"])
+
+    def test_stale_settings_and_disconnect(self):
+        old = self.api("connect", **CONNECTION)["connection"]
+        saved = self.api("connect", **CONNECTION)["connection"]
+        with self.assertRaises(model.Rejected):
+            self.api("send", revision=old["revision"], **FIRST)
+        with self.assertRaises(model.Rejected):
+            self.api("disconnect", revision=old["revision"])
+        self.api("disconnect", revision=saved["revision"])
+        self.assertIsNone(self.api("state")["connection"])
+        self.assertIsNone(self.manager.chats.provider)
+        self.assertFalse(self.queued)
 
     def test_rebinding_requires_a_new_conversation(self):
         self.api("connect", **CONNECTION)

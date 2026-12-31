@@ -1,5 +1,7 @@
 # Test the local Agent Manager
 
+[Configure a remote model in Console](model-chat.md) and follow its native conversation pipelines under **Agent Manager → Model chat**.
+
 For an empty installation, follow [Set up Agent Manager on a second cluster](separate-cluster.md). It includes the fresh Console configuration and a prompt that creates the six-step workflow. The saved workflow below belongs to the existing pilot.
 
 Use [Agent Manager](http://localhost:4000/manager/) in the Docker Desktop pilot. Console and MCP share a registry, scheduler, audit history and approval queue in the authenticated `pam-chat` project.

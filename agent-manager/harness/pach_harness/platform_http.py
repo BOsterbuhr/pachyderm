@@ -118,8 +118,8 @@ class Handler(BaseHTTPRequestHandler):
                     or "Transfer-Encoding" in self.headers):
                 return self.send(400, {})
             body = decode(self.rfile.read(length))
-            if port == 8081 and self.path == "/internal/datum":
-                result = manager.datum(body)
+            if port == 8081 and self.path in ("/internal/datum", "/internal/chat-datum"):
+                result = manager.datum(body) if self.path == "/internal/datum" else manager.chats.datum(body)
                 return self.send(202 if result is None else 200, result or {})
             if port == 8080 and self.path == "/manager/api":
                 denied = console_denial(self.headers.get("Origin"), self.headers.get("authn-token", ""))
