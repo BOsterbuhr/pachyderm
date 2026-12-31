@@ -40,6 +40,7 @@ const findRun = id => state.runs.find(run => run.id === id);
 const sessions = () => [...new Set([...state.runs, ...state.memory].map(item => item.conversation))];
 let state, currentToken, refreshing, busy, generation = 0, toastTimer;
 const symbols = {
+  chat: 'M3 4h18v13H9l-6 4z M7 9h10 M7 13h6',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   agents: 'M4 8h16v12H4z M8 13v2m8-2v2M12 8V3M10 3h4M2 12v4m20-4v4',
   workflows: 'M3 9h6v6H3z M15 3h6v6h-6z M15 15h6v6h-6z M9 12h3V6h3m-3 6v6h3',
@@ -56,7 +57,7 @@ const symbols = {
   plus: 'M4 12h16M12 4v16',
 };
 const routes = {
-  overview: 'Overview', agents: 'Agents', workflows: 'Workflows', conversations: 'Conversations',
+  overview: 'Overview', chat: 'Model chat', agents: 'Agents', workflows: 'Workflows', conversations: 'Conversations',
   runs: 'Runs', approvals: 'Approvals', sandboxes: 'Sandboxes', memory: 'Memory',
   models: 'Models', evaluations: 'Evaluations', governance: 'Governance', metrics: 'Metrics', activity: 'Activity',
 };
@@ -71,7 +72,7 @@ const tone = s => {
   if (['completed', 'deployed', 'verified', 'online', 'passed', 'deleted'].includes(s)) return 'good';
   if (['failed', 'interrupted', 'offline', 'unknown', 'retained'].includes(s)) return 'bad';
   if (['awaiting_approval', 'suspended', 'paused'].includes(s)) return 'warn';
-  if (['running', 'deploying', 'dispatching', 'executing', 'verifying', 'queued'].includes(s)) return 'live';
+  if (['running', 'planning', 'provisioning', 'deploying', 'dispatching', 'executing', 'verifying', 'queued'].includes(s)) return 'live';
   return 'neutral';
 };
 const badge = status => `<span class="badge ${tone(status)}">${label(status)}</span>`;
@@ -129,7 +130,7 @@ function nativeLinks(step) {
 }
 
 // Lay out each layer by longest parent path. A malformed preview cannot recurse forever.
-function graph(steps, run, selected) {
+function graph(steps, run, selected, destination) {
   if (!steps.length) return '';
   const layers = [], depth = new Map(), points = new Map();
   while (depth.size < steps.length) {
@@ -164,7 +165,8 @@ function graph(steps, run, selected) {
       <text x="13" y="22" class="node-name">${truncate(step.name)}</text>
       <text x="13" y="40">${truncate(meta)}</text>
       <circle cx="17" cy="59" r="4"/><text x="27" y="63" class="node-status">${label(step.status || (step.needs.length ? 'on ' + status : 'input'))}</text></g>`;
-    cards.push(run ? `<a href="${esc(href('runs', run.id, step.name))}" aria-label="${esc(step.name)}, ${label(status)}">${card}</a>` : card);
+    const to = destination ? destination(step.name) : run && href('runs', run.id, step.name);
+    cards.push(to ? `<a href="${esc(to)}" aria-label="${esc(step.name)}, ${label(status)}">${card}</a>` : card);
   }
   return `<div class="graph scroll"><svg aria-label="Workflow graph" role="group" width="${width}" height="${height}"
     viewBox="0 0 ${width} ${height}">${edges.join('')}${cards.join('')}</svg></div>`;
@@ -369,7 +371,8 @@ function memoryTable(items) {
 }
 function models() {
   const steps = state.runs.flatMap(nodes).filter(n => !n.reused_from);
-  return title('Models', 'Usage totals include reported values only. A dash means the value is unavailable.') +
+  return title('Models', 'Usage totals include reported values only. A dash means the value is unavailable.',
+    link('Configure external model →', 'chat')) +
     panel('Model availability', table(['Model', 'Status', 'Steps started', 'Tokens', 'Cost'], state.models.map(m => {
       const entries = steps.filter(s => s.model === m.id && s.started_at);
       return [esc(m.name || m.id), badge(m.available ? 'online' : 'offline'), entries.length, tokens(entries), cost(entries)];
@@ -448,8 +451,160 @@ function metrics() {
       : empty('No executions', 'Start a run to see measured usage.'));
 }
 
+// Model chat uses a separate, bounded snapshot. Keep drafts and authentication out of the URL.
+let chatSnapshot, chatRequest = 0, sending = false, delivery;
+function clearChat() {
+  chatRequest++;
+  chatSnapshot = delivery = undefined;
+  sending = false;
+}
+
+async function refreshChat() {
+  const [page, id = ''] = route();
+  if (!state || page !== 'chat') return;
+  const sequence = ++chatRequest;
+  const current = () => sequence === chatRequest && route()[0] === 'chat' && (route()[1] || '') === id;
+  try {
+    const data = await call('chat_state', id ? {conversation:id} : {});
+    if (!current()) return;
+    if (id !== (data.conversation?.id || '')) throw Error('Conversation unavailable.');
+    if (id !== chatSnapshot?.id || JSON.stringify(data) !== JSON.stringify(chatSnapshot?.data)) {
+      chatSnapshot = {id, data};
+      render();
+    }
+  } catch (err) {
+    if (!current() || err === changed) return;
+    chatSnapshot = {id, problem:err.message};
+    render();
+  }
+}
+
+function configureChat() {
+  const settings = chatSnapshot?.data?.connection;
+  form('Connect an external model', `
+    <p>Use an OpenAI-compatible Chat Completions endpoint reachable from Agent Manager.</p>
+    <label>Connection name<input name="name" maxlength="64" required placeholder="Team model"
+      value="${esc(settings?.name)}"></label>
+    <label>HTTPS endpoint<input name="endpoint" type="url" required maxlength="512" pattern="https://.+"
+      autocapitalize="off" spellcheck="false" placeholder="https://inference.example.org/v1/chat/completions"
+      value="${esc(settings?.endpoint)}"></label>
+    <label>Served model ID<input name="model" required maxlength="128" autocapitalize="off" spellcheck="false"
+      placeholder="Exact model name on the server" value="${esc(settings?.model)}"></label>
+    <label>API key (optional)<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
+      placeholder="${settings?.authenticated ? 'Re-enter the key to authenticate' : 'Bearer token'}">
+      <small>Agent Manager holds the key in memory until restart. Leave blank to connect without a key.</small></label>
+    <label>Maximum agents per plan<input name="max_agents" type="number" required min="1" max="8"
+      value="${esc(settings?.max_agents ?? 4)}"></label>
+    <p>Testing sends one small inference request and may incur charges. Saving updates the shared chat connection.</p>`,
+    'Test & save', async data => {
+      modal.querySelector('[name=api_key]').value = '';
+      if (data.api_key && window.isSecureContext === false) {
+        throw Error('Use HTTPS or open Console on localhost before entering an API key.');
+      }
+      const button = modal.querySelector('[type=submit]');
+      button.textContent = 'Testing…';
+      try {
+        await call('chat_connect', {...data, max_agents:Number(data.max_agents)});
+        modal.close();
+        toast('Model connected');
+        await refreshChat();
+      } finally {
+        button.textContent = 'Test & save';
+      }
+    });
+}
+
+function chatDag(id, turn, selected) {
+  if (!turn.nodes.length) return '<p role="status">Waiting for the planning pipeline…</p>';
+  const steps = turn.nodes.map(node => ({...node, agent:node.pipeline || 'Awaiting pipeline'}));
+  const node = steps.find(s => s.name === selected) || steps.find(s => tone(s.status) === 'live') ||
+    steps.find(s => s.status === 'failed') || steps.at(-1);
+  const dag = graph(steps, null, node.name, name => href('chat', id, turn.id, name));
+  const progress = steps.filter(s => s.status === 'completed').length;
+  return `<div class="heading"><h2>Pipeline DAG</h2>
+      <span class="meta" role="status">${progress} of ${steps.length} completed</span></div>
+    ${dag}
+    <div class="chat-step">
+      <div class="section-row"><strong>${esc(node.name)}</strong> ${badge(node.status)}
+        <span>${node.needs.length ? 'After ' + esc(node.needs.join(', ')) : 'Conversation input'}</span></div>
+      <p>${esc(node.pipeline)}${node.commit ? ' · Commit ' + esc(node.commit) : ''}</p>
+      ${nativeLinks({...node, verified:node.status === 'completed'})}
+      ${node.text ? '<h3>Step output</h3>' + message(node.text) : ''}
+    </div>`;
+}
+
+function chat(id = '', turnId, selected) {
+  if (chatSnapshot?.id !== id) return '<p role="status">Loading model chat…</p>';
+  if (chatSnapshot.problem) {
+    return empty('Could not load model chat', chatSnapshot.problem, link('Open model chat', 'chat') + btn('refresh', 'Retry'));
+  }
+  const {connection, conversations, conversation} = chatSnapshot.data;
+  const turns = conversation?.turns || [], latest = turns.at(-1);
+  const turn = turnId ? turns.find(t => t.id === turnId) : latest;
+  const active = latest && !terminal(latest);
+  const ready = connection?.ready;
+  const controls = (ready ? btn('connect-model', 'Model settings', {}, '', 'models') : '') +
+    (id ? `<a href="#chat" class="button primary">${icon('plus')}New chat</a>` : '');
+  const history = conversations.map(c => `<a href="${esc(href('chat', c.id))}" ${id === c.id ? 'aria-current="page"' : ''}>
+    <span>${esc(c.title)}</span>${badge(c.status)}</a>`).join('');
+  const settings = connection ? `<div class="chat-model">${icon('models')}<strong>${esc(connection.name)}</strong>
+    ${badge(ready ? 'online' : 'offline')}<p>${esc(connection.model)} · up to ${esc(connection.max_agents)} agents</p>
+    <small>${esc(connection.endpoint)}</small></div>` : '';
+  const intro = ready ? empty('What would you like to work on?', 'Send a message to start a new DAG. Your model will plan the steps, and Pachyderm will run each agent in its own pipeline.') : '';
+  const timeline = turn ? `
+    <div class="heading"><h2>Turn ${esc(short(turn.id))} ${badge(turn.status)}</h2>
+      ${external(project, 'Project DAG')}</div>
+    <div class="chat-prompt">${esc(turn.message)}</div>
+    ${error(turn.error)}
+    ${turn.nodes.length || !terminal(turn) ? chatDag(id, turn, selected) : ''}
+    ${turn.answer ? `<div class="chat-answer"><h3>Response</h3><div>${esc(turn.answer)}</div></div>` : ''}` :
+    turnId ? empty('Turn unavailable', 'Only recent turns are shown.', link('Latest turn', 'chat', id)) : intro;
+  const selector = turns.length > 1 ? `<label class="chat-turn">Recent messages
+      <select id="chat-turn">${turns.map(t => selection(t.id, `${short(t.id)} · ${t.message.slice(0, 70)}`, turn?.id)).join('')}</select>
+    </label>` : '';
+  const composer = ready && turn === latest ? `<form id="chat-compose" data-conversation="${esc(id)}">
+    <label>${id ? 'Follow up on this DAG' : 'Message'}<textarea rows="3" name="message" maxlength="4000" required
+      placeholder="Ask your model to plan and delegate a task…" ${sending ? 'readonly' : ''}></textarea></label>
+    <div class="chat-send">
+      <small>Use synthetic data. Messages and results are shared with the model service and project readers.</small>
+      <button class="primary" type="submit" ${sending || active ? 'disabled' : ''}>
+        ${sending ? 'Sending…' : active ? 'Running…' : 'Send message'}</button>
+    </div></form>` : '';
+  return title('Model chat', 'Each chat keeps one DAG. Follow-ups create new commits.', controls) +
+    `<div class="chat-layout"><aside class="panel">${settings}<h2>Chats</h2>
+      <div class="chat-history scroll">${history || '<p>New chats appear here.</p>'}</div>
+    </aside><section class="panel chat-workspace">
+      ${!ready ? empty('Connect your model', 'Add a model endpoint to plan and run agents from Console.',
+        btn('connect-model', 'Connect model', {}, 'primary', 'models')) : ''}
+      ${selector}${timeline}
+      ${turn !== latest ? link('Return to latest message →', 'chat', id) : ''}${composer}
+    </section></div>`;
+}
+
+async function sendChat(id, text) {
+  // Retry the same uncertain delivery with the same id, never a second reservation.
+  if (delivery?.id !== id || delivery?.text !== text) delivery = {id, text, key:newId()};
+  sending = true;
+  render();
+  const epoch = generation;
+  try {
+    const result = await call('chat_send', {conversation:id, request_id:delivery.key, message:text});
+    delivery = undefined;
+    if (route()[0] !== 'chat' || (route()[1] || '') !== id) return;
+    const draft = $('#chat-compose textarea');
+    if (draft) draft.value = '';
+    if (id !== result.conversation || route()[2]) go('chat', result.conversation);
+    await refreshChat();
+  } finally {
+    if (epoch === generation) {
+      sending = false;
+      render();
+    }
+  }
+}
+
 const pages = {
-  overview, agents, workflows, runs, approvals, conversations, models, sandboxes, evaluations, governance, metrics,
+  overview, chat, agents, workflows, runs, approvals, conversations, models, sandboxes, evaluations, governance, metrics,
   memory: () => title('Memory', 'Versioned values scoped to a conversation.', btn('remember', 'Add memory', {}, 'primary', 'plus')) +
     panel('Revision history', memoryTable(state.memory)),
   activity: () => title('Activity', 'Manager events from Console, MCP and the execution service.') +
@@ -696,13 +851,39 @@ function render() {
   const expanded = [...main.querySelectorAll('details')].map(el => el.open);
   const before = document.activeElement;
   const focused = before?.matches('button, a, summary') ? before.outerHTML : '';
-  main.innerHTML = (!state.broker.online ?
+  const draft = $('#chat-compose textarea');
+  const previousStep = $('.chat-workspace .node.selected title')?.textContent;
+  main.innerHTML = (page !== 'chat' && !state.broker.online ?
     '<div class="warning" role="status">Sandbox broker offline. Check the worker before starting work.</div>' : '') +
     (Object.hasOwn(pages, page) ? pages[page](...params) : missing());
+  const composer = $('#chat-compose');
+  if (composer) {
+    const input = composer.elements.message;
+    if (draft && draft.form.dataset.conversation === composer.dataset.conversation) {
+      input.value = draft.value;
+      input.setSelectionRange(draft.selectionStart, draft.selectionEnd);
+      if (before === draft) input.focus({preventScroll:true});
+    }
+    composer.onsubmit = event => {
+      event.preventDefault();
+      if (!input.value.trim() || composer.querySelector('button').disabled) return;
+      perform(() => sendChat(composer.dataset.conversation, input.value));
+    };
+  }
+  const turn = $('#chat-turn');
+  if (turn) turn.onchange = () => go('chat', chatSnapshot.id, turn.value);
   main.querySelectorAll('details').forEach((el, i) => { el.open = !!expanded[i]; });
   main.querySelectorAll('.scroll').forEach((el, i) => {
     if (offsets[i]) el.scrollTo(...offsets[i]);
   });
+  // Keep the active pipeline in view without moving the page or stealing keyboard focus.
+  const activeNode = $('.chat-workspace .node.selected');
+  if (activeNode && activeNode.querySelector('title').textContent !== previousStep) {
+    const viewport = activeNode.closest('.graph');
+    const box = viewport.getBoundingClientRect(), node = activeNode.getBoundingClientRect();
+    if (node.left < box.left || node.right > box.right) viewport.scrollLeft += node.left - box.left - 20;
+    if (node.top < box.top || node.bottom > box.bottom) viewport.scrollTop += node.top - box.top - 20;
+  }
   if (focused && !modal.open && !before.isConnected) {
     [...main.querySelectorAll('button, a, summary')].find(el => el.outerHTML === focused)?.focus({preventScroll:true});
   }
@@ -724,6 +905,7 @@ const accessHelp = {
 let rejectedToken;
 function clearSession(reason, code = '') {
   generation++;
+  clearChat();
   currentToken = '';
   state = undefined;
   busy = refreshing = false;
@@ -755,7 +937,7 @@ async function call(action, args) {
     throw changed;
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), action === 'chat_connect' ? 60000 : 15000);
   try {
     const response = await fetch('./api', {
       method:'POST', credentials:'same-origin', mode:'same-origin', referrerPolicy:'same-origin',
@@ -822,6 +1004,7 @@ async function refresh() {
       state = latest;
       render();
     }
+    await refreshChat();
   } catch (err) {
     if (err !== changed) clearSession(offline);
   } finally {
@@ -870,7 +1053,7 @@ document.addEventListener('click', event => {
   if (!state) return;
   if (action === 'close') return modal.close();
   if (busy) return;
-  const open = {draft, start, design, evaluate, remember, compare};
+  const open = {draft, start, design, evaluate, remember, compare, 'connect-model':configureChat};
   if (Object.hasOwn(open, action)) return open[action](data);
   if (action === 'add-step' || action === 'remove-step') {
     if (action === 'remove-step') target.closest('fieldset').remove();
@@ -893,7 +1076,9 @@ modal.addEventListener('close', () => {
 });
 window.addEventListener('hashchange', () => {
   modal.close();
+  if (route()[0] !== 'chat') clearChat();
   render();
+  refreshChat();
   main.focus({preventScroll:true});
   window.scrollTo(0, 0);
   main.querySelector('.selected')?.scrollIntoView({block:'nearest', inline:'nearest'});
