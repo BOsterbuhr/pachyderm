@@ -80,6 +80,15 @@ model:
   apiKeyKey: api-key # set to "" when the Secret contains only a custom CA
   caKey: "" # optional PEM bundle key
 
+chat:
+  # Optional Manager-only credential for Model chat in Console. Set endpoint,
+  # model and existingSecret together. The worker's model Secret stays separate.
+  endpoint: "" # exact HTTPS chat completions URL, including the path
+  model: "" # served model ID authorized to use the credential
+  existingSecret: "" # dedicated Secret in the release namespace
+  apiKeyKey: api-key # Secret key name, never the value
+  caKey: "" # optional PEM CA bundle key in the same Secret
+
 networkPolicy:
   # Controls manager ingress only. Guest default deny is always installed.
   enabled: true

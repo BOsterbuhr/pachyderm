@@ -8,6 +8,8 @@ import unittest
 CHART = Path(__file__).resolve().parents[1] / "helm/agent-manager"
 DIGEST = "sha256:" + "b" * 64
 DEFAULT = {"pachyderm": {"deploymentId": "fixture-42"}}
+CHAT = {"endpoint": "https://chat.example.org:8443/v1/chat/completions",
+        "model": "test/model-1", "existingSecret": "chat-identity"}
 
 
 def render(values=DEFAULT):
@@ -179,6 +181,56 @@ class Chart(unittest.TestCase):
         by_port = {r["ports"][0]["port"]: r["from"][0] for r in docs["NetworkPolicy", "alpha"]["spec"]["ingress"]}
         self.assertEqual(by_port[8081]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"], "data")
         self.assertEqual(by_port[8081]["podSelector"]["matchLabels"]["pipelineProject"], "reports")
+
+    def test_chat_secret_pins_endpoint_and_model_only_in_manager(self):
+        self.assertNotIn("PAM_CHAT_", json.dumps(self.docs["Deployment", "alpha"]))
+        self.assertNotIn("chat-credential", volumes(pod(self.docs, "alpha")))
+        model = {"endpoint": "https://worker.example.org/chat/completions", "existingSecret": "inference"}
+        for chat in (CHAT, dict(CHAT, apiKeyKey="token", caKey="chain.pem")):
+            with self.subTest(ca=chat.get("caKey")):
+                docs = objects(dict(DEFAULT, chat=chat, model=model))
+                manager = pod(docs, "alpha")
+                app, db = manager["containers"]
+                keys = [{"key": chat.get("apiKeyKey", "api-key"), "path": "api-key"}]
+                expected = {"PAM_CHAT_PRIVATE_ENDPOINT": CHAT["endpoint"], "PAM_CHAT_SECRET_MODEL": CHAT["model"],
+                            "PAM_CHAT_API_KEY_FILE": "/chat/api-key"}
+                if "caKey" in chat:
+                    expected["PAM_CHAT_CA_FILE"] = "/chat/ca.crt"
+                    keys.append({"key": chat["caKey"], "path": "ca.crt"})
+                self.assertEqual({k: v for k, v in env(app).items() if k.startswith("PAM_CHAT_")}, expected)
+                self.assertEqual(volumes(manager)["chat-credential"]["secret"],
+                                 {"secretName": CHAT["existingSecret"], "defaultMode": 0o440, "items": keys})
+                self.assertIn({"name": "chat-credential", "mountPath": "/chat", "readOnly": True}, app["volumeMounts"])
+                self.assertNotIn("chat-credential", json.dumps(db))
+                self.assertEqual(volumes(pod(docs, "alpha-worker"))["model"]["secret"]["secretName"], "inference")
+                for resource, obj in docs.items():
+                    if resource != ("Deployment", "alpha"):
+                        self.assertNotIn(CHAT["existingSecret"], json.dumps(obj))
+                        self.assertNotIn("PAM_CHAT_", json.dumps(obj))
+
+    def test_chat_rejects_partial_credentials_and_shared_or_invalid_destinations(self):
+        cases = [
+            {"chat": {"endpoint": CHAT["endpoint"]}},
+            {"chat": {"model": CHAT["model"]}},
+            {"chat": {"existingSecret": CHAT["existingSecret"]}},
+            {"chat": {"caKey": "ca.crt"}},
+            {"chat": dict(CHAT, model="")}, {"chat": dict(CHAT, model="invalid model")},
+            {"chat": dict(CHAT, apiKeyKey="")}, {"chat": dict(CHAT, caKey="api-key")},
+            {"chat": dict(CHAT, apiKeyKey="..reserved")}, {"chat": dict(CHAT, apiKey="plaintext")},
+            {"chat": dict(CHAT, endpoint="http://models.example.org/chat/completions")},
+            {"chat": dict(CHAT, endpoint="https://models.example.org:65536/chat/completions")},
+            {"chat": dict(CHAT, endpoint="https://models.example.org/v1/../chat/completions")},
+            {"chat": dict(CHAT, endpoint="https://user@models.example.org/chat/completions")},
+            {"chat": dict(CHAT, endpoint=CHAT["endpoint"] + "?key=invalid")},
+            {"chat": dict(CHAT, existingSecret="pam-worker")},
+            {"chat": dict(CHAT, existingSecret="pam-manager")},
+            {"chat": CHAT, "image": {"pullSecrets": [CHAT["existingSecret"]]}},
+            {"chat": CHAT, "gateway": {"ingress": {"tlsSecretName": CHAT["existingSecret"]}}},
+            {"chat": CHAT, "model": {"existingSecret": CHAT["existingSecret"], "endpoint": CHAT["endpoint"]}},
+        ]
+        for overrides in cases:
+            with self.subTest(settings=overrides):
+                self.assertNotEqual(render({**DEFAULT, **overrides}).returncode, 0)
 
     def test_console_gateway_and_tls(self):
         values = dict(DEFAULT, console={"origin": "https://pam.example.org"},

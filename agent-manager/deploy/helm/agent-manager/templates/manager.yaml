@@ -1,3 +1,4 @@
+{{- $chat := default dict .Values.chat -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -65,6 +66,18 @@ spec:
               value: {{ .Values.pps.image | quote }}
             - name: PAM_PPS_NODE_SELECTOR
               value: {{ .Values.pps.nodeSelector | mustToJson | quote }}
+            {{- if $chat.existingSecret }}
+            - name: PAM_CHAT_PRIVATE_ENDPOINT
+              value: {{ $chat.endpoint | quote }}
+            - name: PAM_CHAT_SECRET_MODEL
+              value: {{ $chat.model | quote }}
+            - name: PAM_CHAT_API_KEY_FILE
+              value: /chat/api-key
+            {{- if $chat.caKey }}
+            - name: PAM_CHAT_CA_FILE
+              value: /chat/ca.crt
+            {{- end }}
+            {{- end }}
           ports:
             - {name: console, containerPort: 8080}
             - {name: pps, containerPort: 8081}
@@ -86,6 +99,9 @@ spec:
           volumeMounts:
             - {name: manager-identity, mountPath: /private, readOnly: true}
             - {name: manager-tmp, mountPath: /tmp}
+            {{- if $chat.existingSecret }}
+            - {name: chat-credential, mountPath: /chat, readOnly: true}
+            {{- end }}
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -125,6 +141,17 @@ spec:
               {{- range list "config" "pins" "password" "tls.crt" "tls.key" "ca.crt" }}
               - {key: {{ . | quote }}, path: {{ . | quote }}}
               {{- end }}
+        {{- if $chat.existingSecret }}
+        - name: chat-credential
+          secret:
+            secretName: {{ $chat.existingSecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              - {key: {{ $chat.apiKeyKey | quote }}, path: api-key}
+              {{- with $chat.caKey }}
+              - {key: {{ . | quote }}, path: ca.crt}
+              {{- end }}
+        {{- end }}
         - name: postgres-password
           secret:
             secretName: {{ .Values.manager.existingSecret | quote }}

@@ -125,6 +125,17 @@
         "caKey": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{0,253}$"}
       }
     },
+    "chat": {
+      "type": "object", "additionalProperties": false,
+      "required": ["endpoint", "model", "existingSecret", "apiKeyKey", "caKey"],
+      "properties": {
+        "endpoint": {"type": "string", "maxLength": 512, "pattern": "^(https://[a-z0-9.-]+(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~-]+)*/chat/completions)?$"},
+        "model": {"type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9_.:/-]{0,127})?$"},
+        "existingSecret": {"$ref": "#/definitions/optionalDns"},
+        "apiKeyKey": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,253}$"},
+        "caKey": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{0,253}$"}
+      }
+    },
     "networkPolicy": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "extraIngress"],

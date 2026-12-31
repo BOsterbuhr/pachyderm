@@ -23,7 +23,28 @@
 {{- if or (and (hasPrefix "https://" .Values.console.origin) (hasSuffix ":443" .Values.console.origin)) (and (hasPrefix "http://" .Values.console.origin) (hasSuffix ":80" .Values.console.origin)) }}
 {{- fail "omit the default port from console.origin to match the browser Origin" }}
 {{- end }}
-{{- range $url := list .Values.pachyderm.address .Values.console.origin .Values.gateway.upstream .Values.model.endpoint }}
+{{- $chat := default dict .Values.chat }}
+{{- if or $chat.endpoint $chat.model $chat.existingSecret $chat.caKey }}
+{{- if not (and $chat.endpoint $chat.model $chat.existingSecret $chat.apiKeyKey) }}
+{{- fail "set chat.endpoint, chat.model and chat.existingSecret together with a nonempty chat.apiKeyKey" }}
+{{- end }}
+{{- $identities := list .Values.worker.existingSecret .Values.manager.existingSecret .Values.model.existingSecret .Values.gateway.ingress.tlsSecretName }}
+{{- if or (has $chat.existingSecret $identities) (has $chat.existingSecret .Values.image.pullSecrets) }}
+{{- fail "chat credentials require a dedicated Secret" }}
+{{- end }}
+{{- if eq $chat.caKey $chat.apiKeyKey }}
+{{- fail "chat.caKey and chat.apiKeyKey must reference distinct keys" }}
+{{- end }}
+{{- range $key := list $chat.caKey $chat.apiKeyKey }}
+{{- if or (eq $key ".") (hasPrefix ".." $key) }}
+{{- fail "use valid Kubernetes Secret keys for chat credentials" }}
+{{- end }}
+{{- end }}
+{{- if regexMatch "/[.]{1,2}/" $chat.endpoint }}
+{{- fail "chat.endpoint cannot contain dot segments" }}
+{{- end }}
+{{- end }}
+{{- range $url := list .Values.pachyderm.address .Values.console.origin .Values.gateway.upstream .Values.model.endpoint $chat.endpoint }}
 {{- if $url }}
 {{- $authority := first (splitList "/" (last (splitList "://" $url))) }}
 {{- $host := first (splitList ":" $authority) }}
