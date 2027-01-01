@@ -56,7 +56,7 @@ function api(action, args) {
     case 'chat_connect': {
       const {api_key, ...profile} = args;
       const index = connections.findIndex(c => c.name === profile.name);
-      if (index >= 0) assert.equal(profile.revision, connections[index].revision);
+      assert.equal(profile.revision, index >= 0 ? connections[index].revision : null);
       connection = {...profile, revision:id(), ready:true, authenticated:Boolean(api_key)};
       connections[index < 0 ? connections.length : index] = connection;
       return {connection};
@@ -129,6 +129,7 @@ async function check() {
   submit('dialog form');
   await flush();
   assert.equal(connections.length, 1);
+  const editing = connection.revision;
   click('connect-model');
   assert(fields().stream.checked);
   fields().input_price.value = '0';
@@ -141,9 +142,29 @@ async function check() {
   submit('dialog form');
   await flush();
   assert.equal(last('chat_connect').input_price, 0);
+  assert.equal(last('chat_connect').revision, editing);
   assert.equal(last('chat_connect').output_price, 1.5);
   assert(last('chat_connect').stream);
   assert(!doc.body.innerHTML.includes(secret));
+
+  // A renamed copy and a new connection must both reject stale name collisions.
+  click('connect-model');
+  fields().name.value = 'Copy';
+  fields().api_key.value = secret;
+  submit('dialog form');
+  await flush();
+  assert.equal(last('chat_connect').revision, null);
+  assert.equal(connection.name, 'Copy');
+  click('chat-connections');
+  click('chat-new-profile');
+  fields().name.value = 'New';
+  fields().model.value = 'example';
+  fields().endpoint.value = base.endpoint;
+  fields().autonomous.click();
+  submit('dialog form');
+  await flush();
+  assert.equal(last('chat_connect').revision, null);
+  assert.equal(connection.name, 'New');
 
   click('chat-agents');
   assert.equal($('dialog img'), null);

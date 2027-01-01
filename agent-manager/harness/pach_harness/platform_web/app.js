@@ -677,10 +677,11 @@ function configureChat(settings) {
           if (settings?.authenticated && !settings?.mounted && !data.mounted && !data.api_key) {
             throw Error('Re-enter the API key to save or create a new connection.');
           }
-          if (settings?.name === data.name.trim()) payload.revision = settings.revision;
-          else if (connections.some(p => p.name === data.name.trim())) {
+          const editing = settings?.name === data.name.trim();
+          if (!editing && connections.some(p => p.name === data.name.trim())) {
             throw Error('That profile already exists. Edit it from Saved connections.');
           }
+          payload.revision = editing ? settings.revision : null;
           payload.stream = Boolean(data.stream);
           if (Boolean(data.input_price) !== Boolean(data.output_price)) throw Error('Enter both rates or leave both blank.');
           for (const field of ['input_price','output_price']) {
