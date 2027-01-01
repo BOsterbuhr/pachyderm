@@ -28,7 +28,7 @@ const agents = [
   {name:'author', revision:id(), builtin:true, tool:'write_file', instructions:'Save one file.'},
   {name:'reader', revision:id(), builtin:true, tool:'read_file', instructions:'Read <img src=x>.'},
 ];
-let connection = connections[0], deny = false, loseFork = true, delayed;
+let connection = connections[0], deny = false, loseFork = true, loseSend = true, delayed;
 const conversations = new Map();
 const fixture = {origin:w.location.origin, reviewer:'user:example@example.org', project:'sample', driver:'kubernetes'};
 w.PAM_CONFIG = fixture;
@@ -106,6 +106,7 @@ w.fetch = async (url, req) => {
   if (url !== './api' || req.headers['authn-token'] !== token || req.redirect !== 'error' ||
       req.mode !== 'same-origin') errors.push('API boundary');
   if (deny) return {status:403, ok:false, json:async () => ({code:'reviewer_required'})};
+  if (loseSend && action === 'chat_send') { loseSend = false; throw new w.TypeError('Connection lost'); }
   if (loseFork && action === 'chat_branch') { loseFork = false; throw new w.TypeError('Connection lost'); }
   const data = JSON.stringify(api(action, args));
   if (delayed && action === 'chat_progress') await delayed;
@@ -165,6 +166,24 @@ async function check() {
   submit('#chat-compose');
   await flush();
   assert.deepEqual(last('chat_send').agents, team);
+  // A different reviewer switched models before we learned if the first send was admitted.
+  const pendingSend = last('chat_send');
+  assert.equal(conversations.size, 0);
+  connection.revision = id();
+  connection.model = 'new-model';
+  await refresh();
+  let notice;
+  w.confirm = text => { notice = text; return false; };
+  submit('#chat-compose');
+  await flush();
+  assert.match(notice, /new-model/);
+  assert.equal(sent('chat_send').length, 1);
+  assert.equal($('#chat-compose textarea').value, pendingSend.message);
+  w.confirm = () => true;
+  submit('#chat-compose');
+  await flush();
+  assert.deepEqual(last('chat_send'), {...pendingSend, revision:connection.revision});
+  assert.notEqual(last('chat_send').revision, pendingSend.revision);
   const chat = Array.from(conversations.values())[0], turn = chat.turns[0];
   const ref = {conversation:chat.id, id:turn.id};
   const input = $('#chat-compose textarea');
