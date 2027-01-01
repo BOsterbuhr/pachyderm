@@ -1,4 +1,4 @@
-"""Console model connection. One authenticated, non-streaming text request per step."""
+"""Console model connection. One authenticated text request per step, optionally streamed."""
 from concurrent.futures import Future
 from contextlib import suppress
 from copy import copy
@@ -29,6 +29,8 @@ _NETWORK = "Model unavailable. Check connectivity, the endpoint and its TLS cert
 _BAD_RESPONSE = "Expected one complete assistant text response from the model."
 _BAD_PLAN = "The model returned an invalid agent plan. Try a more specific request."
 _LIMIT = 256 * 1024
+_MAX_WIRE = 8 << 20
+_REASONING = re.compile(r"<(?:/?(?:think|thinking|reasoning|analysis|tool_call|function_call)\b|\|channel\|>)", re.I)
 _SLOTS = BoundedSemaphore(12)
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 _RESERVED = {"assistant", "planner", "dispatch"}
@@ -94,20 +96,117 @@ def _connect(conn, ctx, private, deadline):
         conn.sock = ctx.wrap_socket(sock, server_hostname=conn.host)
 
 
-def _completion(data, key):
+def _events(response, check):
+    """Read bounded SSE events from the existing TLS socket. A disconnect is never a retry."""
+    total = event_bytes = 0
+    parts = []
+    while True:
+        check()
+        line = response.readline(_LIMIT + 1)
+        total += len(line)
+        event_bytes += len(line)
+        if not line or event_bytes > _LIMIT or total > _MAX_WIRE:
+            raise ValueError
+        line = line.rstrip(b"\r\n")
+        if not line:
+            event_bytes = 0
+            if not parts:
+                continue
+            data = b"\n".join(parts)
+            parts.clear()
+            yield parse_json(data.decode())
+        elif line.startswith(b"data:"):
+            if not parts and line[5:].strip() == b"[DONE]":
+                return
+            parts.append(line[5:].lstrip(b" "))
+        elif line.startswith(b"event:"):
+            if line[6:].strip() != b"message":
+                raise ValueError
+        elif not line.startswith((b":", b"id:", b"retry:")):
+            raise ValueError
+
+
+def _usage(item, limit):
+    """Unavailable or inconsistent accounting is unknown, never an estimated zero."""
+    if type(item) is dict:
+        inputs, outputs = item.get("prompt_tokens"), item.get("completion_tokens")
+        if (type(inputs) is int and 0 <= inputs <= 10**8
+                and type(outputs) is int and 0 < outputs <= limit):
+            total = item.get("total_tokens", inputs + outputs)
+            if type(total) is int and total == inputs + outputs:
+                return inputs, outputs
+
+
+def _preview(text, key, sent, emit, *, final=False):
+    # Delegation instructions are JSON (sometimes fenced). Publish only normal
+    # prose. Check for inline reasoning markers before releasing a split tag.
+    if not emit or not text.strip() or text.lstrip().startswith(("{", "`")):
+        return sent
+    end = len(text)
+    if not final:
+        tag = text.rfind("<", sent)
+        if tag >= 0 and ">" not in text[tag:]:
+            end = tag
+        # Keep any possible prefix of a credential private across network frames.
+        if key:
+            start = text.find(key[0], max(sent, len(text) - len(key) + 1))
+            while start != -1:
+                if key.startswith(text[start:]):
+                    end = min(end, start)
+                    break
+                start = text.find(key[0], start + 1)
+    if end > sent:
+        emit(text[sent:end])
+    return end
+
+
+def _completion(response, key, stream, emit, check, limit):
+    """Consume exactly one public answer. Only a validated terminal frame carries usage."""
     try:
-        if len(data) > _LIMIT:
+        if stream:
+            records = _events(response, check)
+        else:
+            data = response.read(_LIMIT + 1)
+            if len(data) > _LIMIT:
+                raise ValueError
+            records = [parse_json(data.decode())]
+        text, sent, finish, usage = "", 0, None, None
+        for record in records:
+            check()
+            choices = record["choices"]
+            if "error" in record or type(choices) is not list or len(choices) > 1:
+                raise ValueError
+            if choices:
+                choice = choices[0]
+                msg = choice["delta" if stream else "message"]
+                if (finish or choice.get("finish_reason") not in (None, "stop", "length")
+                        or type(choice.get("index", 0)) is not int or choice.get("index", 0) != 0
+                        or msg.get("role", "assistant" if stream else None) != "assistant"
+                        or msg.get("tool_calls") or msg.get("function_call") or msg.get("refusal")):
+                    raise ValueError
+                finish = choice.get("finish_reason")
+                fragment = msg.get("content")
+                if fragment is not None:
+                    if type(fragment) is not str or re.search(r"[\x00\ud800-\udfff]", fragment):
+                        raise ValueError
+                    text += fragment
+                    if len(text) > 12000 or key and key in text or _REASONING.search(text):
+                        raise ValueError
+                    if stream and not finish:
+                        sent = _preview(text, key, sent, emit)
+            elif not finish or record.get("usage") is None:
+                raise ValueError
+            if finish and record.get("usage") is not None:
+                if usage is not None:
+                    raise ValueError
+                usage = _usage(record["usage"], limit)
+        check()
+        if finish == "length":
+            return None, usage
+        if not finish or not _text(text, 12000):
             raise ValueError
-        choice, = parse_json(data.decode())["choices"]
-        if choice["finish_reason"] == "length":
-            raise ProviderError("Model reached its token limit. Narrow the task.")
-        msg = choice["message"]
-        text = msg["content"]
-        if (choice["finish_reason"] != "stop" or msg["role"] != "assistant"
-                or msg.get("tool_calls") or msg.get("function_call") or msg.get("refusal")
-                or not _text(text, 12000) or key and key in text):
-            raise ValueError
-        return text
+        _preview(text, key, sent, emit, final=True)
+        return text, usage
     except ProviderError:
         raise
     except (KeyError, ValueError, AttributeError, TypeError, RecursionError):
@@ -186,6 +285,7 @@ class Provider:
         self._structured = self._private and os.environ.get("PAM_CHAT_STRUCTURED") == "true"
         self._ca = (os.environ.get("PAM_CHAT_CA_FILE") or None) if self._private else None
         self._model, self._key = model, api_key
+        self.on_delta = self.on_usage = None
 
     def for_role(self, role, settings, cancel):
         """A per-turn copy. The host selects model IDs, never a generated task."""
@@ -202,14 +302,19 @@ class Provider:
         ctx = ssl.create_default_context(cafile=self._ca)
         conn = HTTPSConnection(self._url.hostname, self._url.port or 443, context=ctx)
         conn.auto_open = False  # Never reconnect through an unvalidated DNS lookup.
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+
+        def check():
+            if self._stopped() or time.monotonic() >= deadline:
+                raise TimeoutError
+
+        headers = {"Content-Type": "application/json",
+                   "Accept": "text/event-stream" if self.on_delta else "application/json"}
         if self._key:
             headers["Authorization"] = "Bearer " + self._key
         try:
             _connect(conn, ctx, self._private, deadline)
             sockets.append(conn.sock)
-            if self._stopped() or time.monotonic() >= deadline:
-                raise TimeoutError
+            check()
             conn.request("POST", self._url.path, payload, headers)
             with conn.getresponse() as response:
                 if response.status in (401, 403):
@@ -218,14 +323,25 @@ class Provider:
                     raise ProviderError("Model service rate limit reached. Try again later.")
                 if response.status != 200:
                     raise ProviderError("Model request failed. Check the model ID and endpoint.")
-                if response.headers.get_content_type() != "application/json":
+                mime = response.headers.get_content_type()
+                stream = self.on_delta is not None and mime == "text/event-stream"
+                if not stream and mime != "application/json":
                     raise ProviderError(_BAD_RESPONSE)
-                return _completion(response.read(_LIMIT + 1), self._key)
+                text, usage = _completion(response, self._key, stream, self.on_delta, check,
+                                          json.loads(payload)["max_tokens"])
+                check()
+                if usage and self.on_usage:
+                    self.on_usage(*usage)
+                if text is None:
+                    raise ProviderError("Model reached its token limit. Narrow the task.")
+                return text
         finally:
             conn.close()
 
     def _complete(self, messages, tokens, timeout=150):
-        params = dict(model=self._model, messages=messages, max_tokens=tokens, stream=False)
+        params = dict(model=self._model, messages=messages, max_tokens=tokens, stream=self.on_delta is not None)
+        if params["stream"]:
+            params["stream_options"] = {"include_usage": True}
         # Only opt in for the exact operator-pinned endpoint. Other services may
         # implement Chat Completions without response_format or JSON Schema.
         if self._structured:
@@ -262,7 +378,7 @@ class Provider:
                 return future.result(timeout=timeout)
             while not self._stopped() and time.monotonic() < deadline:
                 try:
-                    return future.result(timeout=.25)
+                    return future.result(timeout=min(.25, max(0, deadline - time.monotonic())))
                 except TimeoutError:
                     continue
             raise TimeoutError
