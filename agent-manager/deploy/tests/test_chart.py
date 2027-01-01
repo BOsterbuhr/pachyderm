@@ -214,7 +214,7 @@ class Chart(unittest.TestCase):
         self.assertNotIn("PAM_CHAT_", json.dumps(self.docs["Deployment", "alpha"]))
         self.assertNotIn("chat-credential", volumes(pod(self.docs, "alpha")))
         model = {"endpoint": "https://worker.example.org/chat/completions", "existingSecret": "inference"}
-        for chat in (CHAT, dict(CHAT, apiKeyKey="token", caKey="chain.pem")):
+        for chat in (CHAT, dict(CHAT, apiKeyKey="token", caKey="chain.pem", structured=True)):
             with self.subTest(ca=chat.get("caKey")):
                 docs = objects(dict(DEFAULT, chat=chat, model=model))
                 manager = pod(docs, "alpha")
@@ -222,6 +222,8 @@ class Chart(unittest.TestCase):
                 keys = [{"key": chat.get("apiKeyKey", "api-key"), "path": "api-key"}]
                 expected = {"PAM_CHAT_PRIVATE_ENDPOINT": CHAT["endpoint"], "PAM_CHAT_SECRET_MODEL": CHAT["model"],
                             "PAM_CHAT_API_KEY_FILE": "/chat/api-key"}
+                if chat.get("structured"):
+                    expected["PAM_CHAT_STRUCTURED"] = "true"
                 if "caKey" in chat:
                     expected["PAM_CHAT_CA_FILE"] = "/chat/ca.crt"
                     keys.append({"key": chat["caKey"], "path": "ca.crt"})
@@ -238,6 +240,7 @@ class Chart(unittest.TestCase):
 
     def test_chat_rejects_partial_credentials_and_shared_or_invalid_destinations(self):
         cases = [
+            {"chat": {"structured": True}},
             {"chat": {"endpoint": CHAT["endpoint"]}},
             {"chat": {"model": CHAT["model"]}},
             {"chat": {"existingSecret": CHAT["existingSecret"]}},

@@ -74,6 +74,9 @@ spec:
             - name: PAM_PPS_NODE_SELECTOR
               value: {{ .Values.pps.nodeSelector | mustToJson | quote }}
             {{- if $chat.existingSecret }}
+            {{- if $chat.structured }}
+            - {name: PAM_CHAT_STRUCTURED, value: "true"}
+            {{- end }}
             - name: PAM_CHAT_PRIVATE_ENDPOINT
               value: {{ $chat.endpoint | quote }}
             - name: PAM_CHAT_SECRET_MODEL

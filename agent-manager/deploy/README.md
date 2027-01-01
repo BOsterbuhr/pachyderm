@@ -246,7 +246,7 @@ python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE"
 python3 -B -S deploy/smoke.py --runtime "$PAM_CLIENT_PROFILE" --run --timeout 900
 ```
 
-The smoke test uses the certificate-only Manager connection. With the current source build, expect 34 Manager tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
+The smoke test uses the certificate-only Manager connection. With the current source build, expect 36 Manager tools and an online worker. The test prints the conversation and run IDs. Watch **Runs** for `record` feeding `profile`, `statistics` and `quality`, then `report` joining those branches. It checks means 20 and 30, five verified steps per turn, the same pipeline names and fresh output commits. A timeout does not cancel work. Inspect the printed run before resubmitting.
 
 For Codex, use the current source client and Manager image. In the **client** shell, put pachctl 2.12.x on `PATH` and sign in with your own least-privileged CLI context for this cluster and project. The CLI needs a route to pachd in addition to the Manager tunnel. Keep operator and publisher credentials out of the client shell. Verify the active user and the project marked `*` before continuing.
 
@@ -259,7 +259,7 @@ pachctl list project
 ./pamcodex --manager
 ```
 
-In Codex, enter `/mcp`. Plain `./pamcodex` runs [native `pachctl_*` tools](../ops/pachctl-mcp.md) using the CLI identity. The `--manager` option adds the 34 `pachyderm_*` tools. Before managed calls, the client checks the active CLI project and live deployment ID against the Manager. Accepted workflows run under the Manager's own project writer. No personal login token goes to the Manager.
+In Codex, enter `/mcp`. Plain `./pamcodex` runs [native `pachctl_*` tools](../ops/pachctl-mcp.md) using the CLI identity. The `--manager` option adds the 36 `pachyderm_*` tools. Before managed calls, the client checks the active CLI project and live deployment ID against the Manager. Accepted workflows run under the Manager's own project writer. No personal login token goes to the Manager.
 
 For certificate-only access without a local CLI, a stdio MCP host can launch the absolute path to `pam` with arguments `platform`, `--runtime` and the absolute client profile. This mode exposes only the Manager tools.
 

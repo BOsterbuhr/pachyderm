@@ -15,9 +15,9 @@ pachctl auth whoami
 ./pamcodex --manager
 ```
 
-In Codex, enter `/mcp`. The `--manager` option adds 34 `pachyderm_*` workflow tools alongside the [native `pachctl_*` tools](pachctl-mcp.md). The client checks the current CLI project and live cluster deployment ID against the Manager. The local CLI login stays on your workstation. Direct `pachctl_*` calls use that login and operate outside the Manager's workflow history.
+In Codex, enter `/mcp`. The `--manager` option adds 36 `pachyderm_*` workflow tools alongside the [native `pachctl_*` tools](pachctl-mcp.md). The client checks the current CLI project and live cluster deployment ID against the Manager. The local CLI login stays on your workstation. Direct `pachctl_*` calls use that login and operate outside the Manager's workflow history.
 
-The smoke test uses the certificate-only Manager endpoint. Other hosts can use it with `./pam platform --runtime "$PAM_CLIENT_PROFILE"` and absolute paths. That endpoint exposes just the 34 Manager tools and requires no local CLI. For the [local pilot](agent-platform.md), `./pam platform` uses its installed profile.
+The smoke test uses the certificate-only Manager endpoint. Other hosts can use it with `./pam platform --runtime "$PAM_CLIENT_PROFILE"` and absolute paths. That endpoint exposes just the 36 Manager tools and requires no local CLI. For the [local pilot](agent-platform.md), `./pam platform` uses its installed profile.
 
 Call `pachyderm_state` with `{}`. Check the project and Console URL. In Codex, verify `context` and `deployment_id` too. Look for `broker.online`, `native_creation` and `native_reads` all true. Tool discovery alone only confirms the client version. If the context check fails, verify the active project, live cluster, Manager profile and server version before submitting work.
 

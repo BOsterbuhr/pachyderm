@@ -1,6 +1,7 @@
 """Console model connection. One authenticated, non-streaming text request per step."""
 from concurrent.futures import Future
 from contextlib import suppress
+from copy import copy
 from http.client import HTTPSConnection
 import ipaddress
 import json
@@ -17,6 +18,10 @@ from .models import parse_json
 
 class ProviderError(ValueError):
     """Only fixed, safe diagnostics may cross the Manager API boundary."""
+
+
+class InvalidPlan(ProviderError):
+    """A completed inference returned an unusable plan, safe to correct."""
 
 
 _URL = "Use a full HTTPS chat completions URL without credentials, parameters or fragments."
@@ -109,7 +114,7 @@ def _completion(data, key):
         raise ProviderError(_BAD_RESPONSE) from None
 
 
-def _plan(text, limit, key):
+def _plan(text, limit, key, tools=()):
     try:
         obj = parse_json(text)
         if type(obj) is not dict or obj.keys() != {"agents"}:
@@ -119,7 +124,12 @@ def _plan(text, limit, key):
             raise ValueError
         pending = {}
         for item in agents:
-            if type(item) is not dict or item.keys() != {"name", "task", "needs"}:
+            if type(item) is not dict:
+                raise ValueError
+            if tools and "tool" in item:
+                if item.get("tool") not in tools or item.keys() != {"name", "task", "needs", "tool"}:
+                    raise ValueError
+            elif item.keys() != {"name", "task", "needs"}:
                 raise ValueError
             name, task, needs = item["name"], item["task"], item["needs"]
             if (type(name) is not str or not _NAME.fullmatch(name) or name.endswith("-")
@@ -138,7 +148,16 @@ def _plan(text, limit, key):
                 ordered[n] = pending.pop(n)
         return list(ordered.values())
     except (ValueError, RecursionError):
-        raise ProviderError(_BAD_PLAN) from None
+        raise InvalidPlan(_BAD_PLAN) from None
+
+
+def _object(**props):
+    return dict(type="object", properties=props, required=list(props), additionalProperties=False)
+
+
+def _unfence(text):
+    match = re.fullmatch(r"`{3}(?:json)?\s*(.*?)\s*`{3}", text.strip(), re.S)
+    return match[1] if match else text.strip()
 
 
 def _messages(system, history, message):
@@ -164,8 +183,20 @@ class Provider:
         if type(api_key) is not str or not re.fullmatch(r"[!-~]{0,4096}", api_key):
             raise ProviderError("Check the model API key.")
         self._private = endpoint == os.environ.get("PAM_CHAT_PRIVATE_ENDPOINT")
+        self._structured = self._private and os.environ.get("PAM_CHAT_STRUCTURED") == "true"
         self._ca = (os.environ.get("PAM_CHAT_CA_FILE") or None) if self._private else None
         self._model, self._key = model, api_key
+
+    def for_role(self, role, settings, cancel):
+        """A per-turn copy. The host selects model IDs, never a generated task."""
+        model = settings.get("models", {}).get(role, self._model)
+        other = copy(self)
+        other._model = model
+        other._cancel = cancel
+        return other
+
+    def _stopped(self):
+        return hasattr(self, "_cancel") and self._cancel.is_set()
 
     def _request(self, payload, deadline, sockets):
         ctx = ssl.create_default_context(cafile=self._ca)
@@ -177,7 +208,7 @@ class Provider:
         try:
             _connect(conn, ctx, self._private, deadline)
             sockets.append(conn.sock)
-            if time.monotonic() >= deadline:
+            if self._stopped() or time.monotonic() >= deadline:
                 raise TimeoutError
             conn.request("POST", self._url.path, payload, headers)
             with conn.getresponse() as response:
@@ -194,8 +225,14 @@ class Provider:
             conn.close()
 
     def _complete(self, messages, tokens, timeout=150):
-        payload = json.dumps(dict(model=self._model, messages=messages, max_tokens=tokens,
-                                  stream=False), ensure_ascii=False).encode()
+        params = dict(model=self._model, messages=messages, max_tokens=tokens, stream=False)
+        # Only opt in for the exact operator-pinned endpoint. Other services may
+        # implement Chat Completions without response_format or JSON Schema.
+        if self._structured and getattr(self, "schema", None):
+            params["temperature"] = 0
+            params["response_format"] = dict(type="json_schema", json_schema=dict(
+                name="agent", strict=True, schema=self.schema))
+        payload = json.dumps(params, ensure_ascii=False).encode()
         future = Future()
         sockets = []
         deadline = time.monotonic() + timeout
@@ -220,7 +257,14 @@ class Provider:
             _SLOTS.release()
             raise ProviderError(_NETWORK) from None
         try:
-            return future.result(timeout=timeout)
+            if not hasattr(self, "_cancel"):
+                return future.result(timeout=timeout)
+            while not self._stopped() and time.monotonic() < deadline:
+                try:
+                    return future.result(timeout=.25)
+                except TimeoutError:
+                    continue
+            raise TimeoutError
         except TimeoutError:
             for sock in sockets:
                 with suppress(OSError):
@@ -230,7 +274,7 @@ class Provider:
     def test(self):
         self._complete([dict(role="user", content="Reply briefly with OK.")], 32, timeout=8)
 
-    def plan(self, message, history, max_agents):
+    def plan(self, message, history, max_agents, *, autonomous=False, code=False):
         if type(max_agents) is not int or not 1 <= max_agents <= 8:
             raise ProviderError("Choose an agent limit between 1 and 8.")
         system = (
@@ -242,8 +286,29 @@ class Provider:
             'Each task is plain text of at most 1000 characters. The needs array lists up to four distinct '
             'earlier specialist names whose results the specialist needs. Leave it empty for independent '
             'tasks. The system will combine results automatically. ' + _POLICY)
+        allowed = []
+        if autonomous:
+            allowed = (["run_python", "run_shell"] if code else []) + ["read_file", "write_file", "text"]
+            tools = ("run_python for Python, math or calculations, run_shell for shell, " if code else "")
+            tools += "read_file or write_file for text files, text for reasoning"
+            system = (
+                'Plan a minimal list of specialists. Return JSON only. Example: '
+                '{"agents":[{"name":"author","task":"Write story.txt","needs":[],"tool":"write_file"},'
+                '{"name":"editor","task":"Check story.txt","needs":["author"],"tool":"read_file"}]}. '
+                'Assign only requested specialists. Use a unique lowercase one-word role name. '
+                'Give each role one short instruction of at most 25 words. For a specialist explicitly '
+                'asked to delegate, include that instruction in their task and leave their child for '
+                f'the specialist to create later. Pick the first tool: {tools}. '
+                'Do not add any coordination, planning or synthesis roles. '
+                f'No more than {max_agents} specialists. Use ' + '{"agents":[]} for simple conversation.')
+            word = dict(type="string")
+            item = _object(name=word, task=word, needs=dict(type="array", items=word),
+                           tool=dict(type="string", enum=allowed))
+            self.schema = _object(agents=dict(type="array", items=item, maxItems=max_agents))
         text = self._complete(_messages(system, history, message), 2048)
-        return _plan(text, max_agents, self._key)
+        if autonomous:
+            text = _unfence(text)
+        return _plan(text, max_agents, self._key, allowed)
 
     def respond(self, name, task, message, history, inputs):
         if (type(name) is not str or not _NAME.fullmatch(name) or name.endswith("-")

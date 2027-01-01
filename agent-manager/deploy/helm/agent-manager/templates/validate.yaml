@@ -24,7 +24,7 @@
 {{- fail "omit the default port from console.origin to match the browser Origin" }}
 {{- end }}
 {{- $chat := default dict .Values.chat }}
-{{- if or $chat.endpoint $chat.model $chat.existingSecret $chat.caKey }}
+{{- if or $chat.structured $chat.endpoint $chat.model $chat.existingSecret $chat.caKey }}
 {{- if not (and $chat.endpoint $chat.model $chat.existingSecret $chat.apiKeyKey) }}
 {{- fail "set chat.endpoint, chat.model and chat.existingSecret together with a nonempty chat.apiKeyKey" }}
 {{- end }}

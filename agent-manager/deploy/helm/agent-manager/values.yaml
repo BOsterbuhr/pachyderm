@@ -85,6 +85,8 @@ chat:
   # Requires a dedicated guest namespace with Restricted admission. Only the
   # Manager container receives a token with the guest broker's narrow Role.
   sandbox: false
+  # Request JSON Schema decoding for the pinned chat endpoint if supported.
+  structured: false
   # Optional Manager-only credential for Model chat in Console. Set endpoint,
   # model and existingSecret together. The worker's model Secret stays separate.
   endpoint: "" # exact HTTPS chat completions URL, including the path

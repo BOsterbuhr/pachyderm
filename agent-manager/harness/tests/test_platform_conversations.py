@@ -68,7 +68,7 @@ class Broker(ConversationCLI):
                 self.failed_poll = True
                 return None  # The real HTTP adapter receives a 409 and exits without output.
             if result is not None:
-                return None if result == {"skip": True} else result["text"]
+                return None if result == {"skip": True} else result
             time.sleep(.001)
         raise AssertionError("Worker timed out")
 
@@ -85,7 +85,7 @@ class Broker(ConversationCLI):
         future.result()
 
 
-class ConversationsTests(unittest.TestCase):
+class ConversationHarness(unittest.TestCase):
     def setUp(self):
         self.db = FakeJournal()
         self.pps = ChatPPS(Path("/bin/pachctl"), Path("/test/config"))
@@ -141,6 +141,8 @@ class ConversationsTests(unittest.TestCase):
             self.cli.drive(pool.submit(fn, *args))
         self.assertFalse(self.manager.chats.slots)
 
+
+class ConversationsTests(ConversationHarness):
     def test_two_turns_one_graph_with_verified_outputs_and_history(self):
         connected = self.api("connect", **CONNECTION)
         self.assertTrue(connected["connection"]["authenticated"])
@@ -304,7 +306,8 @@ class ConversationsTests(unittest.TestCase):
     def test_mcp_can_send_and_inspect_without_changing_credentials(self):
         names = {row["name"] for row in self.host.list_tools()}
         self.assertEqual({s for s in names if s.startswith("pachyderm_chat_")},
-                         {"pachyderm_chat_send", "pachyderm_chat_inspect"})
+                         {"pachyderm_chat_send", "pachyderm_chat_inspect",
+                          "pachyderm_chat_cancel", "pachyderm_chat_retry"})
         self.assertIn("error", self.host.call_tool("pachyderm_chat_connect", CONNECTION))
         self.api("connect", **CONNECTION)
         first = self.host.call_tool("pachyderm_chat_send", FIRST)

@@ -31,8 +31,8 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_actual_backlog_and_dependency_closure(self):
         result = release_check.check()
         self.assertEqual(result, release_check.check())
-        self.assertEqual(result["tracker_rows"], 41)
-        self.assertEqual(sum(result["status_counts"].values()), 41)
+        self.assertEqual(result["tracker_rows"], 43)
+        self.assertEqual(sum(result["status_counts"].values()), 43)
         self.assertEqual(result["b34_prerequisites"],
                          [f"B{i:02d}" for i in range(1, 31)] + [f"M{i:02d}" for i in range(1, 7)])
         self.assertEqual(self.invoke(2), result)

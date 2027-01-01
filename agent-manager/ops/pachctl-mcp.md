@@ -23,7 +23,7 @@ In Codex, enter `/mcp`, then try this read-only prompt.
 | `./pamcodex` | 61 native `pachctl_*` tools, including repo and pipeline creation and file writes |
 | `./pamcodex --read-only` | 44 native tools for reads and validation |
 | `./pamcodex --allow-delete` | 70 native tools, including named deletions and commit-set squash |
-| `./pamcodex --manager` | 61 native tools plus the 34 [Manager workflow tools](mcp-native.md) |
+| `./pamcodex --manager` | 61 native tools plus the 36 [Manager workflow tools](mcp-native.md) |
 | `./pamcodex --legacy` | The older [client-owned agent tools](mcp-agents.md) |
 
 Place the session option before Codex arguments. For other stdio clients use the absolute path to `pam` and the argument `pachctl`, followed by an optional mode flag. For the combined profile, add `--manager --runtime /absolute/path/to/client`. The certificate-only `pam platform` entry point remains available for existing Manager clients without local pachctl.

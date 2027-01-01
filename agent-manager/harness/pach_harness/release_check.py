@@ -24,8 +24,9 @@ _REQUIRES = {
     "B29": "B26 B28", "B30": "B29 M06", "B31": "B30", "B32": "B30",
     "B33": "B30", "B34": "B30", "M01": "B05 B07", "M02": "M01 B08 B09",
     "M03": "M02 B11", "M04": "M03", "M05": "B13 M04", "M06": "M05", "M07": "M05",
+    "M08": "M07", "M09": "M08",
 }
-_STATUSES = {"Queued", "Blocked", "Offline partial", "Live partial", "Pilot verified"}
+_STATUSES = {"Queued", "Blocked", "Offline partial", "Live partial", "Pilot verified", "Implemented"}
 _CRITERIA = ("Define load goals, on-call owner, support, key rotation and data-region rules. "
              "Repeat rollback and failure exercises. Production stays separately gated.")
 

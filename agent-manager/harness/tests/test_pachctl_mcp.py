@@ -161,7 +161,7 @@ class NativeHostTests(unittest.TestCase):
                 return service_manager.audit(body)
             return service_manager.api(model.CLIENT, **body)
         host = native.Host(BINARY, manager=native.platform_client.Host(request))
-        self.assertEqual(len(host.list_tools()), 95)
+        self.assertEqual(len(host.list_tools()), 97)
         self.assertRaises(model.Rejected, service_manager.api, "unknown", "target", {})
         self.assertRaises(model.Rejected, service_manager.api, model.CLIENT, "target", {"project": "other"})
         self.assertEqual(service_manager.api(model.CLIENT, "target", {}), dict(project="pam-chat", deployment_id="id1"))
