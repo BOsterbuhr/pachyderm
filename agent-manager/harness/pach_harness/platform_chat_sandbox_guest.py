@@ -119,6 +119,13 @@ def _error(message, status=125):
     return dict(exit_code=status, files={}, stdout="", stderr=message)
 
 
+def _command(language):
+    # Closed stdin must not turn "read n; echo $((n+1))" into a successful
+    # calculation from zero. Scripts may handle failures explicitly.
+    return {"python": [sys.executable, "-E", "-s", "-S", "-B", ".source"],
+            "shell": ["/bin/sh", "-eu", ".source"]}[language]
+
+
 def _execute(task):
     _prctl(4, 0)  # PR_SET_DUMPABLE blocks guest access to the guard's /proc descriptors.
     work = Path("/tmp/work")
@@ -128,8 +135,7 @@ def _execute(task):
             raise ValueError
         (work / name).write_bytes(data.encode())
     (work / ".source").write_bytes(task["code"].encode())
-    command = {"python": [sys.executable, "-E", "-s", "-S", "-B", ".source"],
-               "shell": ["/bin/sh", ".source"]}[task["language"]]
+    command = _command(task["language"])
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8"}
     seconds = task["timeout"]
     with tempfile.TemporaryFile(dir="/tmp") as out, tempfile.TemporaryFile(dir="/tmp") as err:

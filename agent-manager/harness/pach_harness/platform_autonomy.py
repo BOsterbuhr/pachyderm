@@ -282,7 +282,9 @@ def specialist(agent, inputs, memory, workspace, settings, message, history, sto
         elif required:
             hint = {"run_python": "Write valid Python 3 using separate lines (no semicolons), pathlib.Path for "
                                   "relative file paths, and print the result. No network or external packages.",
-                    "run_shell": "Use POSIX sh with relative file paths. No network access.",
+                    "run_shell": "Use offline POSIX sh -eu with relative files. Standard input is empty. "
+                                 "Use n=$(cat input.txt) to read a number from a file, never bare read. "
+                                 "Print the final output with cat after saving it.",
                     "read_file": "Read the relevant file from the list of workspace files.",
                     "write_file": "Write a flat UTF-8 file from the assignment."}[required]
             instruction = (f"You are the {name} specialist. Execute only your assigned task now with {required}. "
@@ -298,8 +300,8 @@ def specialist(agent, inputs, memory, workspace, settings, message, history, sto
                     instruction += " Use separate lines and Path(filename).write_text(text) to write a file."
         elif observations and not host.exit_code:
             data["instruction"] = ("Report the exact result in changed_files or the tool output. "
-                                   "The calculation has already been done. Do not perform it again. "
-                                   "Answer with brief memory. Omit delegate when the task is complete.")
+                                   "Do not repeat successful steps. Answer with brief memory. "
+                                   "Omit delegate when the task is complete.")
         # Keep earlier user instructions in the planner. A specialist receives its own
         # checkpoint and current verified inputs, never previous turns as instructions.
         if inputs or observations:

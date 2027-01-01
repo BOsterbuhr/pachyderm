@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -142,6 +143,21 @@ class ChatBroker(unittest.TestCase):
 
 
 class GuestGuard(unittest.TestCase):
+    def test_shell_stops_on_empty_input_and_unset_variables(self):
+        with TemporaryDirectory() as folder:
+            def run(source):
+                Path(folder, ".source").write_text(source)
+                return subprocess.run(guest._command("shell"), cwd=folder, env={"PATH": "/usr/bin:/bin"},
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+            for source in ("read x; echo $((x + 5))", "echo $unset_value", "false; echo success"):
+                result = run(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+            Path(folder, "input.txt").write_text("12")
+            valid = run("x=$(cat input.txt); echo $((x + 5))")
+            self.assertEqual((valid.returncode, valid.stdout), (0, "17\n"))
+
     def test_forbidden_paths_and_oversize_outputs(self):
         with TemporaryDirectory() as temp:
             work = Path(temp) / "work"
