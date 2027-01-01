@@ -285,9 +285,11 @@ class Attempt:
         raise AgentError("Sandbox deletion unconfirmed. Inspect the original Job and its Pod.")
 
     def run(self, request, check):
+        timeout = self.pod["activeDeadlineSeconds"]
+        _require(type(timeout) is int and 1 <= timeout <= 420)
         template = dict(metadata=dict(labels=self.labels), spec=self.pod)
         job = dict(apiVersion=_VERSION, kind="Job", metadata=dict(name=self.name, labels=self.labels),
-                   spec=dict(backoffLimit=0, parallelism=1, completions=1, activeDeadlineSeconds=_TIMEOUT,
+                   spec=dict(backoffLimit=0, parallelism=1, completions=1, activeDeadlineSeconds=timeout,
                              ttlSecondsAfterFinished=120, template=template))
         check()
         self.api.deny_all()
@@ -295,7 +297,7 @@ class Attempt:
             created = self.api.call("POST", "jobs", body=job)
             self.uid = self._owned(created)
             _require(all(created["spec"][key] == value for key, value in job["spec"].items() if key != "template"))
-            deadline = time.monotonic() + _TIMEOUT
+            deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 check()
                 pods = self._pods()

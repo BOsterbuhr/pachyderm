@@ -182,6 +182,34 @@ class Chart(unittest.TestCase):
         self.assertEqual(by_port[8081]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"], "data")
         self.assertEqual(by_port[8081]["podSelector"]["matchLabels"]["pipelineProject"], "reports")
 
+    def test_chat_execution_is_opt_in_and_projects_identity_only_into_manager(self):
+        self.assertNotIn(("ServiceAccount", "alpha-chat"), self.docs)
+        self.assertNotIn("chat-broker", volumes(pod(self.docs, "alpha")))
+        docs = objects(dict(DEFAULT, chat={"sandbox": True}))
+        manager = pod(docs, "alpha")
+        app, db = manager["containers"]
+        self.assertFalse(manager["automountServiceAccountToken"])
+        self.assertEqual(manager["serviceAccountName"], "alpha-chat")
+        self.assertFalse(docs["ServiceAccount", "alpha-chat"]["automountServiceAccountToken"])
+        self.assertEqual(env(app)["PAM_CHAT_SANDBOX"], "kubernetes")
+        self.assertNotIn("PAM_CHAT_SANDBOX", env(pod(docs, "alpha-worker")["containers"][0]))
+        mount = {"name": "chat-broker", "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                 "readOnly": True}
+        self.assertIn(mount, app["volumeMounts"])
+        self.assertNotIn(mount, db["volumeMounts"])
+        projection = volumes(manager)["chat-broker"]["projected"]
+        self.assertEqual(projection["defaultMode"], 0o440)
+        token, ca, ns = projection["sources"]
+        self.assertEqual(token["serviceAccountToken"], {"path": "token", "expirationSeconds": 3600})
+        self.assertEqual(ca["configMap"]["name"], "kube-root-ca.crt")
+        self.assertEqual(ns["downwardAPI"]["items"][0]["path"], "namespace")
+        binding = docs["RoleBinding", "alpha-worker"]
+        self.assertEqual(binding["metadata"]["namespace"], "pam-sandboxes")
+        self.assertEqual(binding["subjects"][1], {"kind": "ServiceAccount", "namespace": "team",
+                                                   "name": "alpha-chat"})
+        self.assertEqual(docs["Role", "alpha-worker"], self.docs["Role", "alpha-worker"])
+        self.assertNotEqual(render(dict(DEFAULT, chat={"sandbox": "yes"})).returncode, 0)
+
     def test_chat_secret_pins_endpoint_and_model_only_in_manager(self):
         self.assertNotIn("PAM_CHAT_", json.dumps(self.docs["Deployment", "alpha"]))
         self.assertNotIn("chat-credential", volumes(pod(self.docs, "alpha")))

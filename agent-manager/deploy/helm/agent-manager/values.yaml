@@ -81,6 +81,10 @@ model:
   caKey: "" # optional PEM bundle key
 
 chat:
+  # Opt in to disposable offline Python and POSIX shell Jobs for model chat.
+  # Requires a dedicated guest namespace with Restricted admission. Only the
+  # Manager container receives a token with the guest broker's narrow Role.
+  sandbox: false
   # Optional Manager-only credential for Model chat in Console. Set endpoint,
   # model and existingSecret together. The worker's model Secret stays separate.
   endpoint: "" # exact HTTPS chat completions URL, including the path

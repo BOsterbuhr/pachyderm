@@ -1,4 +1,5 @@
-# Only the trusted worker may create Jobs here. Each guest uses an unbound account.
+{{- $chat := default dict .Values.chat -}}
+# Only trusted brokers can create Jobs here. Each guest uses an unbound account.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -49,6 +50,11 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-worker
     namespace: {{ .Release.Namespace | quote }}
+  {{- if $chat.sandbox }}
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-chat
+    namespace: {{ .Release.Namespace | quote }}
+  {{- end }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -68,3 +74,15 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
+{{- if $chat.sandbox }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-chat
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "pam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+automountServiceAccountToken: false
+{{- end }}

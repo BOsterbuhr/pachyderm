@@ -40,6 +40,9 @@ spec:
         app.kubernetes.io/component: manager
     spec:
       automountServiceAccountToken: false
+      {{- if $chat.sandbox }}
+      serviceAccountName: {{ .Release.Name }}-chat
+      {{- end }}
       enableServiceLinks: false
       {{- include "pam.pullSecrets" . | nindent 6 }}
       {{- include "pam.placement" .Values.manager | nindent 6 }}
@@ -52,6 +55,10 @@ spec:
           command: ["python3", "-B", "-m", "pach_harness.platform_service"]
           env:
             {{- include "pam.sharedEnv" . | nindent 12 }}
+            {{- if $chat.sandbox }}
+            - name: PAM_CHAT_SANDBOX
+              value: kubernetes
+            {{- end }}
             - name: PAM_PROJECT
               value: {{ .Values.pachyderm.project | quote }}
             - name: PAM_PACHD_ADDRESS
@@ -99,6 +106,9 @@ spec:
           volumeMounts:
             - {name: manager-identity, mountPath: /private, readOnly: true}
             - {name: manager-tmp, mountPath: /tmp}
+            {{- if $chat.sandbox }}
+            - {name: chat-broker, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+            {{- end }}
             {{- if $chat.existingSecret }}
             - {name: chat-credential, mountPath: /chat, readOnly: true}
             {{- end }}
@@ -130,6 +140,20 @@ spec:
             - {name: postgres-password, mountPath: /db, readOnly: true}
             - {name: postgres-tmp, mountPath: /tmp}
       volumes:
+        {{- if $chat.sandbox }}
+        - name: chat-broker
+          projected:
+            defaultMode: 288 # 0440, readable by the Manager group
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}
+        {{- end }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ default (include "pam.fullname" .) .Values.persistence.existingClaim | quote }}
