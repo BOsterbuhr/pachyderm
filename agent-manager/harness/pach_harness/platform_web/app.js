@@ -55,6 +55,9 @@ const symbols = {
   metrics: 'M4 4v16h17M8 15l4-5 3 3 5-7',
   activity: 'M2 12h5l3-8 4 16 3-8h5',
   plus: 'M4 12h16M12 4v16',
+  pause: 'M6 4h4v16H6z M14 4h4v16h-4z',
+  branch: 'M7 6v12M7 14q0-4 4-4h3q3 0 3-4M5 3h4v3H5z M15 3h4v3h-4z M5 18h4v3H5z',
+  replay: 'M4 5v6h6 M4 11a8 8 0 1 1 2 7',
 };
 const routes = {
   overview: 'Overview', chat: 'Model chat', agents: 'Agents', workflows: 'Workflows', conversations: 'Conversations',
@@ -69,7 +72,7 @@ const short = id => id?.slice(0, 8);
 const stamp = value => value ? esc(new Date(value * 1000).toLocaleString([], {dateStyle:'medium', timeStyle:'short'})) : '—';
 const label = s => esc(s).replaceAll('_', ' ');
 const tone = s => {
-  if (['completed', 'deployed', 'verified', 'online', 'passed', 'deleted'].includes(s)) return 'good';
+  if (['completed', 'deployed', 'verified', 'online', 'passed', 'deleted', 'active', 'ready'].includes(s)) return 'good';
   if (['failed', 'interrupted', 'offline', 'unknown', 'retained'].includes(s)) return 'bad';
   if (['awaiting_approval', 'suspended', 'paused', 'cancelling'].includes(s)) return 'warn';
   if (['running', 'planning', 'provisioning', 'deploying', 'dispatching', 'executing', 'verifying', 'queued'].includes(s)) return 'live';
@@ -164,7 +167,8 @@ function graph(steps, run, selected, destination) {
       <rect width="180" height="78" rx="11"/>
       <text x="13" y="22" class="node-name">${truncate(step.name)}</text>
       <text x="13" y="40">${truncate(meta)}</text>
-      <circle cx="17" cy="59" r="4"/><text x="27" y="63" class="node-status">${label(step.status || (step.needs.length ? 'on ' + status : 'input'))}</text></g>`;
+      <circle cx="17" cy="59" r="4"/><text x="27" y="63" class="node-status">${label(step.status || (step.needs.length ? 'on ' + status : 'input'))}</text>
+      ${destination ? elapsed(step.started_at, step.finished_at, true) : ''}</g>`;
     const to = destination ? destination(step.name) : run && href('runs', run.id, step.name);
     cards.push(to ? `<a href="${esc(to)}" aria-label="${esc(step.name)}, ${label(status)}">${card}</a>` : card);
   }
@@ -452,10 +456,13 @@ function metrics() {
 }
 
 // Model chat uses a separate, bounded snapshot. Keep drafts and authentication out of the URL.
-let chatSnapshot, chatRequest = 0, sending = false, delivery, retryDelivery;
+let chatSnapshot, chatRequest = 0, sending = false, delivery, retryDelivery, forkDelivery, progressPending;
+const chatDrafts = new Map(), chatTeams = new Map();
 function clearChat() {
   chatRequest++;
-  chatSnapshot = delivery = retryDelivery = undefined;
+  chatSnapshot = delivery = retryDelivery = forkDelivery = undefined;
+  chatDrafts.clear();
+  chatTeams.clear();
   sending = false;
 }
 
@@ -477,6 +484,63 @@ async function refreshChat() {
     chatSnapshot = {id, problem:err.message};
     render();
   }
+}
+
+// The full snapshot also catches changes to the shared connection, other chats and saved agents.
+// Between full snapshots, poll only the active turn. Never apply a late reply after navigation.
+async function refreshProgress() {
+  if (document.hidden || !state || route()[0] !== 'chat') return;
+  main.querySelectorAll('[data-elapsed]').forEach(el => { el.textContent = duration(+el.dataset.elapsed); });
+  const {id, data} = chatSnapshot || {};
+  const turns = data?.conversation?.turns, last = turns?.at(-1);
+  if (!last || !data.connections || terminal(last) || route()[1] !== id || (route()[2] && route()[2] !== last.id) ||
+      progressPending || busy || refreshing) return;
+  const sequence = chatRequest;
+  progressPending = true;
+  try {
+    const turn = await call('chat_progress', {conversation:id, id:last.id});
+    if (turn.id !== last.id || data !== chatSnapshot?.data || sequence !== chatRequest ||
+        route()[1] !== id || route()[0] !== 'chat') return;
+    if (terminal(turn)) return await refreshChat();
+    if (JSON.stringify(last) === JSON.stringify(turn)) return;
+    turns[turns.length - 1] = turn;
+    const preview = $('#chat-preview');
+    if (preview && turn.preview && JSON.stringify({...last, preview:turn.preview}) === JSON.stringify(turn)) {
+      preview.textContent = turn.preview;
+    } else render();
+  } catch {
+    // call() clears denied sessions. The full refresh handles transient errors and older servers.
+  } finally {
+    progressPending = false;
+  }
+}
+
+function duration(start, finish = Date.now() / 1000) {
+  const seconds = Math.max(0, Math.floor(finish - start));
+  if (seconds < 60) return seconds + 's';
+  return Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+}
+
+function elapsed(start, finish, svg = false) {
+  if (!Number.isFinite(start)) return '';
+  const done = Number.isFinite(finish);
+  const value = duration(start, done ? finish : undefined);
+  const attr = done ? '' : `data-elapsed="${start}"`;
+  return svg ? `<text x="168" y="63" class="node-duration" text-anchor="end" ${attr}>${value}</text>` :
+    `<span class="duration" ${attr}>${value}</span>`;
+}
+
+function chatUsage(usage) {
+  if (!usage?.calls) return '';
+  const partial = usage.reported < usage.calls;
+  const price = Number.isFinite(usage.cost_usd) ?
+    usage.cost_usd.toLocaleString('en-US', {style:'currency', currency:'USD', maximumFractionDigits:8}) : '';
+  return `<div class="chat-usage">
+    ${usage.reported ? `<span><b>${esc(usage.input_tokens.toLocaleString())}</b> input tokens</span>
+      <span><b>${esc(usage.output_tokens.toLocaleString())}</b> output tokens</span>` : '<span>Token counts unavailable</span>'}
+    ${price && usage.reported ? `<span>Estimated cost <b>${esc(price)}</b></span>` : '<span>Cost unavailable</span>'}
+    ${partial ? `<span>Partial usage · ${esc(usage.reported)} of ${esc(usage.calls)} calls reported</span>` : ''}
+  </div>`;
 }
 
 const exampleMessage = 'Start with one analyst. Use Python to sum 4, 7 and 9 and save the result in report.txt. ' +
@@ -503,26 +567,74 @@ function roleModels(text) {
   return models;
 }
 
-function configureChat() {
-  const {connection:settings, sandbox} = chatSnapshot.data;
-  form('Connect an external model', `
+function connectionLibrary() {
+  const {connection, connections} = chatSnapshot.data;
+  showDialog('Saved connections', `
+    <p>The active model is shared across Console and MCP. A switch affects new messages only.</p>
+    <div class="library-actions">${btn('chat-new-profile', 'Add connection', {}, 'primary', 'plus')}</div>
+    <div class="chat-library">${connections.map(profile => {
+      const active = profile.revision === connection?.revision;
+      const ref = {revision:profile.revision};
+      const needsKey = !profile.ready && profile.authenticated && !profile.mounted;
+      return `<section>
+        <div class="heading"><h3>${esc(profile.name)}</h3>${badge(!profile.ready ? 'offline' : active ? 'active' : 'ready')}</div>
+        <strong>${esc(profile.model)}</strong><p>${esc(profile.endpoint)}</p>
+        <small>${profile.stream ? 'Streaming' : 'Full response'} · ${profile.autonomous ? 'Autonomous agents' : 'Text only'}</small>
+        ${needsKey ? '<small>Reconnect with your API key to use this profile.</small>' : ''}
+        <div class="actions">${!active && !needsKey ? btn('chat-activate', 'Use model', ref, 'primary') : ''}
+          ${btn('chat-edit-profile', profile.ready ? 'Edit' : 'Reconnect', ref)}
+          ${active ? btn('disconnect-model', 'Disconnect', ref) : btn('chat-delete-profile', 'Delete', ref, 'danger')}</div>
+      </section>`;
+    }).join('')}</div>`, '', true);
+}
+
+function changeProfile(action, revision) {
+  const profile = chatSnapshot.data.connections.find(p => p.revision === revision);
+  if (!profile) return toast('Saved connections changed. Reopen the list.');
+  if (action === 'chat-edit-profile') return configureChat(profile);
+  const removing = action === 'chat-delete-profile';
+  form((removing ? 'Delete ' : 'Use ') + profile.name + '?',
+    removing ? '<p>This removes the saved connection. Conversation history stays available.</p>' :
+      `<p>New messages from Console and MCP will go to ${esc(profile.model)} at ${esc(profile.endpoint)}.
+        Existing conversations stay bound to their original model and endpoint.</p>`,
+    removing ? 'Delete connection' : 'Use model', async () => {
+      await call(removing ? 'chat_delete_connection' : 'chat_use_connection', {revision});
+      modal.close();
+      toast(removing ? 'Connection deleted' : 'Active model changed');
+      await refreshChat();
+    }, false, removing);
+}
+
+function configureChat(settings) {
+  const {sandbox, connections} = chatSnapshot.data;
+  form(settings ? 'Model settings' : 'Connect an external model', `
     <div class="model-options">
       <section>
         <h3>Connection</h3>
         <label>Connection name<input name="name" maxlength="64" required placeholder="Team model"
           value="${esc(settings?.name)}"></label>
+        ${settings && connections ? '<small>Change the name to save a separate profile.</small>' : ''}
         <label>HTTPS endpoint<input name="endpoint" type="url" required maxlength="512" pattern="https://.+"
           autocapitalize="off" spellcheck="false" placeholder="https://inference.example.org/v1/chat/completions"
           value="${esc(settings?.endpoint)}"></label>
         <small>Use a Chat Completions endpoint reachable from Agent Manager.</small>
         <label>Served model ID<input name="model" required maxlength="128" autocapitalize="off" spellcheck="false"
           placeholder="Exact model name on the server" value="${esc(settings?.model)}"></label>
-        <label>API key (optional)<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
+        <label>API key ${settings?.authenticated && !settings?.mounted ? '(re-enter to save)' : '(optional)'}<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
           placeholder="${settings?.authenticated && !settings?.mounted ? 'Re-enter the key to authenticate' : 'Bearer token'}">
           <small>A key entered here stays in Manager memory until restart.</small></label>
         <label class="check"><input type="checkbox" name="mounted" ${settings?.mounted ? 'checked' : ''}>
           Use a mounted Kubernetes Secret</label>
         <small>Use the exact endpoint and model configured by the operator.</small>
+        ${connections ? `<label class="check"><input type="checkbox" name="stream" ${settings?.stream ? 'checked' : ''}>
+          Stream final responses</label>
+        <small>Use a Chat Completions service that supports streaming and usage reporting.</small>
+        <fieldset class="chat-pricing"><legend>USD per million tokens</legend>
+          <div class="pair">${['input', 'output'].map(side =>
+            `<label>${side === 'input' ? 'Input' : 'Output'} price<input type="number" min="0" max="1000000000" step="any"
+              name="${side}_price" value="${esc(settings?.[side + '_price'])}" placeholder="Optional"></label>`).join('')}</div>
+          <small>Enter both rates for a cost estimate across roles. Leave both blank to omit cost.</small>
+        </fieldset>` : ''}
       </section>
       <section>
         <h3>Agent execution</h3>
@@ -561,6 +673,21 @@ function configureChat() {
       button.textContent = 'Testing…';
       try {
         const payload = {...data, max_agents:Number(data.max_agents)};
+        if (connections) {
+          if (settings?.authenticated && !settings?.mounted && !data.mounted && !data.api_key) {
+            throw Error('Re-enter the API key to save or create a new connection.');
+          }
+          if (settings?.name === data.name.trim()) payload.revision = settings.revision;
+          else if (connections.some(p => p.name === data.name.trim())) {
+            throw Error('That profile already exists. Edit it from Saved connections.');
+          }
+          payload.stream = Boolean(data.stream);
+          if (Boolean(data.input_price) !== Boolean(data.output_price)) throw Error('Enter both rates or leave both blank.');
+          for (const field of ['input_price','output_price']) {
+            if (payload[field]) payload[field] = Number(payload[field]);
+            else delete payload[field];
+          }
+        }
         if (payload.mounted) payload.mounted = true;
         if (data.autonomous) {
           payload.autonomous = true;
@@ -570,7 +697,6 @@ function configureChat() {
           payload.models = roleModels(data.models || '');
         }
         await call('chat_connect', payload);
-        delivery = retryDelivery = undefined;
         modal.close();
         toast('Model connected');
         await refreshChat();
@@ -596,6 +722,127 @@ function configureChat() {
   }
   for (const name of ['autonomous', 'mounted', 'code']) fields[name].onchange = sync;
   sync();
+}
+
+const firstTools = {
+  text:'Text', read_file:'Read a file', write_file:'Write a file', run_python:'Run Python', run_shell:'Run shell',
+};
+const selectedTeam = () => chatTeams.get(chatSnapshot.id) || [];
+function blockedAgent(agent) {
+  const {connection, sandbox} = chatSnapshot.data;
+  if (!agent) return 'Agent changed. Remove and reselect it.';
+  if (!connection?.ready || !connection.autonomous) return 'Connect a model with autonomous agents enabled.';
+  if (agent.tool !== 'text' && connection.steps < 2) return 'Allow at least two steps per agent.';
+  if (agent.tool.startsWith('run_') && (!connection.code || !sandbox)) return 'Sandbox execution required.';
+  return '';
+}
+
+function teamProblem(team) {
+  const {agents, connection} = chatSnapshot.data;
+  if (team.length > connection?.max_agents) return 'Remove agents to meet the current model limit.';
+  for (const ref of team) {
+    const reason = blockedAgent(agents?.find(a => a.name === ref.name && a.revision === ref.revision));
+    if (reason) return reason;
+  }
+  return '';
+}
+
+function teamEditor() {
+  const team = selectedTeam();
+  if (!chatSnapshot.data.agents) return '';
+  return `<div class="team-editor">
+    <div class="heading"><h3>${team.length ? 'Run in order' : 'Automatic planning'}</h3>
+      ${btn('chat-agents', 'Agent library', {}, '', 'agents')}</div>
+    ${team.length ? `<ol>${team.map(({name}, i) => `<li>
+      <strong>${i+1}. ${esc(name)}</strong>
+      ${i ? `<button type="button" data-action="chat-earlier" data-index="${i}" aria-label="Move ${esc(name)} earlier">←</button>` : ''}
+      <button type="button" data-action="chat-remove" data-index="${i}" aria-label="Remove ${esc(name)}">×</button>
+    </li>`).join('')}</ol>
+    <small>Each agent receives the previous output. Clear the list to let the model plan and delegate.</small>
+    ${error(teamProblem(team))}` : '<small>Let the model choose the agents or pick a sequence from the library.</small>'}
+  </div>`;
+}
+
+function agentLibrary() {
+  const {agents, connection} = chatSnapshot.data;
+  const team = selectedTeam();
+  function cards(builtin) {
+    const rows = agents.filter(a => a.builtin === builtin);
+    if (!rows.length) return '';
+    return `<h3>${builtin ? 'Built-in templates' : 'Saved agents'}</h3><div class="chat-library">${rows.map(agent => {
+      const ref = {revision:agent.revision, name:agent.name};
+      const blocked = blockedAgent(agent);
+      const rank = team.findIndex(a => a.name === agent.name);
+      const full = team.length >= connection?.max_agents;
+      return `<section>
+        <div class="heading"><h3>${esc(agent.name)}</h3><span class="tool-label">${esc(firstTools[agent.tool])}</span></div>
+        <p>${esc(agent.instructions)}</p>
+        ${blocked ? `<small>${esc(blocked)}</small>` : ''}
+        <div class="actions">
+          ${rank >= 0 ? btn('chat-unpick', 'Remove step ' + (rank+1), {index:rank}) :
+            !blocked && !full ? btn('chat-pick','Add',ref,'primary','plus') : ''}
+          ${btn('chat-edit-agent', builtin ? 'Customize' : 'Edit', ref)}
+          ${builtin ? '' : btn('chat-delete-agent', 'Delete', ref, 'danger')}
+        </div>
+      </section>`;
+    }).join('')}</div>`;
+  }
+  showDialog('Agent library', `<p>Create a specialist or use a built-in template. Each role runs in a native pipeline.</p>
+    <div class="library-actions">
+      ${btn('chat-new-agent', 'Create agent', {}, '', 'plus')}
+      ${btn('close', 'Done', {}, 'primary')}
+    </div>
+    <div class="team-status" role="status">${team.length ?
+      `${team.map(a => esc(a.name)).join(' → ')} · ${team.length} of ${esc(connection?.max_agents)} roles` :
+      'Automatic planning'}</div>${cards(false)}${cards(true)}`, '', true);
+}
+
+function editAgent(action, {name, revision}) {
+  const agent = chatSnapshot.data.agents.find(a => a.name === name && a.revision === revision);
+  if (!agent && action !== 'chat-new-agent') return toast('Agent changed. Reopen the library.');
+  if (action === 'chat-delete-agent') {
+    return form(`Delete ${name}?`, '<p>Existing output commits and conversation history will remain available.</p>',
+      'Delete agent', async () => {
+        await call('chat_delete_agent', {name, revision});
+        await refreshChat();
+        if (modal.open && chatSnapshot?.data) agentLibrary();
+      }, false, true);
+  }
+  const edit = agent && !agent.builtin;
+  form(edit ? 'Edit agent' : agent ? 'Customize template' : 'Create agent', `
+    <label>Role name<input name="name" required maxlength="16" autocapitalize="off"
+      pattern="[a-z][a-z0-9\\-]{0,15}" placeholder="analyst-east" ${edit ? `readonly value="${esc(name)}"` : ''}></label>
+    <small>Use lowercase letters, digits and hyphens. Begin with a letter and end with a letter or digit.</small>
+    <label>First action<select name="tool">${Object.entries(firstTools).map(([key, text]) =>
+      selection(key, text, agent?.tool)).join('')}</select></label>
+    <label>Instructions<textarea required rows="5" name="instructions" maxlength="1000"
+      placeholder="Describe one short task and any required files.">${esc(agent?.instructions)}</textarea></label>
+    <p>Agents are shared in this project. Keep secrets out of instructions.</p>`,
+    'Save agent', async data => {
+      if (edit) data.revision = revision;
+      if (data.name.endsWith('-') || ['planner', 'assistant', 'dispatch'].includes(data.name)) {
+        throw Error('Choose a role name without a trailing hyphen. Planner, assistant and dispatch are reserved.');
+      }
+      await call('chat_save_agent', data);
+      await refreshChat();
+      if (modal.open && chatSnapshot?.data) agentLibrary();
+    });
+}
+
+function changeTeam(action, {index, name, revision}) {
+  if (sending) return;
+  const team = selectedTeam().slice();
+  if (action === 'chat-pick') {
+    const agent = chatSnapshot.data.agents.find(a => a.name === name && a.revision === revision);
+    if (blockedAgent(agent) || team.length >= chatSnapshot.data.connection.max_agents ||
+        team.some(a => a.name === name)) return agentLibrary();
+    team.push({name, revision});
+  } else if (action === 'chat-earlier') {
+    team.splice(+index - 1, 0, team.splice(+index, 1)[0]);
+  } else team.splice(+index, 1);
+  chatTeams.set(chatSnapshot.id, team);
+  render();
+  if (modal.open) agentLibrary();
 }
 
 function chatFiles(node) {
@@ -631,12 +878,15 @@ function chatDag(id, turn, selected, roundId) {
     ${dag}
     <div class="chat-step">
       <div class="section-row"><strong>${esc(node.name)}</strong> ${badge(node.status)}
+        ${elapsed(node.started_at, node.finished_at)}
         <span>${node.needs.length ? 'After ' + esc(node.needs.join(', ')) : 'Conversation input'}</span></div>
       ${node.model ? `<p class="chat-role">${icon('models')} ${esc(node.model)}</p>` : ''}
+      ${chatUsage(node.usage)}
       <p>${esc(node.pipeline)}${node.commit ? ' · Commit ' + esc(node.commit) : ''}</p>
       ${nativeLinks({...node, verified:node.status === 'completed'})}
       ${chatFiles(node)}
       ${node.activity?.length ? '<h3>Agent activity</h3>' + activity(node.activity) : ''}
+      ${node.logs?.length ? `<h3>Execution logs</h3><pre class="chat-logs scroll">${esc(node.logs.join('\n'))}</pre>` : ''}
       ${node.text ? '<h3>Step output</h3>' + message(node.text) : ''}
     </div>`;
 }
@@ -645,22 +895,55 @@ function turnProgress(turn) {
   const usage = Number.isInteger(turn.calls) && turn.budget ?
     `<span class="chat-count">${esc(turn.calls)} / ${esc(turn.budget)} model calls</span>` : '';
   const recent = turn.events?.at(-1);
-  if (!usage && !turn.round && !recent) return '';
+  if (!usage && !turn.round && !recent && !turn.created_at) return '';
   return `<div class="chat-progress">
     <div class="section-row" role="status">${icon('activity')}
       ${turn.round ? `<strong>Round ${esc(turn.round)}</strong>` : ''}${usage}
+      ${elapsed(turn.created_at, turn.finished_at)}
+      ${!terminal(turn) && turn.deadline ? `<span>Deadline ${stamp(turn.deadline)}</span>` : ''}
       ${recent ? `<span>${esc(recent)}</span>` : ''}</div>
+    ${chatUsage(turn.usage)}
+    ${turn.agents?.length ? `<p>Fixed agent sequence · ${turn.agents.map(a => esc(a.name)).join(' → ')}</p>` : ''}
+    ${turn.paused && !terminal(turn) ? '<p>Current actions may finish. Further work waits until you resume. The deadline still applies.</p>' : ''}
     ${turn.events?.length > 1 ? `<details id="chat-activity">
       <summary>All activity (${turn.events.length})</summary>${activity(turn.events)}</details>` : ''}
   </div>`;
 }
 
-function turnControl(id, turn, ready) {
+function turnControl(id, turn, ready, latest) {
   const data = {conversation:id, id:turn.id};
   if (turn.status === 'cancelling') return '<span role="status">Stopping work…</span>';
-  if (!terminal(turn)) return btn('chat-cancel', 'Cancel turn', data, 'danger');
-  if (ready && turn.status !== 'completed') return btn('chat-retry', 'Retry turn', data, '', 'runs');
-  return '';
+  if (!terminal(turn) && latest) {
+    const control = turn.paused ? btn('chat-resume', 'Resume', data, 'primary', 'runs') :
+      btn('chat-pause', 'Pause', data, '', 'pause');
+    return control + btn('chat-cancel', 'Terminate', data, 'danger');
+  }
+  if (!ready) return '';
+  return (latest && turn.status !== 'completed' ? btn('chat-retry', 'Retry turn', data, '', 'runs') : '') +
+    (turn.can_branch ? btn('chat-branch', 'Branch', data, '', 'branch') : '') +
+    (turn.can_replay ? btn('chat-replay', 'Replay', data, '', 'replay') : '');
+}
+
+function forkChat(action, {conversation, id}) {
+  const replay = action === 'chat-replay', revision = chatSnapshot.data.connection?.revision;
+  const turn = chatSnapshot.data.conversation.turns.find(t => t.id === id);
+  if (!turn || !revision) return;
+  const note = replay ? 'A new DAG will rerun this message from the preceding checkpoint using the current settings.' :
+    'Start a separate DAG from this completed turn. The new chat inherits history and agent state up to this point.';
+  form(replay ? 'Replay this message?' : 'Branch from this turn', `
+    <p>${note} This starts new work and may incur model charges.</p>
+    <h3>Original message</h3>${message(turn.message)}
+    ${replay ? '' : '<label>New message<textarea required rows="4" name="message" maxlength="4000"></textarea></label>'}`,
+    replay ? 'Replay in new chat' : 'Start branch', async data => {
+      const ref = {conversation, id, revision, ...data};
+      const identity = JSON.stringify([action, ref]);
+      if (forkDelivery?.identity !== identity) forkDelivery = {identity, request_id:newId()};
+      const result = await call(replay ? 'chat_replay' : 'chat_branch', {...ref,request_id:forkDelivery.request_id});
+      forkDelivery = undefined;
+      if (route()[0] === 'chat' && route()[1] === conversation) {
+        finish(replay ? 'Replay started' : 'Branch started', 'chat', result.conversation);
+      }
+    });
 }
 
 function chatControl(action, {conversation, id}) {
@@ -690,13 +973,15 @@ function chat(id = '', turnId, selected, roundId) {
   if (chatSnapshot.problem) {
     return empty('Could not load model chat', chatSnapshot.problem, link('Open model chat', 'chat') + btn('refresh', 'Retry'));
   }
-  const {connection, conversations, conversation, sandbox} = chatSnapshot.data;
+  const {connection, connections, conversations, conversation, sandbox} = chatSnapshot.data;
   const turns = conversation?.turns || [], latest = turns.at(-1);
   const turn = turnId ? turns.find(t => t.id === turnId) : latest;
   const active = latest && !terminal(latest);
   const ready = connection?.ready;
-  const controls = (ready ? btn('connect-model', 'Model settings', {}, '', 'models') : '') +
-    (connection ? btn('disconnect-model', 'Disconnect', {}, '', 'models') : '') +
+  const controls = (connections ? btn('chat-connections', 'Saved connections', {}, '', 'models') : '') +
+    (!ready && chatSnapshot.data.agents ? btn('chat-agents', 'Agent library', {}, '', 'agents') : '') +
+    (ready ? btn('connect-model', 'Model settings') : '') +
+    (!connections && connection ? btn('disconnect-model', 'Disconnect', {}, '', 'models') : '') +
     (id ? `<a href="#chat" class="button primary">${icon('plus')}New chat</a>` : '');
   const history = conversations.map(c => `<a href="${esc(href('chat', c.id))}" ${id === c.id ? 'aria-current="page"' : ''}>
     <span>${esc(c.title)}</span>${badge(c.status)}</a>`).join('');
@@ -705,7 +990,8 @@ function chat(id = '', turnId, selected, roundId) {
     <small>${esc(connection.endpoint)}</small>
     ${connection.autonomous ? `<div class="chat-mode">${icon('agents')} Autonomous agents</div>
        <p>${esc(connection.budget)} calls per turn · ${esc(connection.depth)} extra rounds</p>
-       <p>${connection.code ? sandbox ? 'Python and shell enabled' : 'Sandbox unavailable' : 'Code execution off'}</p>` : ''}
+      <p>${connection.code ? sandbox ? 'Python and shell enabled' : 'Sandbox unavailable' : 'Code execution off'}</p>` : ''}
+    ${connection.stream ? '<small>Response streaming enabled</small>' : ''}
     </div>` : '';
   const memory = Object.entries(conversation?.memory || {});
   const notes = memory.length ? `<details id="chat-memory"><summary>Current conversation memory (${memory.length})</summary>
@@ -715,14 +1001,16 @@ function chat(id = '', turnId, selected, roundId) {
     btn('chat-example', 'Load example', {}, '', 'sandboxes') : '';
   const intro = ready ? empty('What would you like to work on?',
     'Send a message to start a new DAG. Your model will plan the steps, and Pachyderm will run each agent in its own pipeline.', demo) : '';
+  const source = conversation?.source;
   const timeline = turn ? `
-    <div class="heading"><h2>Turn ${esc(short(turn.id))} ${badge(turn.status)}</h2>
-      <div class="actions">${turn === latest ? turnControl(id, turn, ready) : ''}${external(project, 'Project DAG')}</div></div>
+    <div class="heading"><h2>Turn ${esc(short(turn.id))} ${badge(turn.paused && !terminal(turn) ? 'paused' : turn.status)}</h2>
+      <div class="actions">${turnControl(id, turn, ready, turn === latest)}${external(project, 'Project DAG')}</div></div>
     <div class="chat-prompt">${esc(turn.message)}</div>
     ${error(turn.error)}
     ${turnProgress(turn)}
-    ${turn.nodes.length || !terminal(turn) ? chatDag(id, turn, selected, roundId) : ''}
-    ${turn.answer ? `<div class="chat-answer"><h3>${roundId ? 'Final response for this turn' : 'Response'}</h3><div>${esc(turn.answer)}</div></div>` : ''}` :
+    ${turn.answer ? `<div class="chat-answer"><h3>${roundId ? 'Final response for this turn' : 'Response'}</h3><div>${esc(turn.answer)}</div></div>` :
+      turn.preview && !terminal(turn) ? `<div class="chat-answer preview"><h3>Streaming response · pending verification</h3><div id="chat-preview">${esc(turn.preview)}</div></div>` : ''}
+    ${turn.nodes.length || !terminal(turn) ? chatDag(id, turn, selected, roundId) : ''}` :
     turnId ? empty('Turn unavailable', 'Only recent turns are shown.', link('Latest turn', 'chat', id)) : intro;
   const selector = turns.length > 1 ? `<label class="chat-turn">Recent messages
       <select id="chat-turn">${turns.map(t => selection(t.id, `${short(t.id)} · ${t.message.slice(0, 70)}`, turn?.id)).join('')}</select>
@@ -732,7 +1020,7 @@ function chat(id = '', turnId, selected, roundId) {
       placeholder="Ask your model to plan and delegate a task…" ${sending ? 'readonly' : ''}></textarea></label>
     <div class="chat-send">
       <small>Use synthetic data. Messages and results are shared with the model service and project readers.</small>
-      <button class="primary" type="submit" ${sending || active ? 'disabled' : ''}>
+      <button class="primary" type="submit" ${sending || active || teamProblem(selectedTeam()) ? 'disabled' : ''}>
         ${sending ? 'Sending…' : active ? 'Running…' : 'Send message'}</button>
     </div></form>` : '';
   return title('Model chat', 'Each chat keeps one DAG. Follow-ups create new commits.', controls) +
@@ -741,20 +1029,33 @@ function chat(id = '', turnId, selected, roundId) {
     </aside><section class="panel chat-workspace">
       ${!ready ? empty('Connect your model', 'Add a model endpoint to plan and run agents from Console.',
         btn('connect-model', 'Connect model', {}, 'primary', 'models')) : ''}
+      ${source ? `<p>${source.mode === 'branch' ? 'Branched' : 'Replayed'} from ${link('turn ' + short(source.id), 'chat', source.conversation, source.id)}</p>` : ''}
       ${selector}${timeline}${notes}
-      ${turn !== latest ? link('Return to latest message →', 'chat', id) : ''}${composer}
+      ${turn !== latest ? link('Return to latest message →', 'chat', id) : ''}
+      ${composer ? teamEditor() + composer : ''}
     </section></div>`;
 }
 
 async function sendChat(id, text) {
   // Retry the same uncertain delivery with the same id, never a second reservation.
-  if (delivery?.id !== id || delivery?.text !== text) delivery = {id, text, key:newId(), revision:chatSnapshot.data.connection.revision};
+  const agents = selectedTeam(), connection = chatSnapshot.data.connection;
+  if (teamProblem(agents)) return;
+  const identity = JSON.stringify([id, text, agents]);
+  if (delivery?.identity !== identity || delivery.revision !== connection.revision) {
+    const draft = chatDrafts.get(id);
+    if (draft?.revision && draft.revision !== connection.revision &&
+        !confirm(`The shared connection changed. Send this draft to ${connection.model} at ${connection.endpoint}?`)) return;
+    delivery = {identity, key:delivery?.identity === identity ? delivery.key : newId(), revision:connection.revision};
+  }
   sending = true;
   render();
   const epoch = generation;
   try {
-    const result = await call('chat_send', {conversation:id, request_id:delivery.key, message:text, revision:delivery.revision});
+    const result = await call('chat_send', {conversation:id, request_id:delivery.key, message:text, revision:delivery.revision,
+      ...(agents.length ? {agents} : {})});
     delivery = undefined;
+    chatDrafts.delete(id);
+    chatTeams.delete(id);
     if (route()[0] !== 'chat' || (route()[1] || '') !== id) return;
     const draft = $('#chat-compose textarea');
     if (draft) draft.value = '';
@@ -1027,15 +1328,22 @@ function render() {
   const composer = $('#chat-compose');
   if (composer) {
     const input = composer.elements.message;
-    if (draft && draft.form.dataset.conversation === composer.dataset.conversation) {
+    const id = composer.dataset.conversation;
+    const rememberDraft = () => {
+      if (!input.value) chatDrafts.delete(id);
+      else chatDrafts.set(id, {text:input.value, revision:chatDrafts.get(id)?.revision || chatSnapshot.data.connection.revision});
+    };
+    input.oninput = rememberDraft;
+    if (draft && draft.form.dataset.conversation === id) {
       input.value = draft.value;
       input.setSelectionRange(draft.selectionStart, draft.selectionEnd);
       if (before === draft) input.focus({preventScroll:true});
-    }
+    } else if (chatDrafts.has(id)) input.value = chatDrafts.get(id).text;
     composer.onsubmit = event => {
       event.preventDefault();
       if (!input.value.trim() || composer.querySelector('button').disabled) return;
-      perform(() => sendChat(composer.dataset.conversation, input.value));
+      rememberDraft();
+      perform(() => sendChat(id, input.value));
     };
   }
   const turn = $('#chat-turn');
@@ -1231,23 +1539,42 @@ document.addEventListener('click', event => {
   if (action === 'chat-example') {
     const input = $('#chat-compose textarea');
     if (input.value.trim()) return toast('Clear your draft before loading the example.');
+    if (selectedTeam().length) return toast('Clear your agent sequence to use automatic planning for this example.');
     input.value = exampleMessage;
+    input.dispatchEvent(new Event('input'));
     input.focus();
     return;
   }
+  if (route()[0] === 'chat' && !chatSnapshot?.data) return toast('Refresh Model chat and try again.');
+  if (action === 'chat-connections') return connectionLibrary();
+  if (action === 'chat-new-profile') return configureChat();
+  if (action === 'connect-model') return configureChat(chatSnapshot.data.connection);
+  if (['chat-edit-profile','chat-activate','chat-delete-profile'].includes(action))
+    return changeProfile(action, data.revision);
+  if (action === 'chat-agents') return agentLibrary();
+  if (['chat-new-agent','chat-edit-agent','chat-delete-agent'].includes(action)) return editAgent(action, data);
+  if (['chat-pick','chat-unpick','chat-remove','chat-earlier'].includes(action)) return changeTeam(action, data);
+  if (action === 'chat-branch' || action === 'chat-replay') return forkChat(action, data);
+  if (action === 'chat-pause' || action === 'chat-resume') {
+    return perform(async () => {
+      await call(action === 'chat-pause' ? 'chat_pause' : 'chat_resume', data);
+      toast(action === 'chat-pause' ? 'Pause requested' : 'Turn resumed');
+      await refreshChat();
+    });
+  }
   if (action === 'chat-cancel' || action === 'chat-retry') return chatControl(action, data);
   if (action === 'disconnect-model') {
-    const revision = chatSnapshot?.data?.connection?.revision;
+    const revision = data.revision || chatSnapshot?.data?.connection?.revision;
     if (revision && confirm('Disconnect the shared model for new messages? Active turns will finish.')) {
       return perform(async () => {
         await call('chat_disconnect', {revision});
-        delivery = retryDelivery = undefined;
+        modal.close();
         await refreshChat();
       });
     }
     return;
   }
-  const open = {draft, start, design, evaluate, remember, compare, 'connect-model':configureChat};
+  const open = {draft, start, design, evaluate, remember, compare};
   if (Object.hasOwn(open, action)) return open[action](data);
   if (action === 'add-step' || action === 'remove-step') {
     if (action === 'remove-step') target.closest('fieldset').remove();
@@ -1282,5 +1609,6 @@ window.addEventListener('focus', refresh);
 window.addEventListener('pageshow', refresh);
 window.addEventListener('pagehide', () => { rejectedToken = undefined; clearSession(''); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setInterval(refreshProgress, 500);
 setInterval(refresh, 3000);
 refresh();
