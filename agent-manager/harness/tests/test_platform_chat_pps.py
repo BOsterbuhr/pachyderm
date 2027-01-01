@@ -1,5 +1,6 @@
 """Exercise the real adapter and controller with an in-memory authenticated pachctl."""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,12 @@ class ConversationCLI(LivePachctl):
         self.requests, self.head = [], {}
 
     def dispatch(self, verb, resource, *args, data):
+        if (verb, resource) == ("list", "file"):
+            key, directory = args[0].split(":")
+            source, commit = key.split("@")
+            return b"".join(raw(dict(file_type="FILE", file=dict(commit=ref(source, commit),
+                                                                 path=path.split(":")[1])))
+                            for path in self.files if path.startswith(key + ":" + directory + "/"))
         if (verb, resource) == ("list", "commit"):
             return b"\n".join(raw(row) for row in self.history if row["commit"]["repo"]["name"] == args[0])
         if (verb, resource) == ("start", "commit"):
@@ -74,8 +81,9 @@ class ConversationCLI(LivePachctl):
                 self.assertions(cmd, name, len(mounts))
                 with patch.dict(os.environ, env), patch.object(transform, "_poll", self.poll):
                     transform.run(name, cmd[-2], int(cmd[-1]), root)
-                for f in (root / "out").iterdir():
-                    self.files[key + ":/" + f.name] = f.read_bytes()
+                for f in (root / "out").rglob("*"):
+                    if f.is_file():
+                        self.files[key + ":/" + str(f.relative_to(root / "out"))] = f.read_bytes()
             self.jobs[key] = dict(job=dict(id=commit, pipeline=spec["pipeline"]), pipeline_version=info["version"],
                                   state="JOB_SUCCESS", data_processed="1", data_total="1", finished="done",
                                   output_commit=ref(name, commit), details=dict(
@@ -153,6 +161,98 @@ class GraphTests(unittest.TestCase):
                                + [dict(name="assistant", needs=roles)])
         self.assertEqual(len(inputs(third.specs["assistant"])), 8)
         self.assertEqual(len(self.cli.requests), 18)
+
+    def test_repeated_rounds_preserve_the_planner_and_reject_unverified_or_duplicate_rounds(self):
+        graph = self.root()
+        graph.install(TEAM)
+        first = graph.submit("dispatch", dict(turn=TID, round_id=CID))
+        with self.assertRaises(PipelineError):
+            graph.install(TEAM)
+        for n in TEAM:
+            self.check(graph, n["name"], first)
+        expanded = TEAM[:2] + [dict(name="editor", needs=["engineer", "reviewer"]),
+                              dict(name="assistant", needs=["editor"])]
+        graph.install(expanded)
+        with self.assertRaises(PipelineError):
+            graph.submit("dispatch", dict(turn=TID, round_id=CID))
+        with self.assertRaises(PipelineError):
+            graph.submit("dispatch", dict(turn=NEXT, round_id=NEXT))
+        second = graph.submit("dispatch", dict(turn=TID, round_id=NEXT))
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(self.cli.history), 3)
+        self.assertEqual(self.cli.history[-1]["description"], "Model dispatch " + NEXT)
+        self.assertEqual(self.cli.updates, [graph.pipeline("assistant")])
+        self.assertEqual({r["turn"] for r in self.cli.requests}, {TID})
+        with self.assertRaises(PipelineError):
+            self.check(graph, "reviewer", first)
+        for n in expanded:
+            self.check(graph, n["name"], second)
+        with self.assertRaises(PipelineError):
+            graph.install(TEAM)
+        self.cli.pipelines[graph.pipeline("editor")]["version"] = "99"
+        with self.assertRaises(PipelineError):
+            graph.install(expanded)
+
+    def test_artifact_publication_checks_name_set_exact_bytes_and_digest(self):
+        graph = self.root()
+        graph.install(TEAM)
+        role = "engineer"
+        pipeline = graph.pipeline(role)
+        text = "test response"
+        files = {"result.py": "print('π')\n", "empty.txt": "", "_run.log": "ok"}
+        with patch.object(self.cli, "poll", return_value=dict(text=text, files=files)):
+            commit = graph.submit("dispatch", dict(turn=TID))
+        prefix = f"{pipeline}@{commit}:/"
+        data = self.cli.files[prefix + "artifacts/result.py"]
+        self.assertEqual(data, files["result.py"].encode())
+        expected = sha256(data).hexdigest() + "  artifacts/result.py\n"
+        self.assertIn(expected.encode(), self.cli.files[prefix + "digest.txt"])
+        for key in ("artifacts/result.py", "artifacts/unexpected.txt", "digest.txt"):
+            with patch.dict(self.cli.files, {prefix + key: b"tamper"}), self.assertRaises(PipelineError):
+                graph.verify(role, commit, text, files)
+        self.assertNotIn(role, graph.verified)
+        graph.verify(role, commit, text, dict(reversed(list(files.items()))))
+
+    def test_invalid_artifact_names_content_count_and_total(self):
+        marker = dict(turn=TID, commit=CID)
+        for files in [{"../escape": "bad"}, {"foo/bar": ""}, {"a\nb": "bad"}, {".": ""},
+                      {"a" * 129: ""}, {"a": 1}, {str(i): "" for i in range(65)},
+                      {"too.txt": "π" * (256 * 1024 + 1)}, {"bad.txt": "\ud800"}]:
+            with self.assertRaises(ValueError):
+                transform.files("planner", marker, "valid text", files)
+
+    def test_only_known_old_source_is_upgraded_without_changing_other_fields(self):
+        graph, _ = self.submit(TID, TEAM)
+        pipe = graph.pipeline("planner")
+        info = self.cli.pipelines[pipe]
+        spec = json.loads(info["effective_spec_json"])
+        source = 'HTTPConnection("pam-manager", 8081)'
+        spec["transform"]["cmd"][5] = source
+        with patch("pach_harness.platform_chat_pps._M08", sha256(source.encode()).hexdigest()):
+            info["effective_spec_json"] = raw(dict(spec, description="foreign")).decode()
+            with self.assertRaises(PipelineError):
+                Graph(self.pps, CID).install_root()
+            info["effective_spec_json"] = raw(spec).decode()
+            new = self.root(NEXT)
+        self.assertEqual(self.cli.updates, [pipe])
+        self.assertEqual(new.pins["planner"][0], "2")
+
+    def test_abort_fences_submissions_and_does_not_stop_a_different_job_version(self):
+        graph = self.root()
+        graph.install(TEAM)
+        commit = graph.submit("dispatch", dict(turn=TID))
+        key = graph.pipeline("engineer") + "@" + commit
+        with patch.dict(self.cli.jobs[key], state="JOB_RUNNING", finished="", pipeline_version="2"):
+            graph.abort()
+        self.assertEqual(self.cli.stopped, [])
+        with self.assertRaises(PipelineError):
+            self.check(graph, "engineer", commit)
+        new = self.root(NEXT)
+        new.install(TEAM)
+        new.abort()
+        with self.assertRaises(PipelineError):
+            new.submit("dispatch", dict(turn=NEXT))
+        self.assertEqual(len(self.cli.history), 3)
 
     def test_changed_owner_or_command_and_cycles_rejected_before_write(self):
         graph, _ = self.submit(TID, TEAM)

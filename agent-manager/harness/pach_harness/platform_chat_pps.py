@@ -1,7 +1,9 @@
-"""One model-planned conversation graph, with one immutable set of pins per turn."""
+"""One model-planned conversation graph with pinned revisions per dispatch round."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from threading import Event
 
 from . import platform_chat_transform as worker
 from .chat_bridge import worker_spec
@@ -9,6 +11,11 @@ from .chat_persistent import _TERMINAL, _encoded, _normalized, _standby
 from .chat_pps import PipelineError, _check, _identity, _json, _objects, _repo
 from .platform_config import CONFIG
 from .platform_pps import _WRITER, _owned, _valid_id
+
+
+# Only this exact M08 transform can be upgraded. Portable installs substitute
+# the local Manager service name in the otherwise identical embedded command.
+_M08 = "e423a9f3bea0d3530a36f0359a152d36595dcc5be8c60ddeff0e29632c540842"
 
 
 def _role(name):
@@ -31,6 +38,7 @@ class Graph:
         self.owned = {v: f"Model conversation {cid} input {k}" for k, v in self.repos.items()}
         self.specs, self.pins, self.markers = {}, {}, {}
         self.verified = set()
+        self.aborted = Event()
 
     def pipeline(self, name):
         _check(_role(name), "Invalid agent role.")
@@ -94,19 +102,32 @@ class Graph:
                     role = source.removeprefix(self.prefix)
                     _check(source.startswith(self.prefix) and _role(role)
                            and role not in (name, "planner", "assistant"))
-            _check(self._spec(name, sources) == spec, "Conversation pipeline definition changed.")
-        except (KeyError, TypeError, AttributeError):
+            expected = self._spec(name, sources)
+            if expected != spec:
+                source = spec["transform"]["cmd"][5]
+                host = f"HTTPConnection({json.dumps(CONFIG.host)},"
+                _check(type(source) is str and source.count(host) == 1, "Unexpected Manager host.")
+                canonical = source.replace(host, 'HTTPConnection("pam-manager",')
+                _check(sha256(canonical.encode()).hexdigest() == _M08, "Conversation pipeline definition changed.")
+                expected["transform"]["cmd"][5] = source
+                _check(expected == spec, "Conversation pipeline definition changed.")
+        except (KeyError, TypeError, AttributeError, IndexError, UnicodeError):
             raise PipelineError("Invalid model conversation pipeline.") from None
 
     def _install(self, wanted):
         outputs = {self.pipeline(n): None for n in wanted}
         found = _owned(self.p, {**self.owned, **outputs})
         _check(self.owned.keys() <= found, "Missing conversation inputs.")
+        _check(all(self.pipeline(n) in found for n in wanted if n in self.specs),
+               "Missing previously pinned pipeline.")
         changes = []
         for name, spec in wanted.items():
+            _check(not self.aborted.is_set(), "Conversation stopped.")
             previous = None
             if self.pipeline(name) in found:
                 previous = self._inspect(name, idle=True)
+                if name in self.specs:
+                    _check(previous == (self.pins[name], self.specs[name]), "Pipeline changed between rounds.")
                 self._authorized(name, previous[1])
                 if previous[1] == spec:
                     self.pins[name] = previous[0]
@@ -122,6 +143,7 @@ class Graph:
         # Parents are reconciled first. Each new edge therefore points to a
         # role that no longer has dependencies on later roles in the old graph.
         for name, previous, cmd, data in changes:
+            _check(not self.aborted.is_set(), "Conversation stopped.")
             if previous:
                 _check(self._inspect(name) == previous, "Pipeline changed during provisioning.")
             self.p._call(*cmd, data=data)
@@ -130,11 +152,17 @@ class Graph:
             _check(current == wanted[name] and int(pin[0]) == int(old_version) + 1 and pin[1] != old_revision,
                    "Could not verify conversation pipeline revision.")
             self.pins[name] = pin
-        self.specs.update(wanted)
+        if "planner" in wanted:
+            self.specs = wanted
+        else:
+            # A new specialist may precede a previously installed assistant.
+            # Keep the published marker's order consistent with this plan.
+            self.specs = {"planner": self.specs["planner"], **wanted}
 
     def install_root(self):
         _check(not self.specs)
         with _WRITER:
+            _check(not self.aborted.is_set(), "Conversation stopped.")
             root = self.pipeline("planner")
             found = _owned(self.p, {**self.owned, root: None})
             _check(root not in found or self.owned.keys() <= found, "Missing conversation input.")
@@ -144,8 +172,9 @@ class Graph:
             self._install({"planner": self._spec("planner", [self.repos["planner"]])})
 
     def install(self, nodes):
-        _check(self.verified == {"planner"} and self.specs.keys() == {"planner"}
-               and type(nodes) is list and 1 <= len(nodes) <= 9, "Expected a verified conversation plan.")
+        """Reconcile the full DAG after the planner or a fully verified round."""
+        _check("planner" in self.verified and self.verified == self.specs.keys()
+               and type(nodes) is list and 1 <= len(nodes) <= 9, "Expected a verified conversation round.")
         wanted = {}
         for i, node in enumerate(nodes):
             _check(type(node) is dict)
@@ -161,8 +190,12 @@ class Graph:
                 _check(set(needs) <= wanted.keys(), "Invalid dependency order in conversation plan.")
                 sources = [self.pipeline(parent) for parent in needs]
             wanted[name] = self._spec(name, sources)
+        _check(self.specs.keys() - {"planner"} <= wanted.keys(), "Missing previously dispatched role.")
         with _WRITER:
+            self._require("planner")
             self._install(wanted)
+            self.verified = {"planner"}
+            self.markers.pop("dispatch", None)
 
     def _require(self, name):
         _check(self._inspect(name) == (self.pins[name], self.specs[name]),
@@ -173,6 +206,9 @@ class Graph:
                and _valid_id(packet.get("turn")) and not {"commit", "active"}.intersection(packet)
                and "planner" in self.specs, "Invalid model conversation submission.")
         turn = packet["turn"]
+        request = packet.get("round_id", turn)
+        _check(_valid_id(request) and (phase == "dispatch" or "round_id" not in packet),
+               "Invalid conversation round identifier.")
         repo = self.repos[phase]
         active = ["planner"]
         if phase == "dispatch":
@@ -191,10 +227,11 @@ class Graph:
                 _identity(row.get("commit"), repo, project=self.p.project)
                 desc = row.get("description")
                 match = type(desc) is str and re.fullmatch("Model " + phase + " ([0-9a-f]{32})", desc)
-                _check(match and match[1] != turn and row.get("finished") and not row.get("error"),
+                _check(match and match[1] != request and row.get("finished") and not row.get("error"),
                        "Repeated or unfinished conversation turn. Inspect the input commits.")
+            _check(not self.aborted.is_set(), "Conversation stopped.")
             try:
-                raw = self.p._call("start", "commit", repo + "@master", "--message", f"Model {phase} {turn}")
+                raw = self.p._call("start", "commit", repo + "@master", "--message", f"Model {phase} {request}")
                 commit = raw.decode("ascii").strip()
                 _check(_valid_id(commit))
                 marker = dict(turn=turn, commit=commit, active=pipelines)
@@ -207,6 +244,11 @@ class Graph:
                 _check(self.p._call("get", "file", path) == payload)
             except (PipelineError, UnicodeError):
                 raise PipelineError(f"Submission unconfirmed. Inspect {repo} for turn {turn}.") from None
+        if self.aborted.is_set():
+            # Cancellation may have raced StartCommit. Close the input first
+            # so a later turn never inherits a deliberately open commit.
+            self.abort()
+            raise PipelineError("Conversation stopped.")
         return commit
 
     def _verify_gate(self, name, commit, version, revision):
@@ -233,11 +275,16 @@ class Graph:
                            and p.get("id") == value for p in provenance) for repo, kind, value in expected),
                "Conversation branch provenance changed.")
 
-    def verify(self, name, commit, text):
+    def verify(self, name, commit, text, files=None):
         phase = "planner" if name == "planner" else "dispatch"
         marker = self.markers.get(phase)
-        _check(marker and marker["commit"] == commit and self.pipeline(name) in marker["active"]
+        _check(not self.aborted.is_set() and marker and marker["commit"] == commit
+               and self.pipeline(name) in marker["active"]
                and type(text) is str and text.strip(), "Unexpected conversation result.")
+        try:
+            contents = worker.files(self.pipeline(name), marker, text, files)
+        except ValueError:
+            raise PipelineError("Invalid conversation artifacts.") from None
         self._require(name)
         version, revision = self.pins[name]
         if any(m["repo"] == self.repos["dispatch"] for m in _inputs(self.specs[name])):
@@ -245,16 +292,29 @@ class Graph:
         else:
             self.p._verify_job(self.specs[name], revision, commit, version)
         prefix = f"{self.pipeline(name)}@{commit}:/"
-        for filename, data in worker.files(self.pipeline(name), marker, text).items():
+        if files is not None:
+            expected = {"/" + key for key in contents if key.startswith("artifacts/")}
+            for item in _objects(self.p._call("list", "file", prefix + "artifacts", "--raw")):
+                ref = item.get("file")
+                _check(type(ref) is dict and item.get("file_type") == "FILE"
+                       and _identity(ref.get("commit"), self.pipeline(name), project=self.p.project) == commit
+                       and type(ref.get("path")) is str and ref["path"] in expected,
+                       "Unexpected conversation artifact.")
+                expected.remove(ref["path"])
+            _check(not expected, "Missing conversation artifact.")
+        for filename, data in contents.items():
+            _check(not self.aborted.is_set(), "Conversation stopped.")
             _check(self.p._call("get", "file", prefix + filename) == data, "Conversation output mismatch.")
         self._require(name)
+        _check(not self.aborted.is_set(), "Conversation stopped.")
         self.verified.add(name)
 
     def abort(self):
         """Best effort only for pinned, unfinished jobs, never an entire pipeline."""
-        for name, spec in self.specs.items():
+        self.aborted.set()
+        for name, spec in list(self.specs.items()):
             marker = self.markers.get("planner" if name == "planner" else "dispatch")
-            if not marker or name in self.verified:
+            if not marker or name in self.verified or self.pipeline(name) not in marker["active"]:
                 continue
             key = self.pipeline(name) + "@" + marker["commit"]
             try:

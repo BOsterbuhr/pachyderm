@@ -11,6 +11,7 @@ import time
 
 _ID = re.compile(r"[a-f0-9]{32}")
 _LIMIT = 2 << 20
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 
 
 def encode(value):
@@ -20,11 +21,24 @@ def encode(value):
     return data
 
 
-def files(pipeline, marker, text):
+def files(pipeline, marker, text, artifacts=None):
     if type(text) is not str or not text.strip():
         raise ValueError
     record = dict(pipeline=pipeline, turn=marker["turn"], commit=marker["commit"], text=text)
     output = {"agent.json": encode(record), "turn.json": encode(marker), "output.txt": text.encode()}
+    if artifacts is not None:
+        if type(artifacts) is not dict or len(artifacts) > 64:
+            raise ValueError
+        if any(type(k) is not str or not _NAME.fullmatch(k) or type(v) is not str
+               for k, v in artifacts.items()):
+            raise ValueError
+        total = 0
+        for name in sorted(artifacts):
+            data = artifacts[name].encode()
+            total += len(data)
+            if total > 512 * 1024:
+                raise ValueError
+            output["artifacts/" + name] = data
     output["digest.txt"] = "".join(sha256(data).hexdigest() + "  " + name + "\n"
                                     for name, data in output.items()).encode()
     return output
@@ -32,7 +46,7 @@ def files(pipeline, marker, text):
 
 def _poll(receipt):
     body = encode(receipt)
-    deadline = time.monotonic() + 1200
+    deadline = time.monotonic() + 3600
     while (remaining := deadline - time.monotonic()) > 0:
         conn = HTTPConnection("pam-manager", 8081, timeout=min(remaining, 15))
         try:
@@ -45,9 +59,10 @@ def _poll(receipt):
                 result = json.loads(raw.decode())
                 if result == {"skip": True}:
                     return None
-                if type(result) is not dict or result.keys() != {"text"} or not isinstance(result["text"], str):
+                if (type(result) is not dict or result.keys() not in ({"text"}, {"text", "files"})
+                        or ("files" in result and type(result["files"]) is not dict)):
                     raise ValueError
-                return result["text"]
+                return result
             if response.status != 202 and not 500 <= response.status < 600:
                 raise ValueError
         except (HTTPException, OSError):
@@ -97,10 +112,16 @@ def run(pipeline, mode, count, root=Path("/pfs")):
             raise ValueError
     elif mode != "planner":
         raise ValueError
-    text = _poll(dict(pipeline=pipeline, commit=commit, turn=turn))
-    if text is not None:
-        for name, data in files(pipeline, marker, text).items():
-            (root / "out" / name).write_bytes(data)
+    result = _poll(dict(pipeline=pipeline, commit=commit, turn=turn))
+    if result is not None:
+        if type(result) is str:
+            result = {"text": result}
+        output = files(pipeline, marker, result["text"], result.get("files"))
+        if result.get("files"):
+            (root / "out" / "artifacts").mkdir()
+        for name, data in output.items():
+            with (root / "out" / name).open("xb") as stream:
+                stream.write(data)
 
 
 if __name__ == "__main__":
