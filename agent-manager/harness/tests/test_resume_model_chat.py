@@ -47,6 +47,12 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in self.healthy.call_args_list], ["/manager/", "/health"])
         self.context.assert_called_once_with(cafile=str(self.home / "server.crt"))
 
+    def test_console_uses_envoy_virtual_host_while_tls_uses_pinned_loopback(self):
+        chat.resume(self.root)
+        console, model = self.healthy.call_args_list
+        self.assertEqual((console.args[0].host, console.args[0].port), ("localhost", 4000))
+        self.assertEqual((model.args[0].host, model.args[0].port), ("127.0.0.1", 18443))
+
     def test_restart_missing_port_and_model_only(self):
         self.listening.side_effect = [True, True, False, True, True, False] + [True] * 5
         chat.resume(self.root)

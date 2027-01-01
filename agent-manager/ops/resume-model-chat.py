@@ -94,7 +94,7 @@ def resume(runtime):
             if any(p.poll() is not None for p in children):
                 raise RuntimeError("A pilot process exited. Check the model installation and loopback ports.")
             if (all(listening(port) for ports in FORWARDS.values() for port in ports)
-                    and healthy(HTTPConnection(HOST, 4000, timeout=3), "/manager/", b"<title>Agent Manager")
+                    and healthy(HTTPConnection("localhost", 4000, timeout=3), "/manager/", b"<title>Agent Manager")
                     and healthy(HTTPSConnection(HOST, 18443, context=ctx, timeout=3), "/health", b'"ok"')):
                 print("Model chat is ready at http://localhost:4000/manager/#chat")
                 return
