@@ -164,7 +164,11 @@ class Library:
             with self.manager.lock:
                 profiles = self.manager.state["_chat_connections"]
                 previous = profiles.get(name)
-                model._check("revision" not in args or previous and previous["revision"] == args["revision"], _STALE)
+                # Old clients omit revision. Console sends null for a new name
+                # or the revision displayed when the edit form opened.
+                if "revision" in args:
+                    expected = previous["revision"] if previous else None
+                    model._check(args["revision"] == expected, _STALE)
                 model._check(previous or len(profiles) < 16, "Remove a saved connection before adding another.")
             client = self._provider(endpoint, args["model"], key)
             model._check(not key or all(key not in value for value in (name, endpoint, args["model"])),

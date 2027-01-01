@@ -112,6 +112,19 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.library.view()["connections"], [anonymous])
         self.assertIsNone(self.library.view()["connection"])
 
+    def test_stale_tab_cannot_create_over_or_replace_a_changed_profile(self):
+        first = self.connect(revision=None)
+        second = self.connect(revision=first["revision"], model="updated")
+        client = self.library.provider
+        for stale in (None, first["revision"]):
+            with self.assertRaises(model.Rejected):
+                self.connect(revision=stale, model="stale")
+        self.assertEqual(self.probe.call_count, 2)
+        self.assertEqual(self.library.view()["connections"], [second])
+        self.assertIs(self.library.provider, client)
+        legacy = self.connect(model="legacy")
+        self.assertEqual(self.library.view()["connections"], [legacy])
+
     def test_overwrite_rejects_stale_revisions_and_does_not_mutate_returned_data(self):
         first = self.connect(autonomous=True, models={"writer": "small"})
         first["models"]["writer"] = "tampered"
