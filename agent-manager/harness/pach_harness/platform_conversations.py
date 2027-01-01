@@ -435,7 +435,7 @@ class Conversations:
                                         for a in agents) if k not in cache and v.child]
                             if children:
                                 return auto.Result(json.dumps({"next": children}, ensure_ascii=False))
-                            return auto.synthesize(inputs, message, history, complete, allow, leaves)
+                            return auto.synthesize(inputs, message, history, complete, allow, leaves, upstream)
                         files = auto.merge_files(workspaces.get(name, {}), upstream)
                         return auto.specialist(agent, inputs, memory.get(name, ""), files, config, message, history,
                                                stop, lambda event: log(name, event), complete, allow,

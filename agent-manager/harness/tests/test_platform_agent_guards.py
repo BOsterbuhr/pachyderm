@@ -69,6 +69,25 @@ class GuardTests(unittest.TestCase):
                          {"x.txt": "2"})
         self.assertEqual(set(packets[-1].schema["properties"]), {"answer", "memory"})
 
+    def test_synthesis_prefers_bounded_file_evidence_to_unverified_claims(self):
+        upstream = {"reviewer": auto.Result("Wrong", workspace={"adjusted.txt": "25", "original.txt": "20"})}
+        packets = []
+
+        def respond(role, messages):
+            packets.append(json.loads(messages[-1]["content"]))
+            return "25"
+
+        result = auto.synthesize({"reviewer": "Wrong"}, "Report adjusted.txt", [], respond, True,
+                                 ["reviewer"], upstream)
+        self.assertEqual(result.text, "25")
+        self.assertEqual(packets[0]["committed_files"][0],
+                         dict(role="reviewer", file="adjusted.txt", content="25", truncated=False))
+        large = {str(i): auto.Result("x", workspace={"a": "x" * 1024, "b": "x" * 1024}) for i in range(8)}
+        preview = auto._previews(large, "Report b")
+        self.assertEqual(preview[0]["file"], "b")
+        self.assertTrue(preview[0]["truncated"])
+        self.assertLessEqual(len(auto._json(preview).encode()), 4096)
+
     def test_guest_cannot_forge_public_record(self):
         self.log = []
         host = auto.Tools(self.settings, {}, "", self.fail, Event(), self.log.append)

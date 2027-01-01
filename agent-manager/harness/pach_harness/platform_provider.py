@@ -228,8 +228,9 @@ class Provider:
         params = dict(model=self._model, messages=messages, max_tokens=tokens, stream=False)
         # Only opt in for the exact operator-pinned endpoint. Other services may
         # implement Chat Completions without response_format or JSON Schema.
-        if self._structured and getattr(self, "schema", None):
+        if self._structured:
             params["temperature"] = 0
+        if self._structured and getattr(self, "schema", None):
             params["response_format"] = dict(type="json_schema", json_schema=dict(
                 name="agent", strict=True, schema=self.schema))
         payload = json.dumps(params, ensure_ascii=False).encode()
