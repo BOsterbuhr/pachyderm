@@ -456,11 +456,12 @@ function metrics() {
 }
 
 // Model chat uses a separate, bounded snapshot. Keep drafts and authentication out of the URL.
-let chatSnapshot, chatRequest = 0, sending = false, delivery, retryDelivery, forkDelivery, progressPending;
-const chatDrafts = new Map(), chatTeams = new Map();
+let chatSnapshot, chatRequest = 0, sending = false, delivery, progressPending;
+const chatDrafts = new Map(), chatTeams = new Map(), pendingTurns = new Map();
 function clearChat() {
   chatRequest++;
-  chatSnapshot = delivery = retryDelivery = forkDelivery = undefined;
+  chatSnapshot = delivery = undefined;
+  pendingTurns.clear();
   chatDrafts.clear();
   chatTeams.clear();
   sending = false;
@@ -925,23 +926,35 @@ function turnControl(id, turn, ready, latest) {
     (turn.can_replay ? btn('chat-replay', 'Replay', data, '', 'replay') : '');
 }
 
+const targetModel = profile => `${profile.name} · ${profile.model} at ${profile.endpoint}`;
+
+// A revision identifies the confirmed provider. The logical request survives a reconnect.
+async function repeatTurn(action, ref, profile) {
+  const current = chatSnapshot?.data?.connection;
+  if (!current?.ready) throw Error('Reconnect the model before continuing.');
+  if (current.revision !== profile.revision &&
+      !confirm(`The shared connection changed. Continue with ${targetModel(current)}?`)) return;
+  const identity = JSON.stringify([action, ref]);
+  if (!pendingTurns.has(identity)) pendingTurns.set(identity, newId());
+  const result = await call(action, {...ref, request_id:pendingTurns.get(identity), revision:current.revision});
+  pendingTurns.delete(identity);
+  return result;
+}
+
 function forkChat(action, {conversation, id}) {
-  const replay = action === 'chat-replay', revision = chatSnapshot.data.connection?.revision;
+  const replay = action === 'chat-replay', profile = chatSnapshot.data.connection;
   const turn = chatSnapshot.data.conversation.turns.find(t => t.id === id);
-  if (!turn || !revision) return;
+  if (!turn || !profile?.ready) return;
   const note = replay ? 'A new DAG will rerun this message from the preceding checkpoint using the current settings.' :
     'Start a separate DAG from this completed turn. The new chat inherits history and agent state up to this point.';
   form(replay ? 'Replay this message?' : 'Branch from this turn', `
     <p>${note} This starts new work and may incur model charges.</p>
+    <p>${esc(targetModel(profile))}</p>
     <h3>Original message</h3>${message(turn.message)}
     ${replay ? '' : '<label>New message<textarea required rows="4" name="message" maxlength="4000"></textarea></label>'}`,
     replay ? 'Replay in new chat' : 'Start branch', async data => {
-      const ref = {conversation, id, revision, ...data};
-      const identity = JSON.stringify([action, ref]);
-      if (forkDelivery?.identity !== identity) forkDelivery = {identity, request_id:newId()};
-      const result = await call(replay ? 'chat_replay' : 'chat_branch', {...ref,request_id:forkDelivery.request_id});
-      forkDelivery = undefined;
-      if (route()[0] === 'chat' && route()[1] === conversation) {
+      const result = await repeatTurn(replay ? 'chat_replay' : 'chat_branch', {conversation, id, ...data}, profile);
+      if (result && route()[0] === 'chat' && route()[1] === conversation) {
         finish(replay ? 'Replay started' : 'Branch started', 'chat', result.conversation);
       }
     });
@@ -949,18 +962,16 @@ function forkChat(action, {conversation, id}) {
 
 function chatControl(action, {conversation, id}) {
   const retry = action === 'chat-retry';
-  const revision = chatSnapshot.data.connection?.revision;
-  if (retry && !revision) return;
-  if (retry && (retryDelivery?.id !== id || retryDelivery?.revision !== revision)) {
-    retryDelivery = {conversation, id, request_id:newId(), revision};
-  }
-  const args = retry ? retryDelivery : {conversation, id};
+  const profile = chatSnapshot.data.connection;
+  if (retry && !profile?.ready) return;
   const note = retry ? 'This starts a new attempt using the same message and the current model settings. Previous work may have completed. Repeating it may incur charges.' :
     'Cancel the active turn and stop pending agents. Model calls already sent may still finish and incur charges.';
-  form(`${retry ? 'Retry' : 'Cancel'} turn ${short(id)}?`, `<p>${note}</p>`,
+  form(`${retry ? 'Retry' : 'Cancel'} turn ${short(id)}?`, `<p>${note}</p>` +
+    (retry ? `<p>${esc(targetModel(profile))}</p>` : ''),
     retry ? 'Start retry' : 'Confirm cancellation', async () => {
-      const result = await call(retry ? 'chat_retry' : 'chat_cancel', args);
-      if (retry) retryDelivery = undefined;
+      const result = retry ? await repeatTurn('chat_retry', {conversation, id}, profile) :
+        await call('chat_cancel', {conversation, id});
+      if (retry && !result) return;
       modal.close();
       if (route()[0] !== 'chat' || route()[1] !== conversation) return;
       if (retry) go('chat', result.conversation);

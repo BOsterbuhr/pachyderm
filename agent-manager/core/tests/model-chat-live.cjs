@@ -28,7 +28,8 @@ const agents = [
   {name:'author', revision:id(), builtin:true, tool:'write_file', instructions:'Save one file.'},
   {name:'reader', revision:id(), builtin:true, tool:'read_file', instructions:'Read <img src=x>.'},
 ];
-let connection = connections[0], deny = false, loseFork = true, loseSend = true, delayed;
+let connection = connections[0], deny = false, loseSend = true, delayed;
+const loseOnce = new Set(['chat_branch', 'chat_replay', 'chat_retry']);
 const conversations = new Map();
 const fixture = {origin:w.location.origin, reviewer:'user:example@example.org', project:'sample', driver:'kubernetes'};
 w.PAM_CONFIG = fixture;
@@ -96,6 +97,9 @@ function api(action, args) {
     case 'chat_resume':
       turn.paused = action === 'chat_pause';
       return {};
+    case 'chat_retry':
+      turn.status = 'running';
+      return {conversation:args.conversation, id:turn.id};
     case 'chat_progress': return turn;
     default: throw Error('Unexpected action ' + action);
   }
@@ -107,7 +111,7 @@ w.fetch = async (url, req) => {
       req.mode !== 'same-origin') errors.push('API boundary');
   if (deny) return {status:403, ok:false, json:async () => ({code:'reviewer_required'})};
   if (loseSend && action === 'chat_send') { loseSend = false; throw new w.TypeError('Connection lost'); }
-  if (loseFork && action === 'chat_branch') { loseFork = false; throw new w.TypeError('Connection lost'); }
+  if (loseOnce.delete(action)) throw new w.TypeError('Connection lost');
   const data = JSON.stringify(api(action, args));
   if (delayed && action === 'chat_progress') await delayed;
   return {status:200, ok:true, json:async () => JSON.parse(data)};
@@ -254,9 +258,18 @@ async function check() {
   submit('dialog form');
   await flush();
   assert.match($('#problem').textContent, /interrupted/);
+  connection.revision = id();
+  connection.model = 'branch-target';
+  await refresh();
+  w.confirm = text => { notice = text; return false; };
   submit('dialog form');
   await flush();
-  assert.deepEqual(sent('chat_branch')[0], last('chat_branch'));
+  assert.match(notice, /branch-target/);
+  assert.equal(sent('chat_branch').length, 1);
+  w.confirm = () => true;
+  submit('dialog form');
+  await flush();
+  assert.deepEqual(last('chat_branch'), {...sent('chat_branch')[0], revision:connection.revision});
   assert.equal(last('chat_branch').message, 'Alternate path');
   assert.match($('.chat-workspace').textContent, /Branched/);
   assert.equal($('#chat-compose textarea').value, '');
@@ -267,9 +280,33 @@ async function check() {
   click('chat-replay');
   submit('dialog form');
   await flush();
+  assert.match($('#problem').textContent, /interrupted/);
+  click('close');
+  connection.revision = id();
+  connection.model = 'replay-target';
+  await refresh();
+  click('chat-replay');
+  assert.match($('dialog').textContent, /replay-target/);
+  submit('dialog form');
+  await flush();
+  assert.deepEqual(last('chat_replay'), {...sent('chat_replay')[0], revision:connection.revision});
   assert.equal(last('chat_replay').id, turn.id);
   assert(!Object.hasOwn(last('chat_replay'), 'message'));
   assert.match($('.chat-workspace').textContent, /Replayed/);
+  Array.from(conversations.values()).at(-1).turns[0].status = 'failed';
+  await refresh();
+  click('chat-retry');
+  submit('dialog form');
+  await flush();
+  assert.match($('#problem').textContent, /interrupted/);
+  connection.revision = id();
+  connection.model = 'retry-target';
+  await refresh();
+  w.confirm = text => { notice = text; return true; };
+  submit('dialog form');
+  await flush();
+  assert.match(notice, /retry-target/);
+  assert.deepEqual(last('chat_retry'), {...sent('chat_retry')[0], revision:connection.revision});
   click('chat-agents');
   click('chat-pick');
   click('chat-edit-agent');
