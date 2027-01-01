@@ -7,7 +7,7 @@ cd harness
 python3 -B -S -m pach_harness.release_check
 ```
 
-Exit 2 means the [tracker](../planning/backlog.csv) passed structural checks and release remains on hold. Exit 1 means the tracker is unreadable or differs from the expected schema, 41 ticket IDs, dependencies, status vocabulary or B34 criteria. Review the discrepancy before relying on the report. Neither result authorizes staging, production or a target write.
+Exit 2 means the [tracker](../planning/backlog.csv) passed structural checks and release remains on hold. Exit 1 means the tracker is unreadable or differs from the expected schema, 44 ticket IDs, dependencies, status vocabulary or B34 criteria. Review the discrepancy before relying on the report. Neither result authorizes staging, production or a target write.
 
 B34 depends on B30, which requires B29 staging qualification and M06 human review. The full chain covers B01–B30 and M01–M06. The report lists queued or blocked prerequisites for triage. Every ticket still needs independent evidence for its acceptance criteria. A pilot label cannot establish production readiness.
 

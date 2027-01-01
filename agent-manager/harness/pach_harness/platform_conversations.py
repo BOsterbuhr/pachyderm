@@ -10,11 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
-from threading import Event, Lock, Thread, Timer
+from threading import Event, Thread, Timer
 from time import time
 from uuid import uuid4
 
 from . import platform_model as model, platform_autonomy as auto
+from . import platform_chat_history as ledger
+from .platform_chat_library import Library
 from .chat_pps import PipelineError
 from .platform_chat_pps import Graph
 from .platform_config import CONFIG
@@ -22,7 +24,10 @@ from .platform_provider import Provider, ProviderError
 
 _TERMINAL = {"completed", "interrupted", "failed", "cancelled"}
 _ID = re.compile("[0-9a-f]{32}")
-_ACTIONS = {"chat_connect", "chat_disconnect", "chat_state", "chat_send", "chat_inspect", "chat_cancel", "chat_retry"}
+_LIBRARY = {"chat_connect", "chat_disconnect", "chat_use_connection", "chat_delete_connection",
+            "chat_save_agent", "chat_delete_agent"}
+_ACTIONS = _LIBRARY | {"chat_state", "chat_send", "chat_inspect", "chat_cancel", "chat_retry",
+                       "chat_pause", "chat_resume", "chat_progress", "chat_branch", "chat_replay"}
 
 
 def _current(s, cid):
@@ -34,56 +39,76 @@ def _current(s, cid):
 
 def _summary(turn):
     return {k: turn[k] for k in ("id", "status", "error", "answer", "message", "nodes", "round",
-                                 "rounds", "calls", "budget", "events", "retry_of") if k in turn}
+                                 "rounds", "calls", "budget", "events", "retry_of", "usage",
+                                 "created_at", "finished_at", "deadline", "paused", "agents", "profile") if k in turn}
 
 
 def _node(graph, name, needs):
-    return dict(name=name, pipeline=graph.pipeline(name), needs=needs, status="waiting", commit=None, text="")
+    return dict(name=name, pipeline=graph.pipeline(name), needs=needs, status="waiting", commit=None,
+                text="", usage=ledger.usage(), logs=[])
 
 
 def _stop(turn, status, error):
-    turn.update(status=status, error=error, finished_at=time())
+    turn.update(status=status, error=error, finished_at=time(), paused=False)
     for node in turn["nodes"]:
         if node["status"] != "completed":
             node["status"] = status if node["status"] != "waiting" else "interrupted"
+            node["finished_at"] = turn["finished_at"]
 
 
 class Conversations:
     def __init__(self, manager):
         self.manager = manager
-        self.provider = None
-        saved = manager.state.get("_chat_connection")
-        if saved and saved.get("mounted"):
-            try:
-                self.provider = Provider(saved["endpoint"], saved["model"], self._mounted_key(saved))
-            except (ProviderError, model.Rejected):
-                pass  # A stale or missing Secret cannot silently become anonymous access.
-        self.probe = Lock()
+        self.library = Library(manager, Provider, self._mounted_key)
+        self.gates = {}
+        self.previews = {}  # Never persist incomplete text or checkpoint it as model history.
         self.slots = {}
         self.active = {}
         for chat in manager.state.get("_chats", {}).values():
+            ledger.upgrade(chat)
             turn = chat["turns"][-1]
             if turn["status"] not in _TERMINAL:
                 _stop(turn, "interrupted", "Manager restarted. Inspect the original jobs before starting a new turn.")
                 model.event(manager.state, "controller", "chat_interrupted", turn["id"])
 
+    @property
+    def provider(self):
+        return self.library.provider
+
+    def _turn(self, turn, caps):
+        preview = self.previews.get(turn["id"], "") if turn["status"] == "running" else ""
+        return dict(_summary(turn), preview=preview, **caps[turn["id"]])
+
     def api(self, actor, action, args):
         model._check(action in _ACTIONS and actor in (model.HUMAN, model.CLIENT))
-        if action == "chat_connect":
-            model._check(actor == model.HUMAN, "Configure model connections in Console.")
-            return self._connect(args)
+        if action in _LIBRARY:
+            model._check(actor == model.HUMAN, "Manage connections and agents in Console.")
+            if action == "chat_connect":
+                return self.library.connect(args)
+            return self.library.manage(action, args)
         with self.manager.lock:
-            if action == "chat_disconnect":
-                model._check(actor == model.HUMAN, "Manage connections in Console.")
-                model._fields(args, "revision")
-                def forget(s):
-                    model._check(args["revision"] == s.get("_chat_connection", {}).get("revision")
-                                 and args["revision"], "The shared connection has changed.")
-                    s.pop("_chat_connection")
-                    model.event(s, actor, "chat_disconnected", "Disconnected the model")
-                self.manager.change(forget)
-                self.provider = None
-                return {}
+            if action in {"chat_pause", "chat_resume", "chat_progress"}:
+                model._check(actor == model.HUMAN, "Use Console for live controls.")
+                model._fields(args, "conversation id")
+                chat = _current(self.manager.state, args["conversation"])
+                turn = chat["turns"][-1]
+                model._check(turn["id"] == args["id"], "Select the latest turn.")
+                if action == "chat_progress":
+                    return deepcopy(self._turn(turn, ledger.available(chat)))
+                return self._pause(chat["id"], turn, action == "chat_pause")
+            if action in {"chat_branch", "chat_replay"}:
+                model._check(actor == model.HUMAN, "Use Console to create a branch.")
+                replay = action == "chat_replay"
+                model._fields(args, "conversation id revision request_id" + ("" if replay else " message"),
+                              "" if replay else "agents")
+                chat = _current(self.manager.state, args["conversation"])
+                old = next((t for t in chat["turns"] if t["id"] == args["id"]), None)
+                model._check(old and old["status"] == "completed", "Choose a completed source turn.")
+                source = dict(conversation=chat["id"], id=old["id"], mode="replay" if replay else "branch")
+                params = dict(request_id=args["request_id"], revision=args["revision"],
+                              message=old["message"] if replay else args["message"],
+                              agents=(old if replay else args).get("agents", []))
+                return self._send(actor, params, source=source, pinned=old if replay else None)
             if action == "chat_send":
                 return self._send(actor, args)
             if action == "chat_cancel":
@@ -102,32 +127,34 @@ class Conversations:
                 model._check(old and old["status"] in {"failed", "interrupted", "cancelled"},
                              "Retry requires a failed, interrupted or cancelled turn.")
                 return self._send(actor, dict(conversation=chat["id"], request_id=args["request_id"],
-                                             revision=args.get("revision"), message=old["message"]), old["id"])
+                                             revision=args.get("revision"), message=old["message"],
+                                             agents=old.get("agents", [])), old["id"], pinned=old)
             if action == "chat_inspect":
                 model._fields(args, "conversation id")
                 chat = _current(self.manager.state, args["conversation"])
                 for turn in chat["turns"]:
                     if turn["id"] == args["id"]:
-                        nodes = [{k: v for k, v in n.items() if k != "text"} for n in turn["nodes"]]
+                        nodes = [{k: v for k, v in n.items() if k not in ("text", "logs")} for n in turn["nodes"]]
                         return dict(id=turn["id"], conversation=chat["id"], status=turn["status"],
                                     nodes=deepcopy(nodes), answer=turn["answer"], failure=turn["error"],
                                     calls=turn.get("calls"), budget=turn.get("budget"), round=turn.get("round", 1),
+                                    usage=turn.get("usage"), paused=turn.get("paused", False),
                                     console=self._url(chat["id"], turn["id"]))
                 raise model.Rejected("Unknown model chat turn.")
             model._check(actor == model.HUMAN, "Use chat_inspect with the returned identifiers.")
             model._fields(args, optional="conversation")
             state = self.manager.state
-            connection = state.get("_chat_connection")
             roster = sorted(state.get("_chats", {}).values(), key=lambda c: c["turns"][-1]["created_at"], reverse=True)
             rows = [dict(id=c["id"], title=c["title"], status=c["turns"][-1]["status"]) for c in roster]
             selected = None
             if "conversation" in args:
                 model._check(type(args["conversation"]) is str)
                 c = _current(state, args["conversation"])
-                selected = dict(id=c["id"], title=c["title"], memory=c.get("memory", {}),
-                                turns=[_summary(t) for t in c["turns"][-25:]])
-            return deepcopy(dict(connection=dict(connection, ready=self.provider is not None) if connection else None,
-                                 conversations=rows, conversation=selected, sandbox=auto.sandbox.available()))
+                caps = ledger.available(c)
+                selected = dict(id=c["id"], title=c["title"], memory=c.get("memory", {}), source=c.get("source"),
+                                turns=[self._turn(t, caps) for t in c["turns"][-25:]])
+            return deepcopy(dict(self.library.view(), conversations=rows, conversation=selected,
+                                 sandbox=auto.sandbox.available()))
 
     @staticmethod
     def _mounted_key(settings):
@@ -142,39 +169,23 @@ class Conversations:
         model._check(key, "The mounted credential is empty.")
         return key
 
-    def _connect(self, args):
-        model._fields(args, "name model endpoint max_agents", "api_key mounted " + auto.OPTIONS)
-        name = model._text(args["name"], 64).strip()
-        endpoint = model._text(args["endpoint"], 512).strip()
-        key = args.get("api_key", "")
-        mounted = args.get("mounted", False)
-        model._check(type(mounted) is bool and not (mounted and key), "Choose one authentication method.")
-        if mounted:
-            key = self._mounted_key(args)
-        limit = args["max_agents"]
-        model._check(type(limit) is int and 1 <= limit <= 8, "Choose 1 to 8 agents.")
-        model._check(self.probe.acquire(blocking=False), "A connection test is already running.")
-        try:
-            provider = Provider(endpoint, args["model"], key)
-            if key and any(key in value for value in (name, endpoint, args["model"])):
-                raise model.Rejected("Keep the API key out of connection details.")
-            settings = auto.options(args, key)
-            provider.test()
-            settings = dict(settings, name=name, model=args["model"], endpoint=endpoint,
-                            max_agents=limit, authenticated=bool(key), mounted=mounted, revision=uuid4().hex)
-
-            def save(s):
-                s["_chat_connection"] = settings
-                model.event(s, model.HUMAN, "chat_connected", "Tested model connection")
-
-            with self.manager.lock:
-                self.manager.change(save)
-                self.provider = provider
-            return dict(connection=dict(settings, ready=True))
-        except ProviderError as exc:
-            raise model.Rejected(str(exc)) from None
-        finally:
-            self.probe.release()
+    def _pause(self, cid, turn, pause):
+        tid = turn["id"]
+        model._check(tid in self.gates and turn["status"] not in _TERMINAL | {"cancelling"},
+                     "Only an active turn can be paused or resumed.")
+        if turn["paused"] != pause:
+            def mark(s):
+                current = _current(s, cid)["turns"][-1]
+                current["paused"] = pause
+                current["events"].append("Pause requested" if pause else "Resumed")
+                model.event(s, model.HUMAN, "chat_paused" if pause else "chat_resumed", tid)
+            self.manager.change(mark)
+            gate = self.gates[tid]
+            if pause:
+                gate.clear()
+            else:
+                gate.set()
+        return dict(id=tid, paused=pause)
 
     @staticmethod
     def _url(cid, tid):
@@ -199,12 +210,14 @@ class Conversations:
                 turn = _current(s, cid)["turns"][-1]
                 if turn["id"] != tid or turn["status"] in _TERMINAL | {"cancelling"}:
                     return False
-                turn.update(status="cancelling", error=reason)
+                turn.update(status="cancelling", error=reason, paused=False)
                 model.event(s, "controller", "chat_cancelling", tid)
                 return True
 
             if self.manager.change(mark):
                 stop.set()
+                self.gates[tid].set()
+                self.previews.pop(tid, None)
                 graph.aborted.set()
                 # An existing wait-job subprocess can be blocked until PPS is
                 # stopped. Do not make the HTTP caller or the joins wait for it.
@@ -213,8 +226,11 @@ class Conversations:
                     if turn == tid:
                         slot["ready"].set()
 
-    def _send(self, actor, args, retry_of=None):
-        model._fields(args, "request_id message", "conversation revision")
+    def _send(self, actor, args, retry_of=None, *, source=None, pinned=None):
+        model._fields(args, "request_id message", "conversation revision agents")
+        refs = args.get("agents", [])
+        model._check(type(refs) is list and (not refs or actor == model.HUMAN),
+                     "Select saved agents in Console.")
         message = model._text(args["message"], 4000)
         request = model._key(args["request_id"])
         original = args.get("conversation", "")
@@ -225,8 +241,9 @@ class Conversations:
             live += c["turns"][-1]["status"] not in _TERMINAL
             for prior in c["turns"]:
                 if prior["request_id"] == request and prior["actor"] == actor:
-                    model._check((prior["message"], prior["original"], prior.get("retry_of"))
-                                 == (message, original, retry_of),
+                    model._check((prior["message"], prior["original"], prior.get("retry_of"),
+                                  prior.get("_source"), prior.get("agents", []))
+                                 == (message, original, retry_of, source, refs),
                                  "That request ID was used for a different message.")
                     return dict(conversation=c["id"], id=prior["id"], console=self._url(c["id"], prior["id"]))
         model._check(live < 2, "Two model conversations are active. Wait for one to finish.")
@@ -239,32 +256,55 @@ class Conversations:
             model._check(args.get("revision") == config["revision"],
                          "The shared model connection changed. Check the new endpoint before sending.")
         binding = model._digest([config["endpoint"], config["model"]])
+        templates = self._templates(refs, pinned, config)
+        seed = {}
         history = []
-        if original:
-            prior = _current(state, original)
-            model._check(not retry_of or prior["turns"][-1]["id"] == retry_of,
-                         "Only the latest turn can be retried.")
+        if original or source:
+            prior = _current(state, original or source["conversation"])
             model._check(prior["binding"] == binding, "Reconnect the original model or start a new conversation.")
-            model._check(prior["turns"][-1]["status"] in _TERMINAL, "Wait for the current turn to finish.")
-            for old in prior["turns"][-12:]:
-                if old["status"] == "completed":
-                    history.extend([dict(role="user", content=old["message"]),
-                                    dict(role="assistant", content=old["answer"])])
+            if source:
+                seed = ledger.fork(prior, source)
+                history = seed["_context"]
+            else:
+                model._check(not retry_of or prior["turns"][-1]["id"] == retry_of,
+                             "Only the latest turn can be retried.")
+                model._check(prior["turns"][-1]["status"] in _TERMINAL, "Wait for the current turn to finish.")
+                history = ledger.history(prior, prior["turns"])
         cid, tid = original or uuid4().hex, uuid4().hex
         graph = Graph(self.manager.pps, cid)
+        now = time()
         turn = dict(id=tid, message=message, request_id=request, original=original, actor=actor,
-                    status="queued", created_at=time(), answer="", error="", retry_of=retry_of,
+                    status="queued", created_at=now, deadline=now + config["timeout"], paused=False,
+                    answer="", error="", retry_of=retry_of, _source=source, agents=deepcopy(refs),
+                    _templates=templates, usage=ledger.usage(), profile=config["name"],
                     round=1, rounds=[], calls=0, budget=config["budget"], events=[], nodes=[_node(graph, "planner", [])])
 
         def reserve(s):
-            c = s.setdefault("_chats", {}).setdefault(cid, dict(id=cid, title=message[:72], binding=binding, turns=[]))
+            c = s.setdefault("_chats", {}).setdefault(cid, dict(id=cid, title=message[:72], binding=binding, turns=[], **seed))
             c["turns"].append(turn)
             model.event(s, actor, "chat_queued", tid)
 
         self.manager.change(reserve)
         self.active[tid] = Event(), graph
+        self.gates[tid] = Event()
+        self.gates[tid].set()
         self.manager.pool.submit(self._run, graph, cid, tid, message, history, config, self.provider)
         return dict(conversation=cid, id=tid, console=self._url(cid, tid))
+
+    def _templates(self, refs, pinned, config):
+        if not refs:
+            return []
+        if not pinned:
+            return deepcopy(self.library.select(refs, config))
+        # Retrying or replaying uses the original instructions even if a named
+        # template was edited later. Always enforce the current permission limits.
+        templates = pinned["_templates"]
+        model._check(config["autonomous"] and len(templates) <= config["max_agents"],
+                     "Use an autonomous connection with enough agent slots.")
+        for item in templates:
+            model._check(config["code"] or not item["tool"].startswith("run_"), "Enable sandbox execution.")
+            model._check(config["steps"] >= 2 or item["tool"] == "text", "Allow two or more steps.")
+        return deepcopy(templates)
 
     def datum(self, body):
         model._fields(body, "turn pipeline commit")
@@ -296,7 +336,12 @@ class Conversations:
             chat = _current(self.manager.state, cid)
             memory = chat.get("memory", {}).copy()
             workspaces = chat.get("_workspaces", {}).copy()
-        timer = Timer(config["timeout"], self._cancel, args=(cid, tid, "Turn time budget reached."))
+            turn = chat["turns"][-1]
+            gate = self.gates[tid]
+            templates = turn["_templates"]
+            origin = chat.get("source")
+            remaining = max(0, turn["deadline"] - time())
+        timer = Timer(remaining, self._cancel, args=(cid, tid, "Turn time budget reached."))
         timer.daemon = True
         slots, cache = {}, {}
         autonomous = config["autonomous"]
@@ -304,6 +349,17 @@ class Conversations:
         def check():
             if stop.is_set():
                 raise PipelineError("Conversation stopped.")
+
+        def boundary(admit=None):
+            # A pause may be committing while an earlier wait sees an open
+            # gate. Recheck under the same lock used by pause/cancel and
+            # reserve the action there. Never wait or run external work under it.
+            while True:
+                gate.wait(0.5)
+                with self.manager.lock:
+                    check()
+                    if gate.is_set():
+                        return admit() if admit else None
 
         def change(fn):
             def apply(s):
@@ -319,6 +375,10 @@ class Conversations:
                     node = next(n for n in turn["nodes"] if n["name"] == name)
                     if node_status:
                         node["status"] = node_status
+                        if node_status == "executing":
+                            node["started_at"] = time()
+                        elif node_status in _TERMINAL:
+                            node["finished_at"] = time()
                     node.update(fields)
                 else:
                     turn.update(fields)
@@ -332,17 +392,56 @@ class Conversations:
                 turn["events"].append(f"{name} · {event}")
                 node = next(n for n in turn["nodes"] if n["name"] == name)
                 node.setdefault("activity", []).append(event)
+            if event.startswith("MCP "):
+                boundary(lambda: change(append))
+            else:
+                change(append)
+
+        def output(name, stream, text):
+            if not text:
+                return
+
+            def append(s, turn):
+                node = next(n for n in turn["nodes"] if n["name"] == name)
+                node["logs"].append(f"{stream} · {text[:2048]}")
             change(append)
 
         def inference(role, generate):
+            def account(turn, counts=None):
+                node = next(n for n in turn["nodes"] if n["name"] == role)
+                for entry in (node, turn):
+                    ledger.account(entry["usage"], config, counts)
+
             def charge(s, turn):
                 if turn["calls"] >= config["budget"]:
                     raise ProviderError("Turn model call budget reached. Increase the limit or narrow the task.")
                 turn["calls"] += 1
                 turn["events"].append(f'{role} · Model call {turn["calls"]}')
-            change(charge)
+                account(turn)
+
+            def preview(delta):
+                with self.manager.lock:
+                    if tid in self.active and not stop.is_set():
+                        self.previews[tid] = (self.previews.get(tid, "") + delta)[:12000]
+
+            boundary(lambda: change(charge))
             check()
-            result = generate(provider.for_role(role, config, stop))
+            client = provider.for_role(role, config, stop)
+            counts = []
+            client.on_usage = lambda incoming, outgoing: counts.append((incoming, outgoing))
+            if role == "assistant" and config.get("stream"):
+                client.on_delta = preview
+            try:
+                result = generate(client)
+            finally:
+                if counts:
+                    # A cancellation can race the provider's terminal usage
+                    # frame. Preserve reported spend but never release an answer.
+                    def record(s):
+                        turn = _current(s, cid)["turns"][-1]
+                        if turn["id"] == tid:
+                            account(turn, counts[0])
+                    self.manager.change(record)
             check()
             return result
 
@@ -354,10 +453,10 @@ class Conversations:
             return inference(role, call)
 
         def submit(phase, names, **payload):
-            with self.manager.lock:
-                check()
+            def reserve_slots():
                 for name in names:
                     self.slots[tid, graph.pipeline(name)] = slots[name] = dict(ready=Event(), commit=None)
+            boundary(reserve_slots)
             commit = graph.submit(phase, dict(turn=tid, conversation=cid, **payload))
             with self.manager.lock:
                 for name in names:
@@ -370,8 +469,12 @@ class Conversations:
             if not slot["ready"].wait(config["timeout"]):
                 raise PipelineError("No matching native datum.")
             check()
+            boundary()
             update(name=name, node_status="executing", model=config["models"].get(name, config["model"]))
             result = generate()
+            if result.child and name == "assistant":
+                with self.manager.lock:
+                    self.previews.pop(tid, None)
             with self.manager.lock:
                 check()
                 slot["result"] = {"text": result.text}
@@ -408,14 +511,15 @@ class Conversations:
                 if number > 1:
                     turn["rounds"].append(dict(round=number - 1, nodes=turn["nodes"]))
                 turn.update(round=number, round_id=request, nodes=turn["nodes"][:1] + nodes)
-            change(provision)
+            boundary(lambda: change(provision))
             update("provisioning")
+            boundary()
             graph.install(nodes)
             roles = [a["name"] for a in plan]
             submit("dispatch", roles, roles=roles, round_id=request, assignments=agents)
             update("running")
             results, failures = {}, []
-            allow = number <= config["depth"] and len(agents) < config["max_agents"]
+            allow = not templates and number <= config["depth"] and len(agents) < config["max_agents"]
 
             def invoke(agent):
                 name = agent["name"]
@@ -439,7 +543,9 @@ class Conversations:
                         files = auto.merge_files(workspaces.get(name, {}), upstream)
                         return auto.specialist(agent, inputs, memory.get(name, ""), files, config, message, history,
                                                stop, lambda event: log(name, event), complete, allow,
-                                               {a["name"]: a["needs"] for a in agents})
+                                               {a["name"]: a["needs"] for a in agents},
+                                               output=lambda k, v: output(name, k, v),
+                                               explicit=bool(templates))
 
                     return execute(name, generate)
                 except Exception as exc:
@@ -447,6 +553,7 @@ class Conversations:
                         if not stop.is_set():
                             failures.append(exc)
                             stop.set()
+                            gate.set()
                             for slot in slots.values():
                                 slot["ready"].set()
                     raise
@@ -478,17 +585,32 @@ class Conversations:
                     if result.memory:
                         chat.setdefault("memory", {})[name] = result.memory
                     chat.setdefault("_workspaces", {})[name] = result.workspace
-            turn.update(status="completed", answer=answer, finished_at=time())
+            turn["_checkpoint"] = ledger.checkpoint(chat)
+            turn.update(status="completed", answer=answer, finished_at=time(), paused=False)
             model.event(s, "controller", "chat_completed", tid)
 
         try:
             timer.start()
-            update("planning")
+            boundary(lambda: update("planning"))
+            boundary()
             graph.install_root()
-            submit("planner", ["planner"], message=message, model=config["models"].get("planner", config["model"]))
+            metadata = {}
+            if origin:
+                metadata["source"] = origin
+            if templates:
+                metadata["agents"] = turn["agents"]
+            submit("planner", ["planner"], message=message, model=config["models"].get("planner", config["model"]),
+                   **metadata)
             agents = []
 
             def plan():
+                if templates:
+                    for item in templates:
+                        needs = [agents[-1]["name"]] if agents else []
+                        agents.append(dict(name=item["name"], task=item["instructions"],
+                                           tool=item["tool"], needs=needs))
+                    log("planner", "Using the selected team")
+                    return auto.Result(json.dumps({"agents": agents}, ensure_ascii=False, sort_keys=True))
                 for attempt in range(1 + (config["retries"] if autonomous else 0)):
                     try:
                         agents.extend(inference("planner", lambda client: client.plan(
@@ -512,7 +634,7 @@ class Conversations:
                     raise ProviderError("A delegated role already exists. Use a new role name.")
                 agents.extend(children)
                 number += 1
-            change(success)
+            boundary(lambda: change(success))
         except ProviderError as exc:
             fail(str(exc))
         except Exception:
@@ -521,5 +643,7 @@ class Conversations:
             timer.cancel()
             with self.manager.lock:
                 self.active.pop(tid, None)
+                self.gates.pop(tid, None)
+                self.previews.pop(tid, None)
                 for name in slots:
                     self.slots.pop((tid, graph.pipeline(name)), None)

@@ -12,18 +12,42 @@ python3 -B -S ops/resume-model-chat.py
 
 This helper checks the existing pilot and starts missing loopback tunnels and the prepared local Llama server. It does not install the pilot or issue new credentials. The Mac runs Llama 3.1 8B Instruct with a 12,288-token window and one CPU inference slot. The Manager calls the same HTTPS Chat Completions interface used with external providers. The operator-mounted Secret is bound to the exact endpoint and model. This pilot uses Kubernetes guests. The VM gateway used by older saved workflows is separate.
 
+The prepared **Local Llama · Live** profile streams the final answer. It allows three steps per specialist, including the specialist's answer, to limit repeated tool calls on the CPU model. Both token prices are zero because this endpoint has no provider fee. Hosting costs are excluded. The earlier profile is still available under **Saved connections**.
+
 Select **New chat** if viewing another conversation. **Load example** fills the composer without submitting. Select **Send message** and follow the planner, individual agents and assistant. Inspect the analyst's artifact links and open its program, execution output and report. As a follow-up try “Use the same analyst to run shell code to add 5 to the number in report.txt. Save adjusted.txt and ask a new auditor to check that file.” The model chooses the plan. The original input and each output commit remain in the native project.
 
 ## Connect
 
-1. Select **Connect model**. Enter a connection name, the exact served model ID, and the full HTTPS Chat Completions URL, such as `https://inference.example.org/v1/chat/completions`. The Manager pod must be able to resolve the host, reach it, and verify its TLS certificate.
+1. Open **Saved connections** and select **Add connection**. Enter a connection name, the exact served model ID, and the full HTTPS Chat Completions URL, such as `https://inference.example.org/v1/chat/completions`. The Manager pod must be able to resolve the host, reach it, and verify its TLS certificate.
 2. Enter an optional bearer API key over HTTPS or localhost, or select the operator-mounted Secret described below. Keep keys out of the endpoint, prompt and MCP arguments. A key entered in Console stays in Manager memory and needs to be entered again after a Manager restart.
 3. Set a maximum of 1–8 specialists per turn. Enable **Autonomous agents** for role tools, memory and replanning. Enable **Allow Python and shell in sandboxes** only when the isolated guest broker is configured. Authorizing this connection also enables these actions for the shared Manager MCP client.
-4. Review the limits and choose **Test & save**. A successful test replaces the shared connection. A failed test preserves the previous one. **Disconnect** removes the connection for new messages. Active turns finish using their original provider.
+4. Review the limits and choose **Test & save**. A successful test activates the saved profile for Console and MCP. A failed test preserves the previous one. **Disconnect** clears the active selection and any in-memory credential for that profile. Active turns finish using their original provider.
 5. Select **New chat** or use the empty composer. To see fan-out, try “Have an analyst compare three synthetic deployment options and a reviewer independently identify risks. Ask an editor to combine both findings.” For the next message, ask for an additional specialist. The model chooses the actual roles. A simple request can go directly from planner to assistant.
 6. Pick a node to view its pipeline, native job, commit and verified output. Select an earlier turn in **Recent messages** to see the plan used at that time. The page shows the most recent 25 turns. PFS keeps the complete input and output commit history. Use **Project DAG** to see the installed topology including inactive roles.
 
 Use synthetic data on the pilot. Messages, tasks and outputs are visible to project readers. The provider sees messages, up to twelve recent completed exchanges within a 24,000-character history budget, and relevant upstream results. Text mode uses one planner request, one per specialist and a final answer. Autonomous mode can make multiple billable requests per role, including clarification and correction calls. The endpoint must accept non-streaming OpenAI-compatible Chat Completions with `max_tokens` and return one complete assistant text choice with `finish_reason` set to `stop`. The planner must return valid JSON. The model selects actions by JSON. Only the Manager may invoke tools. Provider-side function calls are rejected.
+
+## Live controls and templates
+
+**Saved connections** holds up to 16 named profiles. **Use model** changes the shared default. To keep the current settings as a separate profile, edit the connection and change its name before testing. Saved settings exclude bearer credentials. Use **Reconnect** after a restart for profiles that need an inline key. Mounted credentials remain restricted to the configured model and endpoint.
+
+Turn on **Stream final responses** for an endpoint that supports Chat Completions streaming with `stream_options.include_usage`. Planning and tool calls use complete JSON responses. A server that returns ordinary JSON on a streaming request supplies a single response. An interrupted request is never automatically resent. During generation the page refreshes the pending answer about twice a second. The preview is transient. Only the verified response enters conversation history.
+
+Enter both input and output USD rates per million tokens for a cost estimate. A profile uses one pair of rates across its role models. Set both to zero for a free local endpoint if you want to track provider fees only. Estimates exclude hosting. Missing usage counts produce a partial total and no cost estimate. Each attempt records charges against the profile in effect at submission.
+
+1. Open **Agent library**. **Customize** a built-in template under a new name or choose **Create agent**. Give it instructions and a first tool. The tool choice determines the first required action, and the model can use other enabled tools afterward. The Text choice leaves the first action open.
+2. Select **Add** on the roles you want. Use the order controls to put a producer before its reviewer. A fixed team runs in order without extra delegation. Clear the selection for automatic planning. Only the Console reviewer can manage templates and start or retry a fixed team.
+3. Try **analyst** followed by **reviewer** with the message “Add 11, 13 and 18 using Python. Print the total, write it to report.txt and verify the saved number.” Select each DAG node to see timing, token usage and activity. Sandbox output appears as each command returns. Links to the job and verified files remain available after completion.
+4. **Pause** stops admission of new calls, tools and dispatches at the next boundary. In-flight actions can finish. The deadline keeps running. **Resume** continues the same turn. **Terminate** requests cancellation. A retry creates a fresh attempt with a new budget.
+
+## Branch and replay
+
+Choose a completed turn under **Recent messages**. Both actions start new, potentially billable work and link back to the source. The original DAG and its commits stay intact. A new DAG gets new native repositories, pipelines and jobs.
+
+- **Branch** carries forward the selected turn's history, agent notes and workspace files. Enter a different follow-up for that new conversation.
+- **Replay** reruns the original message from the state immediately before it. An explicitly selected team retains its saved instructions and order. Automatic planning can produce a different DAG. Current limits and permissions still apply.
+
+Use the original model and endpoint. Model chat retains the last 25 turns in the selector. On upgrade, existing chats only have a workspace snapshot for the latest successful turn. The page offers each operation where the corresponding state exists. New successful turns save a private checkpoint in the Manager journal. A fork inherits this state independently of later work on its source. Each agent retains its own files. For example, if a reviewer corrects a calculator's report, the reviewer's commit contains the correction. Branch with the reviewer to read the corrected file. The calculator's original commit remains available for comparison.
 
 ## Autonomous execution
 
