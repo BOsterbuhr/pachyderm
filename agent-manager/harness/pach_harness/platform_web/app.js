@@ -71,7 +71,7 @@ const label = s => esc(s).replaceAll('_', ' ');
 const tone = s => {
   if (['completed', 'deployed', 'verified', 'online', 'passed', 'deleted'].includes(s)) return 'good';
   if (['failed', 'interrupted', 'offline', 'unknown', 'retained'].includes(s)) return 'bad';
-  if (['awaiting_approval', 'suspended', 'paused'].includes(s)) return 'warn';
+  if (['awaiting_approval', 'suspended', 'paused', 'cancelling'].includes(s)) return 'warn';
   if (['running', 'planning', 'provisioning', 'deploying', 'dispatching', 'executing', 'verifying', 'queued'].includes(s)) return 'live';
   return 'neutral';
 };
@@ -452,10 +452,10 @@ function metrics() {
 }
 
 // Model chat uses a separate, bounded snapshot. Keep drafts and authentication out of the URL.
-let chatSnapshot, chatRequest = 0, sending = false, delivery;
+let chatSnapshot, chatRequest = 0, sending = false, delivery, retryDelivery;
 function clearChat() {
   chatRequest++;
-  chatSnapshot = delivery = undefined;
+  chatSnapshot = delivery = retryDelivery = undefined;
   sending = false;
 }
 
@@ -479,26 +479,79 @@ async function refreshChat() {
   }
 }
 
+const exampleMessage = 'Start with one analyst. Use Python to sum 4, 7 and 9 and save the result in report.txt. ' +
+  'Then have the analyst delegate to a reviewer to check the file and confirm the sum.';
+const limits = {
+  budget:['Model calls per turn', 3, 80, 24],
+  steps:['Steps per specialist', 1, 12, 6],
+  depth:['Extra rounds', 0, 3, 2],
+  retries:['Correction retries', 0, 2, 1],
+  timeout:['Turn timeout (seconds)', 60, 3600, 1200],
+  sandbox_timeout:['Sandbox timeout (seconds)', 1, 300, 60],
+};
+
+function roleModels(text) {
+  if (!text.trim()) return {};
+  let models;
+  try { models = JSON.parse(text); }
+  catch { throw Error('Enter a JSON object mapping each role to a served model ID.'); }
+  if (!models || typeof models !== 'object' || Array.isArray(models) || Object.keys(models).length > 16 ||
+      Object.entries(models).some(([k,v]) => k === 'dispatch' || !/^[a-z][a-z0-9-]{0,15}$/.test(k) || k.endsWith('-') ||
+        typeof v !== 'string' || !v.trim())) {
+    throw Error('Use up to 16 lowercase role names and a model ID in quotes for each role.');
+  }
+  return models;
+}
+
 function configureChat() {
-  const settings = chatSnapshot?.data?.connection;
+  const {connection:settings, sandbox} = chatSnapshot.data;
   form('Connect an external model', `
-    <p>Use an OpenAI-compatible Chat Completions endpoint reachable from Agent Manager.</p>
-    <label>Connection name<input name="name" maxlength="64" required placeholder="Team model"
-      value="${esc(settings?.name)}"></label>
-    <label>HTTPS endpoint<input name="endpoint" type="url" required maxlength="512" pattern="https://.+"
-      autocapitalize="off" spellcheck="false" placeholder="https://inference.example.org/v1/chat/completions"
-      value="${esc(settings?.endpoint)}"></label>
-    <label>Served model ID<input name="model" required maxlength="128" autocapitalize="off" spellcheck="false"
-      placeholder="Exact model name on the server" value="${esc(settings?.model)}"></label>
-    <label>API key (optional)<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
-      placeholder="${settings?.authenticated ? 'Re-enter the key to authenticate' : 'Bearer token'}">
-      <small>Agent Manager holds the key in memory until restart. Leave blank to connect without a key.</small></label>
-    <label><input type="checkbox" name="mounted" ${settings?.mounted ? 'checked' : ''}>
-      Use the operator-mounted Kubernetes Secret</label>
-    <small>Requires the exact model and endpoint configured by the operator. Leave the API key blank.</small>
-    <label>Maximum agents per plan<input name="max_agents" type="number" required min="1" max="8"
-      value="${esc(settings?.max_agents ?? 4)}"></label>
-    <p>Testing sends one small inference request and may incur charges. Saving updates the shared chat connection.</p>`,
+    <div class="model-options">
+      <section>
+        <h3>Connection</h3>
+        <label>Connection name<input name="name" maxlength="64" required placeholder="Team model"
+          value="${esc(settings?.name)}"></label>
+        <label>HTTPS endpoint<input name="endpoint" type="url" required maxlength="512" pattern="https://.+"
+          autocapitalize="off" spellcheck="false" placeholder="https://inference.example.org/v1/chat/completions"
+          value="${esc(settings?.endpoint)}"></label>
+        <small>Use a Chat Completions endpoint reachable from Agent Manager.</small>
+        <label>Served model ID<input name="model" required maxlength="128" autocapitalize="off" spellcheck="false"
+          placeholder="Exact model name on the server" value="${esc(settings?.model)}"></label>
+        <label>API key (optional)<input name="api_key" type="password" autocomplete="new-password" maxlength="4096"
+          placeholder="${settings?.authenticated && !settings?.mounted ? 'Re-enter the key to authenticate' : 'Bearer token'}">
+          <small>A key entered here stays in Manager memory until restart.</small></label>
+        <label class="check"><input type="checkbox" name="mounted" ${settings?.mounted ? 'checked' : ''}>
+          Use a mounted Kubernetes Secret</label>
+        <small>Use the exact endpoint and model configured by the operator.</small>
+      </section>
+      <section>
+        <h3>Agent execution</h3>
+        <label>Maximum agents per plan<input name="max_agents" type="number" required min="1" max="8"
+          value="${esc(settings?.max_agents ?? 4)}"></label>
+        <label class="check"><input type="checkbox" name="autonomous" ${settings?.autonomous ? 'checked' : ''}>
+          Autonomous agents</label>
+        <small>Recommended for multi-step tasks. Agents can use MCP tools and delegate work to new specialists.</small>
+        <label class="check"><input type="checkbox" name="code" ${settings?.code && sandbox ? 'checked' : ''}>
+          Allow Python and shell in sandboxes</label>
+        <small id="code-help"></small>
+        <fieldset class="chat-limits">
+          <legend>Execution limits</legend>
+          <div class="pair">${Object.entries(limits).map(([name,[title,min,max,value]]) =>
+            `<label>${title}<input required type="number" name="${name}" min="${min}" max="${max}"
+              value="${esc(settings?.[name] ?? value)}"></label>`).join('')}</div>
+        </fieldset>
+        <details class="role-models">
+          <summary>Models by role</summary>
+          <label>Model overrides (JSON)
+            <textarea name="models" rows="3" maxlength="4096" autocapitalize="off" spellcheck="false"
+              placeholder='{"reviewer":"my-review-model"}'>${esc(Object.keys(settings?.models || {}).length ?
+                JSON.stringify(settings.models, null, 2) : '')}</textarea></label>
+          <small>Use the same endpoint for all roles, including planner and assistant. Other roles use the default model.</small>
+        </details>
+        <p class="mounted-note">A mounted Secret only allows the configured model.</p>
+      </section>
+    </div>
+    <p>Testing sends a small request and may incur charges. Saving updates the shared chat connection.</p>`,
     'Test & save', async data => {
       modal.querySelector('[name=api_key]').value = '';
       if (data.api_key && window.isSecureContext === false) {
@@ -509,41 +562,135 @@ function configureChat() {
       try {
         const payload = {...data, max_agents:Number(data.max_agents)};
         if (payload.mounted) payload.mounted = true;
+        if (data.autonomous) {
+          payload.autonomous = true;
+          payload.code = Boolean(data.code && sandbox && chatSnapshot?.data?.sandbox);
+          if (data.code && !payload.code) throw Error('Sandbox unavailable. Reopen model settings to check.');
+          for (const [name,[,,,fallback]] of Object.entries(limits)) payload[name] = Number(data[name] ?? fallback);
+          payload.models = roleModels(data.models || '');
+        }
         await call('chat_connect', payload);
+        delivery = retryDelivery = undefined;
         modal.close();
         toast('Model connected');
         await refreshChat();
       } finally {
         button.textContent = 'Test & save';
       }
-    });
+    }, true);
+  const fields = modal.querySelector('form').elements;
+  function sync() {
+    const autonomous = fields.autonomous.checked, mounted = fields.mounted.checked;
+    fields.api_key.disabled = mounted;
+    if (mounted) fields.api_key.value = '';
+    fields.code.disabled = !sandbox || !autonomous;
+    if (fields.code.disabled) fields.code.checked = false;
+    $('#code-help').textContent = !sandbox ? 'Sandbox execution is unavailable on this deployment.' :
+      !autonomous ? 'Enable autonomous agents to allow code execution.' :
+      'This lets agents run generated code. Project readers can see saved files and logs.';
+    const execution = $('.chat-limits');
+    execution.hidden = execution.disabled = !autonomous;
+    fields.sandbox_timeout.disabled = !fields.code.checked;
+    $('.role-models').hidden = fields.models.disabled = !autonomous || mounted;
+    $('.mounted-note').hidden = !autonomous || !mounted;
+  }
+  for (const name of ['autonomous', 'mounted', 'code']) fields[name].onchange = sync;
+  sync();
 }
 
-function chatDag(id, turn, selected) {
-  if (!turn.nodes.length) return '<p role="status">Waiting for the planning pipeline…</p>';
-  const steps = turn.nodes.map(node => ({...node, agent:node.pipeline || 'Awaiting pipeline'}));
+function chatFiles(node) {
+  if (node.status !== 'completed' || !node.files?.length || !node.commit || !node.pipeline) return '';
+  const base = `${project}/repos/${encodeURIComponent(node.pipeline)}/commit/${encodeURIComponent(node.commit)}/`;
+  // Console's file preview takes the full path as one URL segment.
+  const files = node.files.filter(name => typeof name === 'string' && !/[\\/]/.test(name) && !/^\.*$/.test(name));
+  if (!files.length) return '';
+  return `<h3>Artifacts in this commit</h3><div class="chat-files actions">
+    ${files.map(file => external(base + encodeURIComponent('artifacts/' + file), file)).join('')}</div>`;
+}
+
+function activity(items) {
+  return `<ol class="chat-events scroll">${items.slice().reverse().map(item => `<li>${esc(item)}</li>`).join('')}</ol>`;
+}
+
+function chatDag(id, turn, selected, roundId) {
+  const archived = turn.rounds?.find(r => String(r.round) === roundId);
+  if (roundId && !archived) return error('This round is unavailable.') + link('Show current round', 'chat', id, turn.id);
+  const snapshot = archived || turn;
+  if (!snapshot.nodes.length) return '<p role="status">Waiting for the planning pipeline…</p>';
+  const steps = snapshot.nodes.map(node => ({...node, agent:node.model || node.pipeline || 'Awaiting pipeline'}));
   const node = steps.find(s => s.name === selected) || steps.find(s => tone(s.status) === 'live') ||
     steps.find(s => s.status === 'failed') || steps.at(-1);
-  const dag = graph(steps, null, node.name, name => href('chat', id, turn.id, name));
+  const dag = graph(steps, null, node.name, name =>
+    archived ? href('chat', id, turn.id, name, roundId) : href('chat', id, turn.id, name));
   const progress = steps.filter(s => s.status === 'completed').length;
-  return `<div class="heading"><h2>Pipeline DAG</h2>
+  const rounds = turn.rounds?.length ? `<label class="round-select">View
+    <select id="chat-round" data-turn="${esc(turn.id)}">${selection('', `Round ${turn.round} · latest`, roundId || '')}
+      ${turn.rounds.map(r => selection(String(r.round), `Round ${r.round} · archived`, roundId)).join('')}</select></label>` : '';
+  return `<div class="heading"><h2>Pipeline DAG</h2>${rounds}
       <span class="meta" role="status">${progress} of ${steps.length} completed</span></div>
     ${dag}
     <div class="chat-step">
       <div class="section-row"><strong>${esc(node.name)}</strong> ${badge(node.status)}
         <span>${node.needs.length ? 'After ' + esc(node.needs.join(', ')) : 'Conversation input'}</span></div>
+      ${node.model ? `<p class="chat-role">${icon('models')} ${esc(node.model)}</p>` : ''}
       <p>${esc(node.pipeline)}${node.commit ? ' · Commit ' + esc(node.commit) : ''}</p>
       ${nativeLinks({...node, verified:node.status === 'completed'})}
+      ${chatFiles(node)}
+      ${node.activity?.length ? '<h3>Agent activity</h3>' + activity(node.activity) : ''}
       ${node.text ? '<h3>Step output</h3>' + message(node.text) : ''}
     </div>`;
 }
 
-function chat(id = '', turnId, selected) {
+function turnProgress(turn) {
+  const usage = Number.isInteger(turn.calls) && turn.budget ?
+    `<span class="chat-count">${esc(turn.calls)} / ${esc(turn.budget)} model calls</span>` : '';
+  const recent = turn.events?.at(-1);
+  if (!usage && !turn.round && !recent) return '';
+  return `<div class="chat-progress">
+    <div class="section-row" role="status">${icon('activity')}
+      ${turn.round ? `<strong>Round ${esc(turn.round)}</strong>` : ''}${usage}
+      ${recent ? `<span>${esc(recent)}</span>` : ''}</div>
+    ${turn.events?.length > 1 ? `<details id="chat-activity">
+      <summary>All activity (${turn.events.length})</summary>${activity(turn.events)}</details>` : ''}
+  </div>`;
+}
+
+function turnControl(id, turn, ready) {
+  const data = {conversation:id, id:turn.id};
+  if (turn.status === 'cancelling') return '<span role="status">Stopping work…</span>';
+  if (!terminal(turn)) return btn('chat-cancel', 'Cancel turn', data, 'danger');
+  if (ready && turn.status !== 'completed') return btn('chat-retry', 'Retry turn', data, '', 'runs');
+  return '';
+}
+
+function chatControl(action, {conversation, id}) {
+  const retry = action === 'chat-retry';
+  const revision = chatSnapshot.data.connection?.revision;
+  if (retry && !revision) return;
+  if (retry && (retryDelivery?.id !== id || retryDelivery?.revision !== revision)) {
+    retryDelivery = {conversation, id, request_id:newId(), revision};
+  }
+  const args = retry ? retryDelivery : {conversation, id};
+  const note = retry ? 'This starts a new attempt using the same message and the current model settings. Previous work may have completed. Repeating it may incur charges.' :
+    'Cancel the active turn and stop pending agents. Model calls already sent may still finish and incur charges.';
+  form(`${retry ? 'Retry' : 'Cancel'} turn ${short(id)}?`, `<p>${note}</p>`,
+    retry ? 'Start retry' : 'Confirm cancellation', async () => {
+      const result = await call(retry ? 'chat_retry' : 'chat_cancel', args);
+      if (retry) retryDelivery = undefined;
+      modal.close();
+      if (route()[0] !== 'chat' || route()[1] !== conversation) return;
+      if (retry) go('chat', result.conversation);
+      toast(retry ? 'New attempt started' : 'Cancellation requested');
+      await refreshChat();
+    }, false, !retry);
+}
+
+function chat(id = '', turnId, selected, roundId) {
   if (chatSnapshot?.id !== id) return '<p role="status">Loading model chat…</p>';
   if (chatSnapshot.problem) {
     return empty('Could not load model chat', chatSnapshot.problem, link('Open model chat', 'chat') + btn('refresh', 'Retry'));
   }
-  const {connection, conversations, conversation} = chatSnapshot.data;
+  const {connection, conversations, conversation, sandbox} = chatSnapshot.data;
   const turns = conversation?.turns || [], latest = turns.at(-1);
   const turn = turnId ? turns.find(t => t.id === turnId) : latest;
   const active = latest && !terminal(latest);
@@ -555,15 +702,27 @@ function chat(id = '', turnId, selected) {
     <span>${esc(c.title)}</span>${badge(c.status)}</a>`).join('');
   const settings = connection ? `<div class="chat-model">${icon('models')}<strong>${esc(connection.name)}</strong>
     ${badge(ready ? 'online' : 'offline')}<p>${esc(connection.model)} · up to ${esc(connection.max_agents)} agents</p>
-    <small>${esc(connection.endpoint)}</small></div>` : '';
-  const intro = ready ? empty('What would you like to work on?', 'Send a message to start a new DAG. Your model will plan the steps, and Pachyderm will run each agent in its own pipeline.') : '';
+    <small>${esc(connection.endpoint)}</small>
+    ${connection.autonomous ? `<div class="chat-mode">${icon('agents')} Autonomous agents</div>
+       <p>${esc(connection.budget)} calls per turn · ${esc(connection.depth)} extra rounds</p>
+       <p>${connection.code ? sandbox ? 'Python and shell enabled' : 'Sandbox unavailable' : 'Code execution off'}</p>` : ''}
+    </div>` : '';
+  const memory = Object.entries(conversation?.memory || {});
+  const notes = memory.length ? `<details id="chat-memory"><summary>Current conversation memory (${memory.length})</summary>
+    ${facts(memory.map(([name,value]) => [name,esc(value)]))}</details>` : '';
+  const demo = !id && connection?.autonomous && connection?.code && sandbox && connection.max_agents > 1 &&
+    connection.depth && connection.steps > 1 ?
+    btn('chat-example', 'Load example', {}, '', 'sandboxes') : '';
+  const intro = ready ? empty('What would you like to work on?',
+    'Send a message to start a new DAG. Your model will plan the steps, and Pachyderm will run each agent in its own pipeline.', demo) : '';
   const timeline = turn ? `
     <div class="heading"><h2>Turn ${esc(short(turn.id))} ${badge(turn.status)}</h2>
-      ${external(project, 'Project DAG')}</div>
+      <div class="actions">${turn === latest ? turnControl(id, turn, ready) : ''}${external(project, 'Project DAG')}</div></div>
     <div class="chat-prompt">${esc(turn.message)}</div>
     ${error(turn.error)}
-    ${turn.nodes.length || !terminal(turn) ? chatDag(id, turn, selected) : ''}
-    ${turn.answer ? `<div class="chat-answer"><h3>Response</h3><div>${esc(turn.answer)}</div></div>` : ''}` :
+    ${turnProgress(turn)}
+    ${turn.nodes.length || !terminal(turn) ? chatDag(id, turn, selected, roundId) : ''}
+    ${turn.answer ? `<div class="chat-answer"><h3>${roundId ? 'Final response for this turn' : 'Response'}</h3><div>${esc(turn.answer)}</div></div>` : ''}` :
     turnId ? empty('Turn unavailable', 'Only recent turns are shown.', link('Latest turn', 'chat', id)) : intro;
   const selector = turns.length > 1 ? `<label class="chat-turn">Recent messages
       <select id="chat-turn">${turns.map(t => selection(t.id, `${short(t.id)} · ${t.message.slice(0, 70)}`, turn?.id)).join('')}</select>
@@ -582,7 +741,7 @@ function chat(id = '', turnId, selected) {
     </aside><section class="panel chat-workspace">
       ${!ready ? empty('Connect your model', 'Add a model endpoint to plan and run agents from Console.',
         btn('connect-model', 'Connect model', {}, 'primary', 'models')) : ''}
-      ${selector}${timeline}
+      ${selector}${timeline}${notes}
       ${turn !== latest ? link('Return to latest message →', 'chat', id) : ''}${composer}
     </section></div>`;
 }
@@ -853,8 +1012,11 @@ function render() {
       ${id === 'approvals' && queue ? `<b>${queue}</b>` : ''}</a>`).join('');
   session.innerHTML = page === 'chat' ? `<span class="user">${esc(state.user)}</span>` : `<span class="user">${esc(state.user)}</span>
     <a href="#models">Broker ${badge(state.broker.online ? 'online' : 'offline')}</a>`;
-  const offsets = [...main.querySelectorAll('.scroll')].map(el => [el.scrollLeft, el.scrollTop]);
-  const expanded = [...main.querySelectorAll('details')].map(el => el.open);
+  const offsets = new Map();
+  const scrollKey = (el, i) => el.closest('.chat-layout') ? el.parentElement.id + '/' + el.className : i;
+  main.querySelectorAll('.scroll').forEach((el, i) => offsets.set(scrollKey(el, i), [el.scrollLeft, el.scrollTop]));
+  const expanded = new Set();
+  main.querySelectorAll('details').forEach((el, i) => { if (el.open) expanded.add(el.id || i); });
   const before = document.activeElement;
   const focused = before?.matches('button, a, summary') ? before.outerHTML : '';
   const draft = $('#chat-compose textarea');
@@ -878,9 +1040,16 @@ function render() {
   }
   const turn = $('#chat-turn');
   if (turn) turn.onchange = () => go('chat', chatSnapshot.id, turn.value);
-  main.querySelectorAll('details').forEach((el, i) => { el.open = !!expanded[i]; });
+  const round = $('#chat-round');
+  if (round) round.onchange = () => {
+    const step = route()[3];
+    go('chat', chatSnapshot.id, round.dataset.turn, ...(round.value ? [step || '', round.value] : step ? [step] : []));
+  };
+  main.querySelectorAll('details').forEach((el, i) => { el.open = expanded.has(el.id || i); });
+  if (before?.matches('#chat-turn, #chat-round')) document.getElementById(before.id)?.focus({preventScroll:true});
   main.querySelectorAll('.scroll').forEach((el, i) => {
-    if (offsets[i]) el.scrollTo(...offsets[i]);
+    const offset = offsets.get(scrollKey(el, i));
+    if (offset) el.scrollTo(...offset);
   });
   // Keep the active pipeline in view without moving the page or stealing keyboard focus.
   const activeNode = $('.chat-workspace .node.selected');
@@ -1059,12 +1228,20 @@ document.addEventListener('click', event => {
   if (!state) return;
   if (action === 'close') return modal.close();
   if (busy) return;
+  if (action === 'chat-example') {
+    const input = $('#chat-compose textarea');
+    if (input.value.trim()) return toast('Clear your draft before loading the example.');
+    input.value = exampleMessage;
+    input.focus();
+    return;
+  }
+  if (action === 'chat-cancel' || action === 'chat-retry') return chatControl(action, data);
   if (action === 'disconnect-model') {
     const revision = chatSnapshot?.data?.connection?.revision;
     if (revision && confirm('Disconnect the shared model for new messages? Active turns will finish.')) {
       return perform(async () => {
         await call('chat_disconnect', {revision});
-        delivery = undefined;
+        delivery = retryDelivery = undefined;
         await refreshChat();
       });
     }
